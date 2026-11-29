@@ -1383,7 +1383,7 @@ public:
                 const bool waiting = sa > 0.0 && sf >= 0.0 && sa > sf;
                 const float bw = 2.0f * r, bx = cx - r, by = cy + r + lw * 0.5f + 52.0f * s, bh = jmax (4.0f, 5.0f * s);
                 g.setColour (Colour (0xff3a3430)); g.fillRoundedRectangle (bx, by, bw, bh, bh * 0.5f);
-                if (have)   // ποιο block: κύκλος με το χρώμα και τον αριθμό του
+                if (have && waiting)   // ποιο block: κύκλος με το χρώμα και τον αριθμό του
                 {
                     const float dr = 8.0f * s;
                     g.setColour (blockLight (tb)); g.fillEllipse (bx - dr * 2.0f - 4.0f * s, by + bh * 0.5f - dr, 2.0f * dr, 2.0f * dr);
@@ -1403,9 +1403,26 @@ public:
                         else { g.setColour (k == done ? hobby::kRed : Colour (0xff6b625a)); g.drawEllipse (px - pr, py - pr, 2.0f * pr, 2.0f * pr, 1.5f); }
                     }
                 }
-                else if (st3 == flow::loopRec || st3 == flow::loopOver)
-                {
-                    g.setColour (st3 == flow::loopOver ? hobby::kPeach : hobby::kRed); g.fillRoundedRectangle (bx, by, bw, bh, bh * 0.5f);
+                else
+                {   // πριν την εγγραφή: πού είμαστε μέσα στο μέτρο (το μέτρο των άλλων λούπων, αλλιώς του μετρονόμου)
+                    double ref = 0.0;
+                    for (int b2 = 0; b2 < flow::numBlocks; ++b2)
+                        if (engine.active[(size_t) b2].load() != 0 && engine.loopBeatsOut[(size_t) b2].load() > 0.0) { ref = engine.loopAnchorOut[(size_t) b2].load(); break; }
+                    const double bp = (double) flow::beatsPerBar;
+                    const double pos = std::fmod (std::fmod (jmax (0.0, now) - ref, bp) + bp, bp);
+                    const bool live = ! (st3 == flow::loopRec || st3 == flow::loopOver) && valid;
+                    if (live)
+                    {
+                        const Colour c (0xff8a837b);
+                        g.setColour (c.withAlpha (0.55f)); g.fillRoundedRectangle (bx, by, jmax (bh, bw * (float) (pos / bp)), bh, bh * 0.5f);
+                        const int cur = (int) std::floor (pos + 1.0e-6);
+                        for (int k = 0; k < flow::beatsPerBar; ++k)
+                        {
+                            const float px = cx + ((float) k - (float) (flow::beatsPerBar - 1) * 0.5f) * 20.0f * s, py = by + bh + 12.0f * s, pr = 5.0f * s;
+                            if (k <= cur) { g.setColour (c.withAlpha (k == cur ? 0.95f : 0.45f)); g.fillEllipse (px - pr, py - pr, 2.0f * pr, 2.0f * pr); }
+                            else { g.setColour (Colour (0xff4a433d)); g.drawEllipse (px - pr, py - pr, 2.0f * pr, 2.0f * pr, 1.5f); }
+                        }
+                    }
                 }
             }
         }
