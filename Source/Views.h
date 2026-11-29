@@ -1368,14 +1368,7 @@ public:
                 g.drawText (over ? "Overdub (Rec MIDI loop)" : "Rec MIDI loop", Rectangle<float> (cx - r, cy + r + lw * 0.5f + 26.0f * s, 2.0f * r, 16.0f * s), Justification::centred, false);
             }
             {   // μόνιμη λωρίδα κάτω από τον κύκλο: ακολουθεί το block που περιμένει ή γράφει (όχι αναγκαστικά το επιλεγμένο: μπορείς να γράφεις σε ένα block και να παίζεις σε άλλο)
-                int tb = -1;
-                for (int b2 = 0; b2 < flow::numBlocks; ++b2)
-                {
-                    if (engine.active[(size_t) b2].load() == 0) continue;
-                    const int st2 = engine.loopStateOut[(size_t) b2].load();
-                    const bool busy = engine.startFromOut[(size_t) b2].load() >= 0.0 || st2 == flow::loopRec || st2 == flow::loopOver;
-                    if (busy && (tb < 0 || b2 == sel)) tb = b2;
-                }
+                const int tb = engine.recTarget (true);   // το block στο οποίο θα πάει το επόμενο πάτημα του πεταλιού
                 const bool have = tb >= 0;
                 const double sa = have ? engine.startAtOut[(size_t) tb].load() : -1.0;
                 const double sf = have ? engine.startFromOut[(size_t) tb].load() : -1.0;
@@ -1383,12 +1376,22 @@ public:
                 const bool waiting = sa > 0.0 && sf >= 0.0 && sa > sf;
                 const float bw = 2.0f * r, bx = cx - r, by = cy + r + lw * 0.5f + 52.0f * s, bh = jmax (4.0f, 5.0f * s);
                 g.setColour (Colour (0xff3a3430)); g.fillRoundedRectangle (bx, by, bw, bh, bh * 0.5f);
-                if (have && waiting)   // ποιο block: κύκλος με το χρώμα και τον αριθμό του
+                if (have)   // ένδειξη πεταλιού: το block που θα πάρει το επόμενο πάτημα. γκρι = αδρανές, κόκκινο διακεκομμένο που αναβοσβήνει = περιμένει τη γραμμή, γεμάτο = γράφει
                 {
-                    const float dr = 8.0f * s;
-                    g.setColour (blockLight (tb)); g.fillEllipse (bx - dr * 2.0f - 4.0f * s, by + bh * 0.5f - dr, 2.0f * dr, 2.0f * dr);
-                    g.setColour (Colour (0xff23201d)); g.setFont (hobby::makeFont (typeface, 11.0f * s).boldened());
-                    g.drawText (String (tb + 1), Rectangle<float> (bx - dr * 2.0f - 4.0f * s, by + bh * 0.5f - dr, 2.0f * dr, 2.0f * dr), Justification::centred, false);
+                    const float dr = 10.0f * s, ccx = bx - dr - 8.0f * s, ccy = by + bh * 0.5f;
+                    const bool isRec = st3 == flow::loopRec || st3 == flow::loopOver;
+                    if (waiting)
+                    {
+                        const float blink = 0.35f + 0.65f * (float) (0.5 + 0.5 * std::sin (Time::getMillisecondCounterHiRes() * 0.012));
+                        Path ring; ring.addEllipse (ccx - dr, ccy - dr, 2.0f * dr, 2.0f * dr);
+                        Path dashed; const float dl[] = { 3.0f * s, 3.0f * s };
+                        PathStrokeType (2.0f * s).createDashedStroke (dashed, ring, dl, 2);
+                        g.setColour (hobby::kRed.withAlpha (blink)); g.fillPath (dashed);
+                    }
+                    else if (isRec) { g.setColour (st3 == flow::loopOver ? hobby::kPeach : hobby::kRed); g.fillEllipse (ccx - dr, ccy - dr, 2.0f * dr, 2.0f * dr); }
+                    else { g.setColour (Colour (0xffb9b3aa)); g.fillEllipse (ccx - dr, ccy - dr, 2.0f * dr, 2.0f * dr); }
+                    g.setColour (isRec ? Colours::white : Colour (waiting ? 0xffe6e0d8 : 0xff23201d)); g.setFont (hobby::makeFont (typeface, 11.0f * s).boldened());
+                    g.drawText (String (tb + 1), Rectangle<float> (ccx - dr, ccy - dr, 2.0f * dr, 2.0f * dr), Justification::centred, false);
                 }
                 if (waiting)
                 {

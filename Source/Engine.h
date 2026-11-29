@@ -404,6 +404,9 @@ namespace flow
         // ποιο block γράφει το Rec MIDI loop: όποιο ηχογραφεί ήδη, αλλιώς (πετάλι) το τελευταίο που έπαιξες, αλλιώς το επιλεγμένο
         int recTarget (bool fromPedal) const
         {
+            for (int b = 0; b < numBlocks; ++b)   // block που περιμένει τη γραμμή του start quantize: το επόμενο πάτημα το ακυρώνει
+                if (active[(size_t) b].load() != 0 && startFromOut[(size_t) b].load() >= 0.0)
+                    return b;
             for (int b = 0; b < numBlocks; ++b)
                 if (active[(size_t) b].load() != 0 && loopStateOut[(size_t) b].load() == loopRec)
                     return b;
