@@ -167,7 +167,7 @@ namespace flow
                 for (int k = 0; k < smartBands; ++k) { smartBand[b][(size_t) k] = 0.0f; smartNeed[b][(size_t) k] = 0.0f; }
                 smartResetApp ((int) b);
                 loopStateOut[b] = loopOff;
-                loopBeatsOut[b] = 0.0;
+                loopBeatsOut[b] = 0.0; startAtOut[b] = -1.0; startFromOut[b] = -1.0;
                 loopAnchorOut[b] = 0.0;
                 recStartBeatOut[b] = 0.0;
                 loopLayersOut[b] = 0;
@@ -189,6 +189,7 @@ namespace flow
                                                 volMap, loopStateOut, loopLayersOut, loopMuteOut, loopTapsOut,
                                                 cmdMain, cmdUndo, cmdStop, cmdMute, rerecReq, loopStoppedOut, loopStopPendOut;
         std::array<std::atomic<double>, numBlocks> loopBeatsOut, recStartBeatOut, loopAnchorOut;
+        std::array<std::atomic<double>, numBlocks> startAtOut, startFromOut;   // οθόνη: η εγγραφή περιμένει τη γραμμή startAtOut· πατήθηκε στο startFromOut (-1 = δεν περιμένει)
         std::atomic<double> cycleAnchorOut { 0.0 };   // αρχή του κύκλου (της μεγαλύτερης λούπας) για την οθόνη
         std::array<std::atomic<float>, numBlocks> volPos, gainOut;
         std::array<std::atomic<int>, numControls> mapCode;   // MIDI learn πεταλιών / πλήκτρων
@@ -1306,6 +1307,7 @@ namespace flow
             int arpIndex = 0;
             int loopState = loopOff;
             double recStart = 0.0, loopBeats = 0.0;
+            double startFrom = -1.0;   // beat του πατήματος που περιμένει
             double startAt = -1.0;   // εγγραφή λούπας που περιμένει τη γραμμή του start quantize (-1 = καμία)
             double stopLoopAt = -1.0, playAt = -1.0;   // στοπ στο τέλος της λούπας / επανεκκίνηση από την αρχή της στο επόμενο μέτρο (-1 = καμία)
             double loopAnchor = 0.0;   // beat όπου ξεκινά η λούπα: η εγγραφή ξεκίνησε εκεί και το τέλος της οδηγεί πάλι εκεί
@@ -3000,7 +3002,7 @@ private:
                     const bool have = startGridRef (B, ref);
                     bool later = false;
                     const double st = quantizeStart (beat, ref, have, later);
-                    if (later) { B.startAt = st; break; }
+                    if (later) { B.startAt = st; B.startFrom = beat; break; }
                     beginRecording (B, st);
                     break;
                 }
@@ -3019,7 +3021,7 @@ private:
                         B.curMode = B.wantMode;
                         bool later = false;
                         const double st = quantizeStart (beat, B.loopAnchor, true, later);
-                        if (later) { B.startAt = st; break; }
+                        if (later) { B.startAt = st; B.startFrom = beat; break; }
                         beginOverdub (B, st);
                     }
                     break;
@@ -3830,6 +3832,7 @@ private:
             loopTapsOut[b]   = B.taps;
             loopStoppedOut[b] = B.stopped ? 1 : 0;
             loopStopPendOut[b] = B.stopLoopAt >= 0.0 ? 1 : 0;
+            startAtOut[b] = B.startAt; startFromOut[b] = B.startAt >= 0.0 ? B.startFrom : -1.0;
             recStartBeatOut[b] = B.recStart;
 
         }

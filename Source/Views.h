@@ -1367,6 +1367,30 @@ public:
                 g.setColour (over ? hobby::kPeach : hobby::kRed);
                 g.drawText (over ? "Overdub (Rec MIDI loop)" : "Rec MIDI loop", Rectangle<float> (cx - r, cy + r + lw * 0.5f + 26.0f * s, 2.0f * r, 16.0f * s), Justification::centred, false);
             }
+            {   // μόνιμη λωρίδα κάτω από τον κύκλο: για το επιλεγμένο block δείχνει πόσο μένει ως τη γραμμή του start quantize
+                const double sa = valid ? engine.startAtOut[(size_t) sel].load() : -1.0;
+                const double sf = valid ? engine.startFromOut[(size_t) sel].load() : -1.0;
+                const bool waiting = sa > 0.0 && sf >= 0.0 && sa > sf;
+                const float bw = 2.0f * r, bx = cx - r, by = cy + r + lw * 0.5f + 52.0f * s, bh = jmax (4.0f, 5.0f * s);
+                g.setColour (Colour (0xff3a3430)); g.fillRoundedRectangle (bx, by, bw, bh, bh * 0.5f);
+                if (waiting)
+                {
+                    const float f = (float) jlimit (0.0, 1.0, (now - sf) / (sa - sf));
+                    g.setColour (hobby::kRed); g.fillRoundedRectangle (bx, by, jmax (bh, bw * f), bh, bh * 0.5f);
+                    const int n = jlimit (1, 4, (int) std::ceil (sa - sf - 1.0e-6));
+                    const int done = jlimit (0, n, (int) std::floor (now - sf + 1.0e-6));
+                    for (int k = 0; k < n; ++k)
+                    {
+                        const float px = cx + ((float) k - (float) (n - 1) * 0.5f) * 20.0f * s, py = by + bh + 12.0f * s, pr = 5.0f * s;
+                        if (k < done) { g.setColour (hobby::kRed); g.fillEllipse (px - pr, py - pr, 2.0f * pr, 2.0f * pr); }
+                        else { g.setColour (k == done ? hobby::kRed : Colour (0xff6b625a)); g.drawEllipse (px - pr, py - pr, 2.0f * pr, 2.0f * pr, 1.5f); }
+                    }
+                }
+                else if (recLoop || over)
+                {
+                    g.setColour (over ? hobby::kPeach : hobby::kRed); g.fillRoundedRectangle (bx, by, bw, bh, bh * 0.5f);
+                }
+            }
         }
 
         // ---- κεντρικός κύκλος: orb (πρώτο πλάνο) + 4 δαχτυλίδια γύρω του (τρίτο πλάνο)
