@@ -1367,12 +1367,29 @@ public:
                 g.setColour (over ? hobby::kPeach : hobby::kRed);
                 g.drawText (over ? "Overdub (Rec MIDI loop)" : "Rec MIDI loop", Rectangle<float> (cx - r, cy + r + lw * 0.5f + 26.0f * s, 2.0f * r, 16.0f * s), Justification::centred, false);
             }
-            {   // μόνιμη λωρίδα κάτω από τον κύκλο: για το επιλεγμένο block δείχνει πόσο μένει ως τη γραμμή του start quantize
-                const double sa = valid ? engine.startAtOut[(size_t) sel].load() : -1.0;
-                const double sf = valid ? engine.startFromOut[(size_t) sel].load() : -1.0;
+            {   // μόνιμη λωρίδα κάτω από τον κύκλο: ακολουθεί το block που περιμένει ή γράφει (όχι αναγκαστικά το επιλεγμένο: μπορείς να γράφεις σε ένα block και να παίζεις σε άλλο)
+                int tb = -1;
+                for (int b2 = 0; b2 < flow::numBlocks; ++b2)
+                {
+                    if (engine.active[(size_t) b2].load() == 0) continue;
+                    const int st2 = engine.loopStateOut[(size_t) b2].load();
+                    const bool busy = engine.startFromOut[(size_t) b2].load() >= 0.0 || st2 == flow::loopRec || st2 == flow::loopOver;
+                    if (busy && (tb < 0 || b2 == sel)) tb = b2;
+                }
+                const bool have = tb >= 0;
+                const double sa = have ? engine.startAtOut[(size_t) tb].load() : -1.0;
+                const double sf = have ? engine.startFromOut[(size_t) tb].load() : -1.0;
+                const int st3 = have ? engine.loopStateOut[(size_t) tb].load() : flow::loopOff;
                 const bool waiting = sa > 0.0 && sf >= 0.0 && sa > sf;
                 const float bw = 2.0f * r, bx = cx - r, by = cy + r + lw * 0.5f + 52.0f * s, bh = jmax (4.0f, 5.0f * s);
                 g.setColour (Colour (0xff3a3430)); g.fillRoundedRectangle (bx, by, bw, bh, bh * 0.5f);
+                if (have)   // ποιο block: κύκλος με το χρώμα και τον αριθμό του
+                {
+                    const float dr = 8.0f * s;
+                    g.setColour (blockLight (tb)); g.fillEllipse (bx - dr * 2.0f - 4.0f * s, by + bh * 0.5f - dr, 2.0f * dr, 2.0f * dr);
+                    g.setColour (Colour (0xff23201d)); g.setFont (hobby::makeFont (typeface, 11.0f * s).boldened());
+                    g.drawText (String (tb + 1), Rectangle<float> (bx - dr * 2.0f - 4.0f * s, by + bh * 0.5f - dr, 2.0f * dr, 2.0f * dr), Justification::centred, false);
+                }
                 if (waiting)
                 {
                     const float f = (float) jlimit (0.0, 1.0, (now - sf) / (sa - sf));
@@ -1386,9 +1403,9 @@ public:
                         else { g.setColour (k == done ? hobby::kRed : Colour (0xff6b625a)); g.drawEllipse (px - pr, py - pr, 2.0f * pr, 2.0f * pr, 1.5f); }
                     }
                 }
-                else if (recLoop || over)
+                else if (st3 == flow::loopRec || st3 == flow::loopOver)
                 {
-                    g.setColour (over ? hobby::kPeach : hobby::kRed); g.fillRoundedRectangle (bx, by, bw, bh, bh * 0.5f);
+                    g.setColour (st3 == flow::loopOver ? hobby::kPeach : hobby::kRed); g.fillRoundedRectangle (bx, by, bw, bh, bh * 0.5f);
                 }
             }
         }
