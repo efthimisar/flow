@@ -1265,6 +1265,7 @@ namespace flow
             juce::MidiBuffer out;
             int followKey = -1;   // κατάσταση Follow που ισχύει για τις νότες που ηχούν (αλλάζει → οι κρατημένες νότες ξαναπαίζονται)
             std::bitset<128> pressed, latched, sounding, loopSounding, recOpen;
+            std::bitset<128> liveOutHeld, loopOutHeld;   // ποια νότες εξόδου κρατά το live και ποιες η λούπα: το noteOff της μίας πηγής δεν κόβει τη νότα της άλλης
             std::bitset<128> lpGroup, lpSingle;   // LP: νότες που μαζεύονται στο παράθυρο συγχορδίας / μονές νότες που παίζουν όσο πατιούνται
             bool lpOpen = false;
             int64_t lpEnd = 0;
@@ -1322,7 +1323,7 @@ namespace flow
 
             void resetState()
             {
-                pressed.reset(); latched.reset(); sounding.reset(); loopSounding.reset(); recOpen.reset();
+                pressed.reset(); latched.reset(); sounding.reset(); loopSounding.reset(); recOpen.reset(); liveOutHeld.reset(); loopOutHeld.reset();
                 lpGroup.reset(); lpSingle.reset(); lpOpen = false; lpEnd = 0;
                 for (auto& c : alChord) c.reset();
                 alSwitch.reset(); alGroup.reset(); alPending.reset(); alMute.reset(); alOpen = false; alHavePending = false; alEnd = 0;
@@ -2522,11 +2523,15 @@ private:
                 const bool looped = B.loopState == loopPlay && B.nLayers > 0;
                 const int fn = looped ? note : followMapNote (b, note);
                 B.outNote[(size_t) note] = (uint8_t) juce::jlimit (0, 127, fn + transpose[(size_t) b].load());
-                B.out.addEvent (juce::MidiMessage::noteOn (1, B.outNote[(size_t) note], (juce::uint8) vel), pos);
+                const size_t o = (size_t) B.outNote[(size_t) note];
+                if (! B.loopOutHeld[o]) B.out.addEvent (juce::MidiMessage::noteOn (1, B.outNote[(size_t) note], (juce::uint8) vel), pos);   // η λούπα την κρατά ήδη: δεν ξαναχτυπά
+                B.liveOutHeld.set (o);
             }
             else
             {
-                B.out.addEvent (juce::MidiMessage::noteOff (1, B.outNote[(size_t) note]), pos);
+                const size_t o = (size_t) B.outNote[(size_t) note];
+                B.liveOutHeld.reset (o);
+                if (! B.loopOutHeld[o]) B.out.addEvent (juce::MidiMessage::noteOff (1, B.outNote[(size_t) note]), pos);   // την κρατά ακόμα η λούπα: δεν την κόβουμε
             }
             B.sounding.set ((size_t) note, on);
 
@@ -2707,9 +2712,17 @@ private:
                 {
                     if (B.loopVoiceN[(size_t) n] > 0)
                         for (int v = 0; v < B.loopVoiceN[(size_t) n]; ++v)
-                            B.out.addEvent (juce::MidiMessage::noteOff (1, B.loopOutV[(size_t) n][(size_t) v]), 0);
+                        {
+                            const size_t o = (size_t) B.loopOutV[(size_t) n][(size_t) v];
+                            B.loopOutHeld.reset (o);
+                            if (! B.liveOutHeld[o]) B.out.addEvent (juce::MidiMessage::noteOff (1, B.loopOutV[(size_t) n][(size_t) v]), 0);
+                        }
                     else
-                        B.out.addEvent (juce::MidiMessage::noteOff (1, B.loopOut[(size_t) n]), 0);
+                    {
+                        const size_t o = (size_t) B.loopOut[(size_t) n];
+                        B.loopOutHeld.reset (o);
+                        if (! B.liveOutHeld[o]) B.out.addEvent (juce::MidiMessage::noteOff (1, B.loopOut[(size_t) n]), 0);
+                    }
                     B.loopVoiceN[(size_t) n] = 0;
                 }
 
@@ -3446,7 +3459,10 @@ private:
         {
             for (int n = 0; n < 128; ++n)
                 if (B.sounding[(size_t) n])
+                {
+                    B.liveOutHeld.reset ((size_t) B.outNote[(size_t) n]);
                     B.out.addEvent (juce::MidiMessage::noteOff (1, B.outNote[(size_t) n]), 0);
+                }
             cutLoopNotes (B);
             B.sounding.reset();
             B.pressed.reset();
@@ -3881,7 +3897,8 @@ private:
                                     for (int k = 0; k < cnt; ++k) dup = dup || B.loopOutV[(size_t) a.note][(size_t) k] == o;
                                     if (dup) continue;
                                     B.loopOutV[(size_t) a.note][(size_t) cnt++] = (uint8_t) o;
-                                    B.out.addEvent (juce::MidiMessage::noteOn (1, o, (juce::uint8) vel), a.pos);
+                                    if (! B.liveOutHeld[(size_t) o]) B.out.addEvent (juce::MidiMessage::noteOn (1, o, (juce::uint8) vel), a.pos);
+                                    B.loopOutHeld.set ((size_t) o);
                                 }
                                 B.loopVoiceN[(size_t) a.note] = (uint8_t) cnt;
                             }
@@ -3889,7 +3906,9 @@ private:
                             {
                                 B.loopVoiceN[(size_t) a.note] = 0;
                                 B.loopOut[(size_t) a.note] = (uint8_t) juce::jlimit (0, 127, followMapNote (b, a.note) + transpose[(size_t) b].load());
-                                B.out.addEvent (juce::MidiMessage::noteOn (1, B.loopOut[(size_t) a.note], (juce::uint8) a.vel), a.pos);
+                                const size_t o = (size_t) B.loopOut[(size_t) a.note];
+                                if (! B.liveOutHeld[o]) B.out.addEvent (juce::MidiMessage::noteOn (1, B.loopOut[(size_t) a.note], (juce::uint8) a.vel), a.pos);
+                                B.loopOutHeld.set (o);
                             }
                         }
                         else
@@ -3897,11 +3916,19 @@ private:
                             if (B.loopVoiceN[(size_t) a.note] > 0)
                             {
                                 for (int v = 0; v < B.loopVoiceN[(size_t) a.note]; ++v)
-                                    B.out.addEvent (juce::MidiMessage::noteOff (1, B.loopOutV[(size_t) a.note][(size_t) v]), a.pos);
+                                {
+                                    const size_t o = (size_t) B.loopOutV[(size_t) a.note][(size_t) v];
+                                    B.loopOutHeld.reset (o);
+                                    if (! B.liveOutHeld[o]) B.out.addEvent (juce::MidiMessage::noteOff (1, B.loopOutV[(size_t) a.note][(size_t) v]), a.pos);
+                                }
                                 B.loopVoiceN[(size_t) a.note] = 0;
                             }
                             else
-                                B.out.addEvent (juce::MidiMessage::noteOff (1, B.loopOut[(size_t) a.note]), a.pos);
+                            {
+                                const size_t o = (size_t) B.loopOut[(size_t) a.note];
+                                B.loopOutHeld.reset (o);
+                                if (! B.liveOutHeld[o]) B.out.addEvent (juce::MidiMessage::noteOff (1, B.loopOut[(size_t) a.note]), a.pos);
+                            }
                         }
                         B.loopSounding.set ((size_t) a.note, a.on);
                         break;
