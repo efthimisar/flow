@@ -4623,7 +4623,7 @@ private:
         engine.snapQ = jlimit (0, 2, root.getIntAttribute ("snapQ", 2));
         engine.loopFit = jlimit (0, 1, root.getIntAttribute ("loopFit", 0));
         engine.tapMs = jlimit (300, 1500, root.getIntAttribute ("tapMs", 500));
-        engine.autoLoop = jlimit (0, 1, root.getIntAttribute ("autoLoop", 0));   // 2 (On Rec, παλιό) → 1
+        engine.autoLoop = jlimit (0, 2, root.getIntAttribute ("autoLoop", 0));   // 2 (On Rec, παλιό) → 1
         // το tempo του set ισχύει: δεν το αλλάζει η αυτόματη ανίχνευση και το Link παίρνει το tempo του set
         {
             const bool manual = root.getIntAttribute ("tempoManual", 1) != 0 || std::abs (engine.tempo.load() - 110.0) > 0.01;
@@ -5539,7 +5539,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.34"; }
+    const String getApplicationVersion() override { return "0.90.35"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

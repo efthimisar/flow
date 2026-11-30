@@ -347,7 +347,7 @@ namespace flow
         std::atomic<int> pedalMute { 0 }, pedalDel { 0 };       // πατήματα πεταλιού (mute / σβήσιμο): ο αριθμός πατημάτων = αριθμός block
         std::atomic<int> tapsMuteOut { 0 }, tapsDelOut { 0 };   // πατήματα που μετρήθηκαν τώρα (για την κεφαλίδα)
         std::atomic<int> tapMs { 500 };                         // αναμονή μετά το τελευταίο πάτημα
-        std::atomic<int> autoLoop { 0 };                        // ανίχνευση επανάληψης: 0 = Off, 1 = Auto (ξεκινά μόνη)
+        std::atomic<int> autoLoop { 0 };                        // ανίχνευση επανάληψης: 0 = Off, 1 = Auto (ρυθμός που επαναλαμβάνεται σε κάθε μέτρο), 2 = Phrase (φράση που παίζεις δύο φορές)
         std::atomic<bool> tempoUserSet { false };               // το tempo το όρισες εσύ (κουτί, tap, Link, set): η ανίχνευση δεν το αλλάζει
         std::array<std::atomic<int>, numBlocks> autoPausedOut;   // 1 = η αυτόματη ανίχνευση του block είναι σε παύση (μετά από διαγραφή)
         std::array<std::atomic<int>, numBlocks> autoReadyOut;   // 1 = το block είναι έτοιμο για λούπα (για την κεφαλίδα)
@@ -1255,7 +1255,7 @@ namespace flow
         };
 
         struct HistEv { int64_t t; bool on; int note; int vel; };
-        struct AutoHit { double D = 0.0; int64_t tStart = 0; };
+        struct AutoHit { double D = 0.0; int64_t tStart = 0; int bars = 0; };
 
         struct Block
         {
@@ -2533,7 +2533,7 @@ private:
             if (autoLoop.load() != 0 && B.loopState == loopOff)
             {
                 B.hist.push_back ({ curGs + pos, on, note, vel });
-                if (B.hist.size() > 3000) B.hist.erase (B.hist.begin(), B.hist.begin() + 1000);
+                if (B.hist.size() > 12000) B.hist.erase (B.hist.begin(), B.hist.begin() + 3000);
             }
 
             if (B.loopState == loopRec || B.loopState == loopOver)
@@ -3306,24 +3306,138 @@ private:
                      + ", len=" + juce::String (len, 1) + " beats, ok=" + juce::String (ok ? 1 : 0));
         }
 
+        // Phrase: βρίσκει ότι η φράση που μόλις έπαιξες είναι ίδια με την προηγούμενη ίσου μήκους (1, 2, 3, 4, 6 ή 8 μέτρα στο tempo που ξέρει το Flow).
+        // Συγκρίνει χρόνους ΚΑΙ ύψη νοτών. Προϋπόθεση: μετρονόμος ή tempo που έχεις ορίσει.
+        int64_t phraseLogS = 0;
+        bool detectPhrase (Block& B, int64_t nowS, double sr, AutoHit& out)
+        {
+            const bool linkActive = linkWanted.load() && link.isEnabled();
+            if (! (tempoUserSet.load() || tempoAdopted || linkActive || metroOn.load())) return false;
+            const double D = 240.0 / juce::jlimit (40.0, 240.0, tempo.load());   // μήκος μέτρου σε δευτερόλεπτα
+            const double now = (double) nowS / sr;
+            const double from = now - 2.0 * 8.0 * D - 3.0;
+            std::vector<double> tm; std::vector<int> nt;
+            for (const auto& e : B.hist)
+                if (e.on) { const double t = (double) e.t / sr; if (t >= from) { tm.push_back (t); nt.push_back (e.note); } }
+            const size_t n = tm.size();
+            if (n < 8) return false;
+            const double tL = tm.back();
+            if (now - tL > 1.5) return false;   // δεν παίζεις πια
+
+            std::vector<double> iois;
+            for (size_t i = 1; i < n; ++i) iois.push_back (tm[i] - tm[i - 1]);
+            std::sort (iois.begin(), iois.end());
+            const double tol = juce::jlimit (0.04, 0.09, 0.4 * iois[iois.size() / 2]);
+
+            auto has = [&] (double t, int note)
+            {
+                auto it = std::lower_bound (tm.begin(), tm.end(), t - tol);
+                for (; it != tm.end() && *it <= t + tol; ++it)
+                    if (nt[(size_t) (it - tm.begin())] == note) return true;
+                return false;
+            };
+
+            double bestFrac = 0.0; int bestP = 0;
+            for (int P : { 1, 2, 3, 4, 6, 8 })
+            {
+                const double T = (double) P * D;
+                int rN = 0, rOk = 0, qN = 0, qOk = 0;
+                double rFirst = -1.0;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    if (tm[i] > tL - T + tol)
+                    {
+                        ++rN; if (rFirst < 0.0) rFirst = tm[i];
+                        if (has (tm[i] - T, nt[i])) ++rOk;
+                    }
+                    else if (tm[i] > tL - 2.0 * T + tol)
+                    {
+                        ++qN;
+                        if (has (tm[i] + T, nt[i])) ++qOk;
+                    }
+                }
+                if (rN < 4 || qN < 4 || rFirst < 0.0 || tL - rFirst < 0.4 * T) continue;
+                const double frac = std::min ((double) rOk / (double) rN, (double) qOk / (double) qN);
+                if (frac > bestFrac) { bestFrac = frac; bestP = P; }
+                if (frac >= 0.92)
+                {
+                    out.D = D; out.tStart = (int64_t) (rFirst * sr); out.bars = P;
+                    return true;
+                }
+            }
+            if (nowS - phraseLogS > (int64_t) (3.0 * sr))
+            {
+                phraseLogS = nowS;
+                flowLog ("phrase: no repeat yet, notes=" + juce::String ((int) n) + ", best=" + (bestP > 0 ? juce::String (bestP) + " bars " + juce::String (juce::roundToInt (bestFrac * 100.0)) + "%" : juce::String ("none"))
+                         + " (need 92%), bar=" + juce::String (D, 2) + " s, tol=" + juce::String (tol, 3));
+            }
+            return false;
+        }
+
+        void commitPhrase (Block& B, int b, const AutoHit& hit, int64_t nowS, double sr, double beatAtNow)
+        {
+            auto beatOf = [&] (int64_t t) { return beatAtNow - (double) (nowS - t) * blkBps; };
+            const double len = (double) hit.bars * (double) beatsPerBar;
+            const double T = (double) hit.bars * hit.D;
+            const double tS = (double) hit.tStart / sr;
+            const double edge = 0.05;
+            const double A = snapAnchor (B, beatOf (hit.tStart), false);
+
+            B.rec.clear();
+            B.recOpen.reset();
+            std::bitset<128> open;
+            for (const auto& e : B.hist)
+            {
+                const double rel = (double) e.t / sr - tS;
+                if (e.on)
+                {
+                    if (rel < -edge || rel >= T - edge) continue;
+                    B.rec.push_back ({ beatOf (e.t), true, e.note, e.vel });
+                    open.set ((size_t) e.note);
+                }
+                else if (open[(size_t) e.note] && rel <= T)
+                {
+                    B.rec.push_back ({ beatOf (e.t), false, e.note, 0 });
+                    open.reset ((size_t) e.note);
+                }
+            }
+            B.recOpen = open;
+            B.recStart = A;
+
+            const int sq = snapQ.load();
+            forceGridBeats = sq == 1 ? 0.5 : 0.25;
+            const bool ok = commitLayer (B, A + len, len);
+            forceGridBeats = 0.0;
+
+            offAll (B, b, 0);
+            B.hist.clear();
+            B.autoReady = false;
+            autoReadyOut[(size_t) b] = 0;
+            if (ok) { B.loopState = loopPlay; holdOffAfterLoop (B); }
+            else stopLoop (B);
+            flowLog ("phrase loop: block " + juce::String (b + 1) + ", " + juce::String (hit.bars) + " bars, start beat " + juce::String (A, 2) + ", ok=" + juce::String (ok ? 1 : 0));
+        }
+
         void autoLoopStep (Block& B, int b, int64_t nowS, double sr, double beatAtNow)
         {
             if (nowS - B.lastDetect < (int64_t) (0.1 * sr)) return;
             B.lastDetect = nowS;
 
-            const int64_t oldest = nowS - (int64_t) (25.0 * sr);
+            const int64_t oldest = nowS - (int64_t) ((autoLoop.load() == 2 ? 110.0 : 25.0) * sr);
             size_t cut = 0;
             while (cut < B.hist.size() && B.hist[cut].t < oldest) ++cut;
             if (cut > 0) B.hist.erase (B.hist.begin(), B.hist.begin() + (long) cut);
 
             AutoHit hit;
-            const bool found = detectLoop (B, nowS, sr, hit);
+            const bool phrase = autoLoop.load() == 2;
+            const bool found = phrase ? detectPhrase (B, nowS, sr, hit) : detectLoop (B, nowS, sr, hit);
             B.autoReady = found;
             autoReadyOut[(size_t) b] = found ? 1 : 0;
             if (found)
             {
                 B.autoHit = hit;
-                if (autoLoop.load() == 1)
+                if (phrase) commitPhrase (B, b, hit, nowS, sr, beatAtNow);
+                else if (autoLoop.load() == 1)
                     commitAuto (B, b, hit, nowS, sr, beatAtNow);
             }
         }
