@@ -1255,7 +1255,7 @@ namespace flow
         };
 
         struct HistEv { int64_t t; bool on; int note; int vel; };
-        struct AutoHit { double D = 0.0; int64_t tStart = 0; int bars = 0; };
+        struct AutoHit { double D = 0.0; int64_t tStart = 0; int bars = 0; bool adopt = false; };
 
         struct Block
         {
@@ -3325,10 +3325,10 @@ private:
         bool detectPhrase (Block& B, int64_t nowS, double sr, AutoHit& out)
         {
             const bool linkActive = linkWanted.load() && link.isEnabled();
-            if (! (tempoUserSet.load() || tempoAdopted || linkActive || metroOn.load())) return false;
-            const double D = 240.0 / juce::jlimit (40.0, 240.0, tempo.load());   // μήκος μέτρου σε δευτερόλεπτα
+            const bool tempoKnown = tempoUserSet.load() || tempoAdopted || linkActive || metroOn.load();
+            const double D = 240.0 / juce::jlimit (40.0, 240.0, tempo.load());   // μήκος μέτρου σε δευτερόλεπτα (όταν το tempo είναι γνωστό)
             const double now = (double) nowS / sr;
-            const double from = now - 2.0 * 8.0 * D - 3.0;
+            const double from = tempoKnown ? now - 2.0 * 8.0 * D - 3.0 : now - 100.0;
             std::vector<double> tm; std::vector<int> nt;
             for (const auto& e : B.hist)
                 if (e.on) { const double t = (double) e.t / sr; if (t >= from) { tm.push_back (t); nt.push_back (e.note); } }
@@ -3350,13 +3350,10 @@ private:
                 return false;
             };
 
-            double bestFrac = 0.0; int bestP = 0;
-            for (int P : { 1, 2, 3, 4, 6, 8 })
+            // πόσο καλά ταιριάζει η τελευταία περίοδος T με την προηγούμενη (χρόνοι ΚΑΙ ύψη). -1 αν δεν υπάρχουν αρκετές νότες.
+            auto score = [&] (double T, double& rFirstOut)
             {
-                const double T = (double) P * D;
-                int rN = 0, rOk = 0, qN = 0, qOk = 0;
-                double rFirst = -1.0;
-                // ολίσθηση: ο πραγματικός χρόνος επανάληψης διαφέρει λίγο από P μέτρα του ρολογιού (παίζεις ανθρώπινα). Τη μετράμε από τα ίδια τα δεδομένα.
+                // ολίσθηση: ο πραγματικός χρόνος επανάληψης διαφέρει λίγο από T (παίζεις ανθρώπινα). Τη μετράμε από τα ίδια τα δεδομένα.
                 double shift = 0.0;
                 {
                     std::vector<double> ds;
@@ -3371,6 +3368,8 @@ private:
                     }
                     if (ds.size() >= 4) { std::sort (ds.begin(), ds.end()); shift = ds[ds.size() / 2]; }
                 }
+                int rN = 0, rOk = 0, qN = 0, qOk = 0;
+                double rFirst = -1.0;
                 for (size_t i = 0; i < n; ++i)
                 {
                     if (tm[i] > tL - T + tol)
@@ -3384,32 +3383,91 @@ private:
                         if (has (tm[i] + T - shift, nt[i])) ++qOk;
                     }
                 }
-                if (rN < 4 || qN < 4 || rFirst < 0.0 || tL - rFirst < 0.4 * T) continue;
-                const double frac = std::min ((double) rOk / (double) rN, (double) qOk / (double) qN);
-                if (frac > bestFrac) { bestFrac = frac; bestP = P; }
-                if (frac >= 0.85)
+                rFirstOut = rFirst;
+                if (rN < 4 || qN < 4 || rFirst < 0.0 || tL - rFirst < 0.4 * T) return -1.0;
+                return std::min ((double) rOk / (double) rN, (double) qOk / (double) qN);
+            };
+
+            double bestFrac = 0.0; double bestT = 0.0;
+            if (tempoKnown)
+            {
+                for (int P : { 1, 2, 3, 4, 6, 8 })
                 {
-                    out.D = D; out.tStart = (int64_t) (rFirst * sr); out.bars = P;
+                    double rFirst = -1.0;
+                    const double frac = score ((double) P * D, rFirst);
+                    if (frac > bestFrac) { bestFrac = frac; bestT = (double) P * D; }
+                    if (frac >= 0.85)
+                    {
+                        out.D = D; out.tStart = (int64_t) (rFirst * sr); out.bars = P; out.adopt = false;
+                        return true;
+                    }
+                }
+            }
+            else
+            {
+                // χωρίς γνωστό tempo: η περίοδος βγαίνει από τα ίδια τα δεδομένα. Υποψήφιες: αποστάσεις από την τελευταία νότα σε προηγούμενη νότα ίδιου ύψους.
+                std::vector<double> cands;
+                for (size_t j = n - 1; j-- > 0;)
+                    if (nt[j] == nt.back())
+                    {
+                        const double T = tL - tm[j];
+                        if (T >= 1.5 && T <= 45.0 && (cands.empty() || std::abs (cands.back() - T) > 0.08)) cands.push_back (T);
+                    }
+                std::sort (cands.begin(), cands.end());
+                for (double T : cands)
+                {
+                    double rFirst = -1.0;
+                    const double frac = score (T, rFirst);
+                    if (frac > bestFrac) { bestFrac = frac; bestT = T; }
+                    if (frac < 0.85) continue;
+                    // πόσα μέτρα είναι η φράση; διαλέγουμε όσα δίνουν tempo πιο κοντά στα 100 bpm (60–150)
+                    int bestP = 0; double bestD = 1e9;
+                    for (int P : { 1, 2, 3, 4, 6, 8 })
+                    {
+                        const double bpm = 60.0 * (double) beatsPerBar * (double) P / T;
+                        if (bpm < 60.0 || bpm > 150.0) continue;
+                        const double d = std::abs (std::log (bpm / 100.0));
+                        if (d < bestD) { bestD = d; bestP = P; }
+                    }
+                    if (bestP == 0) continue;
+                    out.D = T / (double) bestP; out.tStart = (int64_t) (rFirst * sr); out.bars = bestP; out.adopt = true;
                     return true;
                 }
             }
             if (nowS - phraseLogS > (int64_t) (3.0 * sr))
             {
                 phraseLogS = nowS;
-                flowLog ("phrase: no repeat yet, notes=" + juce::String ((int) n) + ", best=" + (bestP > 0 ? juce::String (bestP) + " bars " + juce::String (juce::roundToInt (bestFrac * 100.0)) + "%" : juce::String ("none"))
-                         + " (need 85%), bar=" + juce::String (D, 2) + " s, tol=" + juce::String (tol, 3));
+                flowLog ("phrase: no repeat yet, notes=" + juce::String ((int) n) + ", best=" + (bestT > 0.0 ? juce::String (bestT, 2) + " s " + juce::String (juce::roundToInt (bestFrac * 100.0)) + "%" : juce::String ("none"))
+                         + " (need 85%), tempo " + (tempoKnown ? juce::String ("known, bar=") + juce::String (D, 2) + " s" : juce::String ("free")) + ", tol=" + juce::String (tol, 3));
             }
             return false;
         }
 
         void commitPhrase (Block& B, int b, const AutoHit& hit, int64_t nowS, double sr, double beatAtNow)
         {
-            auto beatOf = [&] (int64_t t) { return beatAtNow - (double) (nowS - t) * blkBps; };
+            double clockBps = blkBps;
+            if (hit.adopt)
+            {
+                const double bpm = juce::jlimit (40.0, 240.0, 60.0 * (double) beatsPerBar / hit.D);
+                tempo = bpm;
+                tempoAdopted = true;
+                ++changeCount;
+                clockBps = bpm / (60.0 * sr);
+            }
+            auto beatRaw = [&] (int64_t t) { return beatAtNow - (double) (nowS - t) * clockBps; };
+            double adoptShift = 0.0;
+            if (hit.adopt)
+            {
+                const double bs = beatRaw (hit.tStart);
+                adoptShift = std::round (bs / (double) beatsPerBar) * (double) beatsPerBar - bs;   // το ρολόι ευθυγραμμίζεται στο πρώτο σου πλήκτρο
+                pendingBeatShift += adoptShift;
+            }
+            auto beatOf = [&] (int64_t t) { return beatRaw (t) + adoptShift; };
             const double len = (double) hit.bars * (double) beatsPerBar;
             const double T = (double) hit.bars * hit.D;
             const double tS = (double) hit.tStart / sr;
             const double edge = 0.05;
-            const double A = snapAnchor (B, beatOf (hit.tStart), false);
+            const double A = hit.adopt ? beatOf (hit.tStart) : snapAnchor (B, beatOf (hit.tStart), false);
 
             B.rec.clear();
             B.recOpen.reset();
