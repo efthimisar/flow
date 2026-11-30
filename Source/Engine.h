@@ -3340,7 +3340,7 @@ private:
             std::vector<double> iois;
             for (size_t i = 1; i < n; ++i) iois.push_back (tm[i] - tm[i - 1]);
             std::sort (iois.begin(), iois.end());
-            const double tol = juce::jlimit (0.04, 0.09, 0.4 * iois[iois.size() / 2]);
+            const double tol = juce::jlimit (0.05, 0.12, 0.4 * iois[iois.size() / 2]);
 
             auto has = [&] (double t, int note)
             {
@@ -3356,23 +3356,38 @@ private:
                 const double T = (double) P * D;
                 int rN = 0, rOk = 0, qN = 0, qOk = 0;
                 double rFirst = -1.0;
+                // ολίσθηση: ο πραγματικός χρόνος επανάληψης διαφέρει λίγο από P μέτρα του ρολογιού (παίζεις ανθρώπινα). Τη μετράμε από τα ίδια τα δεδομένα.
+                double shift = 0.0;
+                {
+                    std::vector<double> ds;
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        if (tm[i] <= tL - T + tol) continue;
+                        const double c = tm[i] - T; double bd = 1e9;
+                        auto it = std::lower_bound (tm.begin(), tm.end(), c - 0.2);
+                        for (; it != tm.end() && *it <= c + 0.2; ++it)
+                            if (nt[(size_t) (it - tm.begin())] == nt[i] && std::abs (*it - c) < std::abs (bd)) bd = *it - c;
+                        if (std::abs (bd) <= 0.2) ds.push_back (bd);
+                    }
+                    if (ds.size() >= 4) { std::sort (ds.begin(), ds.end()); shift = ds[ds.size() / 2]; }
+                }
                 for (size_t i = 0; i < n; ++i)
                 {
                     if (tm[i] > tL - T + tol)
                     {
                         ++rN; if (rFirst < 0.0) rFirst = tm[i];
-                        if (has (tm[i] - T, nt[i])) ++rOk;
+                        if (has (tm[i] - T + shift, nt[i])) ++rOk;
                     }
                     else if (tm[i] > tL - 2.0 * T + tol)
                     {
                         ++qN;
-                        if (has (tm[i] + T, nt[i])) ++qOk;
+                        if (has (tm[i] + T - shift, nt[i])) ++qOk;
                     }
                 }
                 if (rN < 4 || qN < 4 || rFirst < 0.0 || tL - rFirst < 0.4 * T) continue;
                 const double frac = std::min ((double) rOk / (double) rN, (double) qOk / (double) qN);
                 if (frac > bestFrac) { bestFrac = frac; bestP = P; }
-                if (frac >= 0.92)
+                if (frac >= 0.85)
                 {
                     out.D = D; out.tStart = (int64_t) (rFirst * sr); out.bars = P;
                     return true;
@@ -3382,7 +3397,7 @@ private:
             {
                 phraseLogS = nowS;
                 flowLog ("phrase: no repeat yet, notes=" + juce::String ((int) n) + ", best=" + (bestP > 0 ? juce::String (bestP) + " bars " + juce::String (juce::roundToInt (bestFrac * 100.0)) + "%" : juce::String ("none"))
-                         + " (need 92%), bar=" + juce::String (D, 2) + " s, tol=" + juce::String (tol, 3));
+                         + " (need 85%), bar=" + juce::String (D, 2) + " s, tol=" + juce::String (tol, 3));
             }
             return false;
         }
