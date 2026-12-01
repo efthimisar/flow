@@ -3388,6 +3388,44 @@ private:
                 return std::min ((double) rOk / (double) rN, (double) qOk / (double) qN);
             };
 
+            // Κύρια ανίχνευση: οι τελευταίες K νότες έχουν την ίδια σειρά υψών με τις K πριν από αυτές, και παρόμοιο ρυθμό μέσα στη φράση.
+            // Δεν ζητά ακριβή χρόνο ούτε μετρονόμο· ο χρόνος ελέγχεται χαλαρά (±max(120 ms, 6% της φράσης)).
+            for (size_t K = 5; K <= std::min<size_t> (n / 2, 200); ++K)
+            {
+                const size_t a = n - K, b0 = n - 2 * K;
+                const double T = tm[a] - tm[b0];
+                if (T < 1.5 || T > 45.0) continue;
+                std::bitset<128> distinct;
+                for (size_t i = a; i < n; ++i) distinct.set ((size_t) nt[i]);
+                if (distinct.count() < 2) continue;
+                const double tolT = std::max (0.12, 0.06 * T);
+                size_t ok = 0;
+                for (size_t i = 0; i < K; ++i)
+                    if (nt[a + i] == nt[b0 + i] && std::abs ((tm[a + i] - tm[a]) - (tm[b0 + i] - tm[b0])) <= tolT) ++ok;
+                if ((double) ok < 0.85 * (double) K) continue;
+
+                if (tempoKnown)
+                {
+                    int P = 0;
+                    for (int c : { 1, 2, 3, 4, 6, 8 })
+                        if (std::abs (T - (double) c * D) <= 0.2 * D) { P = c; break; }
+                    if (P == 0) continue;
+                    out.D = D; out.tStart = (int64_t) (tm[a] * sr); out.bars = P; out.adopt = false;
+                    return true;
+                }
+                int bestP = 0; double bestD = 1e9;
+                for (int P : { 1, 2, 3, 4, 6, 8 })
+                {
+                    const double bpm = 60.0 * (double) beatsPerBar * (double) P / T;
+                    if (bpm < 60.0 || bpm > 150.0) continue;
+                    const double d = std::abs (std::log (bpm / 100.0));
+                    if (d < bestD) { bestD = d; bestP = P; }
+                }
+                if (bestP == 0) continue;
+                out.D = T / (double) bestP; out.tStart = (int64_t) (tm[a] * sr); out.bars = bestP; out.adopt = true;
+                return true;
+            }
+
             double bestFrac = 0.0; double bestT = 0.0;
             if (tempoKnown)
             {
