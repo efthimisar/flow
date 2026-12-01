@@ -3333,7 +3333,7 @@ private:
             for (const auto& e : B.hist)
                 if (e.on) { const double t = (double) e.t / sr; if (t >= from) { tm.push_back (t); nt.push_back (e.note); } }
             const size_t n = tm.size();
-            if (n < 8) return false;
+            if (n < 6) return false;
             const double tL = tm.back();
             if (now - tL > 1.5) return false;   // δεν παίζεις πια
 
@@ -3390,7 +3390,7 @@ private:
 
             // Κύρια ανίχνευση: οι τελευταίες K νότες έχουν την ίδια σειρά υψών με τις K πριν από αυτές, και παρόμοιο ρυθμό μέσα στη φράση.
             // Δεν ζητά ακριβή χρόνο ούτε μετρονόμο· ο χρόνος ελέγχεται χαλαρά (±max(120 ms, 6% της φράσης)).
-            for (size_t K = 5; K <= std::min<size_t> (n / 2, 200); ++K)
+            for (size_t K = 4; K <= std::min<size_t> (n / 2, 200); ++K)
             {
                 const size_t a = n - K, b0 = n - 2 * K;
                 const double T = tm[a] - tm[b0];
@@ -3402,13 +3402,14 @@ private:
                 size_t ok = 0;
                 for (size_t i = 0; i < K; ++i)
                     if (nt[a + i] == nt[b0 + i] && std::abs ((tm[a + i] - tm[a]) - (tm[b0 + i] - tm[b0])) <= tolT) ++ok;
-                if ((double) ok < 0.85 * (double) K) continue;
+                if (K < 5 ? ok < K : (double) ok < 0.85 * (double) K) continue;   // πολύ σύντομη φράση (3–4 νότες): πρέπει να ταιριάζουν όλες
 
                 if (tempoKnown)
                 {
+                    // το tempo υπάρχει ήδη (άλλες λούπες): η φράση παίρνει το μικρότερο μήκος από 1, 2, 3, 4, 6, 8 μέτρα που τη χωράει· αν είναι πιο σύντομη συμπληρώνεται με παύση
                     int P = 0;
                     for (int c : { 1, 2, 3, 4, 6, 8 })
-                        if (std::abs (T - (double) c * D) <= 0.2 * D) { P = c; break; }
+                        if ((double) c * D >= T - 0.2 * D) { P = c; break; }
                     if (P == 0) continue;
                     out.D = D; out.tStart = (int64_t) (tm[a] * sr); out.bars = P; out.adopt = false;
                     return true;
