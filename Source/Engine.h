@@ -25,7 +25,9 @@ namespace flow
     constexpr int recAudioKeyNote = 22; // A#0 (μαύρο): Rec Audio (σταματά ή νέο take), δεν παίζει ήχο
     constexpr int followKeyNote = 23;   // B0: ενεργοποιεί/σβήνει το Follow, δεν παίζει ήχο
     constexpr int firstPlayNote = 24;   // C1: το πρώτο πλήκτρο που παίζει ήχο
-    inline bool isControlKey (int n) { return n >= lowestNote && n < firstPlayNote; }
+    constexpr int phraseKeyNote = 108;  // C8: ενεργοποιεί/σβήνει το Phrase (Auto loop), δεν παίζει ήχο
+    inline bool isControlKey (int n) { return (n >= lowestNote && n < firstPlayNote) || n == phraseKeyNote; }
+    inline int ctlBit (int n) { return n == phraseKeyNote ? 31 : n - lowestNote; }   // θέση του πλήκτρου ελέγχου στο ctlHeld
     // καταγραφή βημάτων σε αρχείο (Music/Flow/Flow-log.txt) για να φαίνεται πού σταματά ένα crash
     inline void flowLog (const juce::String& s)
     {
@@ -373,7 +375,7 @@ namespace flow
         std::atomic<int> midiDiagW { 0 };
         std::atomic<int> midiCount { 0 };       // μετρά τα μηνύματα MIDI που έρχονται (για την ένδειξη στην κεφαλίδα)
         std::atomic<int> tapActiveOut { 0 };
-        std::atomic<uint32_t> ctlHeld { 0 };   // πατημένα πλήκτρα ελέγχου (bit 0 = A0)
+        std::atomic<uint32_t> ctlHeld { 0 };   // πατημένα πλήκτρα ελέγχου (bit 0 = A0, bit 31 = C8)
 
         // metronome
         std::atomic<bool> metroOn { false };
@@ -2009,13 +2011,18 @@ private:
                 }
                 else if ((msg.isNoteOn() || msg.isNoteOff()) && msg.getNoteNumber() >= lowestNote)   // πλήκτρα ελέγχου: ανάβει η τελεία όσο είναι πατημένα
                 {
-                    const uint32_t bit = 1u << (msg.getNoteNumber() - lowestNote);
+                    const uint32_t bit = 1u << ctlBit (msg.getNoteNumber());
                     if (msg.isNoteOn()) ctlHeld.fetch_or (bit); else ctlHeld.fetch_and (~bit);
                 }
 
                 if (msg.isNoteOn())
                 {
                     const int n = msg.getNoteNumber();
+                    if (n == phraseKeyNote)   // C8 = Phrase on/off (Auto loop 2 ↔ 0), δεν παίζει ήχο
+                    {
+                        autoLoop = autoLoop.load() == 2 ? 0 : 2;
+                        continue;
+                    }
                     if (n == followKeyNote)   // B0 = Follow on/off, δεν παίζει ήχο
                     {
                         toggleFollow();

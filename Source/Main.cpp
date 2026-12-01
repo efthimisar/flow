@@ -2231,7 +2231,7 @@ private:
                     if (idx >= 0 && idx < count && idx < 88) buf[(size_t) idx] = (uint8_t) (17 * 4 + 3);   // άσπρο
                 }
 
-        for (int n : { flow::tapKeyNote, flow::recAudioKeyNote, flow::followKeyNote })   // πλήκτρα ελέγχου (tap tempo, Rec Audio, Follow): άσπρα και στο hardware
+        for (int n : { flow::tapKeyNote, flow::recAudioKeyNote, flow::followKeyNote, flow::phraseKeyNote })   // πλήκτρα ελέγχου (tap tempo, Rec Audio, Follow): άσπρα και στο hardware
         {
             const int idx = n - first;
             if (idx >= 0 && idx < count && idx < 88) buf[(size_t) idx] = (uint8_t) (17 * 4 + 3);
@@ -5539,7 +5539,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.41"; }
+    const String getApplicationVersion() override { return "0.90.42"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
