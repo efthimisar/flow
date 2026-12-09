@@ -56,6 +56,8 @@ public:
         std::function<juce::File()> recFolder;
         std::function<void (const juce::File&)> setRecFolder;
         std::function<void()> chooseRecFolder;
+        std::function<int()> recAutoGet;
+        std::function<void (int)> recAutoSet;
         std::function<std::vector<PaintBlock>()> paintBlocks;
         std::function<void (int, int)> paintGroupSet, paintSeqSet;   // block, τιμή
         std::function<float()> masterGet;
@@ -837,6 +839,8 @@ private:
             x += 150;
         }
         pill (g, { 40, 252, 230, 46 }, "Another folder...", false, true, [this] { if (host.chooseRecFolder) host.chooseRecFolder(); });
+        chipRow (g, 40, 328, "Auto record", "Rec Audio records by itself while you play and saves a separate file after 1 minute of silence", { "Off", "On" },
+                 host.recAutoGet ? host.recAutoGet() : 0, [this] (int v) { if (host.recAutoSet) host.recAutoSet (v); });
         note (g, "The quick choices change immediately. Any other folder opens the macOS folder window.", getHeight() - 28);
     }
 

@@ -4095,6 +4095,8 @@ private:
         h.recFolder = [this] { return engine.recorder.getFolder(); };
         h.setRecFolder = [this] (const File& f) { f.createDirectory(); engine.recorder.setFolder (f); saveNow(); };
         h.chooseRecFolder = [this] { chooseTapeFolder(); };
+        h.recAutoGet = [this] { return engine.recorder.isAuto() ? 1 : 0; };
+        h.recAutoSet = [this] (int v) { engine.recorder.setAuto (v != 0); saveNow(); };
         h.scanPlugins = [this] { if (scanning) return; knownPlugins.clear(); startPluginScan(); };
         h.scanBusy = [this] { return scanning; };
         h.plugins = [this]
@@ -4370,6 +4372,7 @@ private:
         root->setAttribute ("loopFit", engine.loopFit.load());
         root->setAttribute ("tapMs", engine.tapMs.load());
         root->setAttribute ("autoLoop", engine.autoLoop.load());
+        root->setAttribute ("recAuto", engine.recorder.isAuto() ? 1 : 0);
         root->setAttribute ("tempoManual", engine.tempoUserSet.load() ? 1 : 0);
         root->setAttribute ("selected", selected);
         if (orbImage.isValid())   // η εικόνα του orb σώζεται μέσα στο set (μικρογραφία JPEG)
@@ -4623,6 +4626,7 @@ private:
         engine.snapQ = jlimit (0, 2, root.getIntAttribute ("snapQ", 2));
         engine.loopFit = jlimit (0, 1, root.getIntAttribute ("loopFit", 0));
         engine.tapMs = jlimit (300, 1500, root.getIntAttribute ("tapMs", 500));
+        engine.recorder.setAuto (root.getIntAttribute ("recAuto", 0) != 0);
         engine.autoLoop = jlimit (0, 2, root.getIntAttribute ("autoLoop", 0));   // 2 (On Rec, παλιό) → 1
         // το tempo του set ισχύει: δεν το αλλάζει η αυτόματη ανίχνευση και το Link παίρνει το tempo του set
         {
@@ -5539,7 +5543,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.42"; }
+    const String getApplicationVersion() override { return "0.90.43"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

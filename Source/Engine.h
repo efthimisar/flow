@@ -1978,6 +1978,7 @@ private:
                 const auto msg = metadata.getMessage();
                 const int pos = juce::jlimit (0, numSamples - 1, metadata.samplePosition);
                 if (! msg.isMidiClock() && ! msg.isActiveSense()) ++midiCount;
+                if (msg.isNoteOnOrOff() || (msg.isController() && msg.getControllerNumber() == 64)) recorder.humanActivity();   // αυτόματο Rec Audio: παίζεις
                 if (! msg.isMidiClock() && ! msg.isActiveSense() && ! msg.isNoteOnOrOff() && msg.getRawDataSize() >= 1)
                 {
                     const auto* d = msg.getRawData();

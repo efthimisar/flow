@@ -1,5 +1,6 @@
 #include "RecorderEngine.h"
 #include <cmath>
+#include <algorithm>
 
 // ---------------------------------------------------------------- WAV 24-bit με κεφαλίδα που ενημερώνεται τακτικά
 class RecorderEngine::WavWriter
@@ -28,6 +29,17 @@ public:
         for (int i = 0; i < n; ++i) { conv (l[i]); conv (r[i]); }
         if (! stream.write (bytes.getData(), (size_t) n * 6)) return false;
         dataBytes += (uint64_t) n * 6;
+        return true;
+    }
+
+    // κόβει το τέλος: κρατά μόνο τα πρώτα `frames` frames
+    bool truncateFrames (int64_t frames)
+    {
+        const uint64_t keep = (uint64_t) juce::jmax<int64_t> (0, frames) * 6;
+        if (keep >= dataBytes) return true;
+        if (! stream.setPosition ((juce::int64) (44 + keep))) return false;
+        stream.truncate();
+        dataBytes = keep;
         return true;
     }
 
@@ -95,6 +107,7 @@ void RecorderEngine::prepare (double sr)
     lastBpm = -1.0; lastScene = -1;
     for (int b = 0; b < kStems; ++b) { lastOff[b] = lastStop[b] = lastMute[b] = -1; }
     framesPushed = 0; framesConsumed = 0;
+    lastActivity.store (-1); lastActSeen = -1; lastLive = 0; pendMidi.clear();
     preRollLen = (int) std::ceil (kPreRollSeconds * sr);
     preRoll.setSize (kChannels, preRollLen);
     preRoll.clear();
@@ -150,7 +163,8 @@ void RecorderEngine::process (const juce::AudioBuffer<float>& buffer, const juce
 
 void RecorderEngine::recordMidi (int block, const juce::MidiBuffer& events)
 {
-    if (! prepared.load (std::memory_order_acquire) || getState() != State::Recording || block < 0 || block >= kStems) return;
+    if (! prepared.load (std::memory_order_acquire) || block < 0 || block >= kStems) return;
+    { const auto st = getState(); if (! (st == State::Recording || (st == State::Armed && autoMode.load()))) return; }
     const int64_t base = framesPushed.load (std::memory_order_relaxed);   // αρχή του τρέχοντος block ήχου (το process() του ίδιου block έρχεται μετά)
     for (const auto meta : events)
     {
@@ -382,12 +396,14 @@ void RecorderEngine::drainMidi()
         int s1, n1, s2, n2;
         midiFifo.prepareToRead (ready, s1, n1, s2, n2);
         const bool rec = getState() == State::Recording && writer != nullptr;
+        const bool armedAuto = ! rec && getState() == State::Armed && autoMode.load();
         auto take = [&] (int start, int cnt)
         {
             for (int i = 0; i < cnt; ++i)
             {
                 const auto& e = midiRing[(size_t) (start + i)];
                 if (rec && e.frame >= takeStartFrame && e.block < kStems) takeMidi[e.block].push_back (e);
+                else if (armedAuto) { pendMidi.push_back (e); if (pendMidi.size() > 8192) pendMidi.erase (pendMidi.begin(), pendMidi.begin() + 4096); }
             }
         };
         take (s1, n1); take (s2, n2);
@@ -526,7 +542,36 @@ void RecorderEngine::finishTake (bool full)
     state = (int) (ok ? State::Stopped : State::Error);
 }
 
-void RecorderEngine::startTake()
+// Αυτόματο κομμάτι: κόβει την ησυχία στο τέλος (κρατά kAutoTailSeconds), πετά πολύ σύντομα κομμάτια, και οπλίζει ξανά
+void RecorderEngine::finishAuto (bool full)
+{
+    if (! autoMode.load() || writer == nullptr) { finishTake (full); return; }
+    const double sr = juce::jmax (1.0, sampleRate.load());
+    const int64_t liveRel = lastLive - takeStartFrame;                       // τελευταίος ήχος/πλήκτρο μέσα στο κομμάτι
+    const int64_t keep = juce::jlimit<int64_t> (0, framesWritten.load(), liveRel + (int64_t) (kAutoTailSeconds * sr));
+    if (! full && keep < (int64_t) (kAutoMinSeconds * sr))                   // τυχαίο πάτημα: δεν αποθηκεύεται
+    {
+        bool ok = true;
+        closeWriters (ok);
+        masterFile.deleteFile();
+        for (int b = 0; b < kStems; ++b) { stemFile[b].deleteFile(); midiFile[b].deleteFile(); }
+        resetArmed();
+        return;
+    }
+    if (keep < framesWritten.load())
+    {
+        writer->truncateFrames (keep);
+        for (auto& w : stemWriter) if (w != nullptr) w->truncateFrames (keep);
+        framesWritten = keep;
+        const int64_t endFrame = takeStartFrame + keep;
+        for (auto& v : takeMidi) v.erase (std::remove_if (v.begin(), v.end(), [endFrame] (const MidiEv& e) { return e.frame > endFrame; }), v.end());
+        takeInfo.erase (std::remove_if (takeInfo.begin(), takeInfo.end(), [endFrame] (const InfoEv& e) { return e.frame > endFrame; }), takeInfo.end());
+    }
+    finishTake (full);
+    resetArmed();
+}
+
+void RecorderEngine::startTake (int backFrames)
 {
     juce::File dir = getFolder();
     if (! dir.createDirectory().wasOk() || ! dir.hasWriteAccess()) { enterError(); return; }
@@ -541,7 +586,9 @@ void RecorderEngine::startTake()
     takeInfo.clear();
     for (auto& pk : takeStemPeak) pk = 0.0f;
     drainMidi();                                  // ό,τι ήρθε πριν το πάτημα δεν ανήκει στο take
-    takeStartFrame = framesConsumed;              // η πρώτη στιγμή του WAV
+    takeStartFrame = framesConsumed - backFrames;   // η πρώτη στιγμή του WAV (στο αυτόματο: η αρχή του chunk που έφερε τον ήχο)
+    for (const auto& e : pendMidi) if (backFrames > 0 && e.frame >= takeStartFrame && e.block < kStems) takeMidi[e.block].push_back (e);
+    pendMidi.clear();
     drainInfo (true);
     initBpm = curBpm > 0.0 ? curBpm : 120.0;
     for (int b = 0; b < kStems; ++b) { initOff[b] = curOff[b]; initStop[b] = curStop[b]; initMute[b] = curMute[b]; }
@@ -584,7 +631,7 @@ void RecorderEngine::workerStep()
     {
         switch (getState())
         {
-            case State::Recording: finishTake (false); break;
+            case State::Recording: finishTake (false); if (autoMode.load()) resetArmed(); break;   // στο αυτόματο: το επόμενο κομμάτι ξεκινά με τον επόμενο ήχο
             case State::Stopped:
             case State::Error:     resetArmed(); startTake(); break;   // νέο take: ξεκινά αμέσως στο πάτημα
             case State::Armed:     startTake();        break;          // ξεκινά αμέσως στο πάτημα, όχι με τον πρώτο ήχο
@@ -611,6 +658,16 @@ void RecorderEngine::workerStep()
         const float* l = chunk.getReadPointer (0);
         const float* r = chunk.getReadPointer (1);
 
+        if (autoMode.load())
+        {
+            // ήχος πάνω από το όριο ή νέα νότα/sustain από τον παίκτη = παίζεις· αλλιώς ησυχία
+            bool live = chunk.getMagnitude (0, 0, cnt) > thresholdLin || chunk.getMagnitude (1, 0, cnt) > thresholdLin;
+            const int64_t act = lastActivity.load (std::memory_order_relaxed);
+            if (act > lastActSeen) { lastActSeen = act; live = true; }
+            if (live) lastLive = framesConsumed;
+            if (getState() == State::Armed && live) startTake (cnt);   // ξεκινά με το πρώτο πλήκτρο ή ήχο· το chunk αυτό γράφεται παρακάτω
+        }
+
         switch (getState())
         {
             case State::Armed:
@@ -629,7 +686,8 @@ void RecorderEngine::workerStep()
                     framesWritten += todo;
                     framesSinceSync += todo;
                 }
-                if (framesWritten.load() >= maxFrames) { finishTake (true); break; }     // TAPE FULL στα 12:00
+                if (framesWritten.load() >= maxFrames) { finishAuto (true); break; }     // TAPE FULL στα 12:00 (στο αυτόματο: νέο κομμάτι με τον επόμενο ήχο)
+                if (autoMode.load() && framesConsumed - lastLive >= (int64_t) (kAutoSilenceSeconds * sampleRate.load())) { finishAuto (false); break; }
                 if (framesSinceSync >= (int64_t) (kSyncSeconds * sampleRate.load()))
                 {
                     framesSinceSync = 0;

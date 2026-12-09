@@ -16,6 +16,9 @@ public:
     static constexpr double kThresholdDb = -40.0;
     static constexpr double kPreRollSeconds = 0.5;
     static constexpr double kMaxTakeSeconds = 12.0 * 60.0;
+    static constexpr double kAutoSilenceSeconds = 60.0;   // αυτόματο Rec Audio: ησυχία (χωρίς πλήκτρα και χωρίς ήχο) πριν κοπεί το κομμάτι
+    static constexpr double kAutoTailSeconds = 3.0;       // πόση ησυχία μένει στο τέλος του κομματιού
+    static constexpr double kAutoMinSeconds = 8.0;        // πιο σύντομο από αυτό δεν αποθηκεύεται (τυχαίο πάτημα)
     static constexpr int    kSyncSeconds = 2;             // κάθε πόσα δευτερόλεπτα ενημερώνεται η κεφαλίδα του WAV
 
     RecorderEngine();
@@ -32,6 +35,10 @@ public:
     void setFolder (const juce::File& f);
     juce::File getFolder() const;
     void pressButton();                                  // stop ή νέο take
+    // αυτόματο Rec Audio: γράφει μόνο του όταν παίζεις (πλήκτρο ή ήχος) και κόβει το κομμάτι μετά από ησυχία
+    void setAuto (bool on) { autoMode.store (on); notify(); }
+    bool isAuto() const noexcept { return autoMode.load(); }
+    void humanActivity() noexcept { lastActivity.store (framesPushed.load (std::memory_order_relaxed), std::memory_order_relaxed); }   // audio thread: νότα ή sustain από τον παίκτη
 
     // audio thread: τα MIDI που παίρνει κάθε block (νότες, CC, pitch bend) κατά τη λήψη· πάνε στο zip ως Block NN.mid
     void setTempo (double bpm) noexcept { tempoBpm.store (bpm, std::memory_order_relaxed); }
@@ -56,8 +63,9 @@ private:
 
     void run() override;
     void workerStep();
-    void startTake();
+    void startTake (int backFrames = 0);
     void finishTake (bool full);
+    void finishAuto (bool full);
     void enterError();
     void resetArmed();
     void startWorker();
@@ -121,6 +129,10 @@ private:
     std::atomic<bool> zipping { false };
     std::atomic<int64_t> framesWritten { 0 };
     std::atomic<bool> pressRequested { false };
+    std::atomic<bool> autoMode { false };
+    std::atomic<int64_t> lastActivity { -1 };
+    int64_t lastLive = 0, lastActSeen = -1;     // μόνο worker: τελευταίο frame με ήχο ή πλήκτρο
+    std::vector<MidiEv> pendMidi;               // MIDI πριν ξεκινήσει αυτόματο take (για να μην χαθούν οι πρώτες νότες)
     std::atomic<bool> prepared { false };
     std::atomic<float> peakL { 0.0f }, peakR { 0.0f };
 
