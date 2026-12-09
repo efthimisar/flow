@@ -39,7 +39,7 @@ static inline float textWidthOf (const Font& f, const String& t)
 static inline int blockHue (int b)
 {
     static const int h[9] { 1, 3, 7, 6, 10, 12, 15, 9, 8 };   // πορτοκαλί, ζεστό κίτρινο, μέντα, πράσινο, μπλε, βιολετί, φούξια, κυανό, τυρκουάζ
-    return h[((b % 9) + 9) % 9];
+    return h[((b % flow::setSize) + flow::setSize) % flow::setSize];
 }
 
 // ανοιχτό για τα λευκά πλήκτρα, πιο βαθύ για τα μαύρα
@@ -47,14 +47,14 @@ static inline Colour blockLight (int b)
 {
     static const Colour c[9] { Colour (0xffe8a06a), Colour (0xffe6c85f), Colour (0xff6fd3b0), Colour (0xff7cc97f), Colour (0xff6f8fe8),
                                Colour (0xff9a7fe6), Colour (0xffe578b8), Colour (0xff66b0e6), Colour (0xff5fcfcb) };
-    return c[((b % 9) + 9) % 9];
+    return c[((b % flow::setSize) + flow::setSize) % flow::setSize];
 }
 
 static inline Colour blockDeep (int b)
 {
     static const Colour c[9] { Colour (0xffb06a38), Colour (0xffae922e), Colour (0xff35a283), Colour (0xff48964c), Colour (0xff4561b8),
                                Colour (0xff6a4cb8), Colour (0xffb04884), Colour (0xff3a80b4), Colour (0xff2f9d99) };
-    return c[((b % 9) + 9) % 9];
+    return c[((b % flow::setSize) + flow::setSize) % flow::setSize];
 }
 
 static inline String noteName (int n) { return MidiMessage::getMidiNoteName (n, true, true, 4); }

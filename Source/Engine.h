@@ -1,6 +1,6 @@
 #pragma once
 #include <map>
-// Flow engine: μέχρι 9 blocks (ένα ανά instrument), καθένα με δική του ζώνη, hold, ένταση, transpose, MIDI loop,
+// Flow engine: μέχρι 12 blocks (2 set των 6) (ένα ανά instrument), καθένα με δική του ζώνη, hold, ένταση, transpose, MIDI loop,
 // MIDI FX και αλυσίδα FX. Στο τέλος: master FX, metronome, Rec Audio με stems.
 // Όλη η μουσική λογική τρέχει μέσα στο audio callback, άρα ο χρόνος ακολουθεί το ρολόι του ήχου.
 
@@ -18,7 +18,9 @@
 
 namespace flow
 {
-    constexpr int numBlocks   = 9;
+    constexpr int numBlocks   = 12;   // 2 set των 6 blocks (ένα πετάλι ανά block του ενεργού set)
+    constexpr int setSize     = 6;
+    inline int setOfBlock (int b) { return b / setSize; }
     constexpr int lowestNote  = 21;     // A0
     constexpr int highestNote = 108;    // C8
     constexpr int tapKeyNote    = 21;   // A0: tap tempo, δεν παίζει ήχο
@@ -387,6 +389,7 @@ namespace flow
         std::atomic<juce::uint32> lastVolMoveMs { 0 };
         std::atomic<int> volMoveDirty { 0 };
         bool sustainWasDown = false;            // για το latch του sustain (μόνο το thread ήχου)
+        std::atomic<int> activeSet { 0 }, setChangeCount { 0 };   // ενεργό set blocks (0 ή 1): τα πλήκτρα και τα πετάλια ελέγχουν μόνο αυτό· οι λούπες του άλλου συνεχίζουν
         std::atomic<int> shiftHeld { 0 };       // ειδικό block ανοιχτό (latch από το sustain CC64): παίρνει τα πλήκτρα της ζώνης του μέχρι το επόμενο πάτημα
         std::atomic<int> specialBlock { -1 }, specialBlock2 { -1 };   // δύο ειδικά block (το καθένα με δική του ζώνη)
         bool isSp (int b) const { return b >= 0 && (b == specialBlock.load() || b == specialBlock2.load()); }
@@ -544,11 +547,11 @@ namespace flow
             }
             if (includeEmpty)   // στην οθόνη/φωτάκια το AS block φαίνεται με τη ζώνη του (η «λαβή» του), ακόμα και πάνω στη ζώνη SP· με πατημένο πετάλι το SP έχει ήδη επιστραφεί παραπάνω
                 for (int b = 0; b < numBlocks; ++b)
-                    if (asMode[b].load() != 0 && active[b].load() != 0 && zoneState[b].load() == 0 && n >= lo[b].load() && n <= hi[b].load())
+                    if (setOfBlock (b) == activeSet.load() && asMode[b].load() != 0 && active[b].load() != 0 && zoneState[b].load() == 0 && n >= lo[b].load() && n <= hi[b].load())
                         return b;
             int best = -1, bestSeq = -1;
             for (int b = 0; b < numBlocks; ++b)
-                if (! isSp (b) && asMode[b].load() == 0 && (active[b].load() != 0 || (includeEmpty && emptyZone[b].load() != 0)) && zoneState[b].load() == 0 && n >= lo[b].load() && n <= hi[b].load()
+                if (setOfBlock (b) == activeSet.load() && ! isSp (b) && asMode[b].load() == 0 && (active[b].load() != 0 || (includeEmpty && emptyZone[b].load() != 0)) && zoneState[b].load() == 0 && n >= lo[b].load() && n <= hi[b].load()
                     && zoneSeq[b].load() > bestSeq)
                 {
                     best = b;
@@ -2022,19 +2025,17 @@ private:
                     midiDiagW.store (w + 1, std::memory_order_release);
                 }
 
-                if (msg.isController() && msg.getControllerNumber() == 64)   // sustain = shift για το ειδικό block (momentary)
+                if (msg.isController() && msg.getControllerNumber() == 64)   // sustain: ένα πάτημα αλλάζει set (1 ↔ 2). Δεν περνά στα plugins
                 {
-                    const bool has = (specialBlock.load() >= 0 && specialBlock.load() < numBlocks && active[(size_t) specialBlock.load()].load() != 0)
-                                  || (specialBlock2.load() >= 0 && specialBlock2.load() < numBlocks && active[(size_t) specialBlock2.load()].load() != 0);
-                    if (has || shiftHeld.load() != 0)
+                    const bool down = msg.getControllerValue() >= 64;
+                    if (down && ! sustainWasDown)
                     {
-                        // latch: ένα πάτημα του sustain ανοίγει το ειδικό block και μένει, το δεύτερο πάτημα το κλείνει (το άφημα του πεταλιού δεν κάνει τίποτα)
-                        const bool down = msg.getControllerValue() >= 64;
-                        if (! has) shiftHeld = 0;
-                        else if (down && ! sustainWasDown) shiftHeld = shiftHeld.load() != 0 ? 0 : 1;
-                        sustainWasDown = down;
-                        if (has) continue;
+                        activeSet = 1 - activeSet.load();
+                        ++setChangeCount;
+                        ++changeCount;
                     }
+                    sustainWasDown = down;
+                    continue;
                 }
                 if (handlePedal (msg))
                     continue;
@@ -2095,7 +2096,7 @@ private:
                     {   // πλήκτρο-λαβή του AS block = η ζώνη που του έδωσες: δεν παίζει, μόνο επιλέγει το block για να το ρυθμίσεις
                         int hb = -1;
                         for (int i = 0; i < numBlocks; ++i)
-                            if (asMode[(size_t) i].load() != 0 && active[(size_t) i].load() != 0 && zoneState[(size_t) i].load() == 0 && n >= lo[(size_t) i].load() && n <= hi[(size_t) i].load() && ! (shiftHeld.load() != 0 && inSpZone (n))) hb = i;
+                            if (setOfBlock (i) == activeSet.load() && asMode[(size_t) i].load() != 0 && active[(size_t) i].load() != 0 && zoneState[(size_t) i].load() == 0 && n >= lo[(size_t) i].load() && n <= hi[(size_t) i].load() && ! (shiftHeld.load() != 0 && inSpZone (n))) hb = i;
                         if (hb >= 0) { asSelectReq = hb; continue; }
                     }
                     const int b = blockForNote (n);
@@ -2241,9 +2242,10 @@ private:
                 for (int i = 0; i < numPedals; ++i)
                     if (pedalCc[(size_t) i].load() == num)
                     {
-                        if (active[(size_t) i].load() != 0)
+                        const int pb = activeSet.load() * setSize + i;   // πετάλι i = block i του ενεργού set
+                        if (pb < numBlocks && active[(size_t) pb].load() != 0)
                         {
-                            volPos[(size_t) i] = (float) msg.getControllerValue() / 127.0f;
+                            volPos[(size_t) pb] = (float) msg.getControllerValue() / 127.0f;
                             lastVolMoveMs = juce::Time::getMillisecondCounter();
                             volMoveDirty = 1;
                         }

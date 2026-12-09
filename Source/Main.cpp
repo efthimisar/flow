@@ -426,7 +426,7 @@ private:
         for (int i = 1; i < flow::numBlocks; ++i)
         {
             const int b = ((selected + dir * i) % flow::numBlocks + flow::numBlocks) % flow::numBlocks;
-            if (isActive (b))
+            if (isActive (b) && flow::setOfBlock (b) == engine.activeSet.load())
             {
                 s88AsEdit = false;
                 selectBlock (b);
@@ -3581,7 +3581,7 @@ private:
     {
         if (engine.pendingBlock() >= 0) { setMessage (gr ("Set the zone: press the first and the last key")); return; }
         const int slot = freeSlot();
-        if (slot < 0) { setMessage (gr ("No free block (maximum 9).")); return; }
+        if (slot < 0) { setMessage (gr ("No free block in this set (maximum 6).")); return; }
         engine.reserveZone (slot);
         selected = slot;
         engine.selectedBlock = slot;
@@ -3591,7 +3591,7 @@ private:
 
     int freeSlot() const
     {
-        for (int b = 0; b < flow::numBlocks; ++b)
+        for (int b = engine.activeSet.load() * flow::setSize; b < (engine.activeSet.load() + 1) * flow::setSize; ++b)   // νέο block: μόνο στο ενεργό set
             if (! isActive (b) && ! isEmptyZone (b) && ! loadingSlots.contains (b))
                 return b;
         return -1;
@@ -3618,7 +3618,7 @@ private:
         const int slot = freeSlot();
         if (slot < 0)
         {
-            setMessage (gr ("No free block (maximum 9)."));
+            setMessage (gr ("No free block in this set (maximum 6)."));
             return;
         }
         pickPlugin (gr ("Choose a plugin"), 0, [this, slot] (const PluginDescription& d)
@@ -5199,7 +5199,7 @@ private:
         applySet (*xml, {});
         currentSetName = f.getFileNameWithoutExtension();
         if (setNewer != 0)         setMessage (gr ("This set is from a newer Flow, some things may be missing"));
-        else if (setDropped > 0)   setMessage (gr ("Loaded, but ") + String (setDropped) + gr (" blocks did not fit (maximum 9)"));
+        else if (setDropped > 0)   setMessage (gr ("Loaded, but ") + String (setDropped) + gr (" blocks did not fit (maximum 12)"));
         else if (setMoved > 0)     setMessage (gr ("Loaded: ") + String (setMoved) + gr (" blocks were moved to free slots"));
         else                       setMessage (gr ("Loaded: ") + f.getFileName());
     }
@@ -5699,6 +5699,23 @@ private:
                 setMessage (String (controlName (target)) + " " + String::fromUTF8 ("\xe2\x86\x90") + " " + pedalCodeText (engine.learnedCode.load()));
         }
 
+        const int setCh = engine.setChangeCount.load();
+        if (setCh != lastSetChange)   // το sustain άλλαξε set: το επιλεγμένο block πρέπει να ανήκει στο ενεργό set
+        {
+            lastSetChange = setCh;
+            const int as = engine.activeSet.load();
+            if (selected < 0 || flow::setOfBlock (selected) != as)
+            {
+                int pick = -1;
+                for (int b = as * flow::setSize; b < (as + 1) * flow::setSize && pick < 0; ++b)
+                    if (isActive (b)) pick = b;
+                selectBlock (pick);
+            }
+            setMessage ("SET " + String (as + 1));
+            flow::flowLog ("set: active set " + String (as + 1));
+            refreshAll();
+        }
+
         const int plearned = engine.pedalLearnedCount.load();
         if (plearned != lastPedalLearned)
         {
@@ -5789,7 +5806,7 @@ private:
     float editorScale = 1.0f;
     Rectangle<int> loopsBezel, pluginBezel, stripBezel, keysBezel;
     String message;
-    int lastLearned = 0, lastVolLearned = 0, lastPedalLearned = 0, lastChange = 0;
+    int lastLearned = 0, lastVolLearned = 0, lastPedalLearned = 0, lastChange = 0, lastSetChange = 0;
     int messageTicks = 0, stateTicks = 0, smartDiagTicks = 0;
     bool dirty = false;
     uint32 lastSaveMs = 0;
@@ -5843,7 +5860,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.49"; }
+    const String getApplicationVersion() override { return "0.90.50"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
