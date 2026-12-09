@@ -207,6 +207,8 @@ namespace flow
         std::atomic<int> knobLearnSlot { -1 }, knobLearnedSlot { -1 };
         // master: ένταση (θέση 0..1, κέρδος = θέση²), ασφαλιστικός limiter, CC για ένταση
         std::atomic<float> masterPos { 1.0f };
+        std::atomic<int> audioInOn { 0 }, audioInPair { 0 };   // είσοδος ήχου της κάρτας: μπαίνει στο master (πριν τα master FX)
+        std::atomic<float> audioInLevel { 0.75f }, audioInPk { 0.0f };
         std::atomic<int> limiterOn { 0 }, masterCc { 0 }, masterLearn { 0 }, masterLearned { 0 };
         // Follow: οι λούπες των block που το έχουν ανάψει ακολουθούν τη συγχορδία που παίζεις (μεταφορά με κλίμακα)
         std::atomic<int> followOn { 0 };                                  // γενικός διακόπτης (πλήκτρο B7 / οθόνη Follow)
@@ -960,7 +962,7 @@ namespace flow
             recorder.release();
         }
 
-        void audioDeviceIOCallbackWithContext (const float* const*, int, float* const* outputChannelData,
+        void audioDeviceIOCallbackWithContext (const float* const* inputChannelData, int numInputChannels, float* const* outputChannelData,
                                                int numOutputChannels, int numSamples,
                                                const juce::AudioIODeviceCallbackContext&) override
         {
@@ -1141,6 +1143,24 @@ namespace flow
                 stemBuf.copyFrom (2 * b,     0, B.scratch, 0, 0, numSamples);
                 stemBuf.copyFrom (2 * b + 1, 0, B.scratch, 1, 0, numSamples);
                 stemMask |= (1u << b);
+            }
+
+            // ---- είσοδος ήχου (π.χ. iPad μέσω της κάρτας ήχου): ζεύγος εισόδου → master
+            if (audioInOn.load() != 0 && inputChannelData != nullptr)
+            {
+                const int c0 = audioInPair.load() * 2;
+                if (c0 < numInputChannels && inputChannelData[c0] != nullptr)
+                {
+                    const float lv = audioInLevel.load();
+                    const float gi = lv * lv;
+                    const float* inL = inputChannelData[c0];
+                    const float* inR = (c0 + 1 < numInputChannels && inputChannelData[c0 + 1] != nullptr) ? inputChannelData[c0 + 1] : inL;
+                    masterBuf.addFrom (0, 0, inL, numSamples, gi);
+                    masterBuf.addFrom (1, 0, inR, numSamples, gi);
+                    float pk = 0.0f;
+                    for (int i = 0; i < numSamples; ++i) pk = std::max (pk, std::max (std::abs (inL[i]), std::abs (inR[i])));
+                    audioInPk = std::max (pk, audioInPk.load() * 0.9f);
+                }
             }
 
             // ---- master FX (δεν μπαίνουν στα stems)

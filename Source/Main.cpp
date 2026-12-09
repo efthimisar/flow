@@ -285,6 +285,9 @@ public:
 
         std::unique_ptr<XmlElement> savedAudio (settings->getXmlValue ("audioDeviceState"));
         deviceManager.initialise (0, 16, savedAudio.get(), true);
+        engine.audioInPair = jlimit (0, 3, settings->getIntValue ("audioInPair", 0));
+        engine.audioInLevel = (float) (1 + jlimit (0, 3, settings->getIntValue ("audioInLevel", 2))) * 0.25f;
+        if (settings->getIntValue ("audioInOn", 0) != 0) applyAudioIn (true);
 
         for (auto& device : MidiInput::getAvailableDevices())
         {
@@ -1512,6 +1515,31 @@ private:
             gRt.setColour (learning ? (s88Blink ? hobby::kRed : Colour (0xff6a2a2a)) : Colour (0xffe8b94a));
             if (learning) gRt.strokePath (star, PathStrokeType (2.0f)); else gRt.fillPath (star);
         }
+    }
+
+    // ---- είσοδος ήχου: ανοίγει/κλείνει τα κανάλια εισόδου της τρέχουσας συσκευής ήχου και τα στέλνει στο master ----
+    void applyAudioIn (bool on)
+    {
+        engine.audioInOn = on ? 1 : 0;
+        auto setup = deviceManager.getAudioDeviceSetup();
+        setup.useDefaultInputChannels = false;
+        setup.inputChannels.clear();
+        if (on) setup.inputChannels.setRange (0, 16, true);
+        const auto err = deviceManager.setAudioDeviceSetup (setup, true);
+        String info = "audio in: " + String (on ? "on" : "off") + ", device '" + (deviceManager.getCurrentAudioDevice() != nullptr ? deviceManager.getCurrentAudioDevice()->getName() : String ("-")) + "'";
+        if (auto* d = deviceManager.getCurrentAudioDevice())
+            info += ", input channels " + String (d->getActiveInputChannels().countNumberOfSetBits()) + " of " + String (d->getInputChannelNames().size());
+        if (err.isNotEmpty()) info += ", error: " + err;
+        flow::flowLog (info);
+    }
+    String audioInInfoText()
+    {
+        if (engine.audioInOn.load() == 0) return {};
+        auto* d = deviceManager.getCurrentAudioDevice();
+        if (d == nullptr) return "no audio device";
+        const int n = d->getActiveInputChannels().countNumberOfSetBits();
+        return n == 0 ? "Device '" + d->getName() + "' has no inputs. Choose a device with inputs in Audio & MIDI."
+                      : "Device '" + d->getName() + "': " + String (n) + " input channels, level " + String (roundToInt (engine.audioInPk.load() * 100.0f)) + "%";
     }
 
     void drawS88Strip (Graphics& g, int screen)
@@ -4310,6 +4338,13 @@ private:
         h.recFolder = [this] { return engine.recorder.getFolder(); };
         h.setRecFolder = [this] (const File& f) { f.createDirectory(); engine.recorder.setFolder (f); saveNow(); };
         h.chooseRecFolder = [this] { chooseTapeFolder(); };
+        h.audioInGet = [this] { return engine.audioInOn.load() != 0 ? 1 : 0; };
+        h.audioInSet = [this] (int v) { applyAudioIn (v != 0); if (auto* us = properties.getUserSettings()) { us->setValue ("audioInOn", v != 0 ? 1 : 0); us->saveIfNeeded(); } };
+        h.audioInPairGet = [this] { return engine.audioInPair.load(); };
+        h.audioInPairSet = [this] (int v) { engine.audioInPair = jlimit (0, 3, v); if (auto* us = properties.getUserSettings()) { us->setValue ("audioInPair", jlimit (0, 3, v)); us->saveIfNeeded(); } };
+        h.audioInLevelGet = [this] { return jlimit (0, 3, roundToInt (engine.audioInLevel.load() * 4.0f) - 1); };
+        h.audioInLevelSet = [this] (int v) { engine.audioInLevel = (float) (1 + jlimit (0, 3, v)) * 0.25f; if (auto* us = properties.getUserSettings()) { us->setValue ("audioInLevel", jlimit (0, 3, v)); us->saveIfNeeded(); } };
+        h.audioInInfo = [this] { return audioInInfoText(); };
         h.recAutoGet = [this] { return engine.recorder.isAuto() ? 1 : 0; };
         h.recAutoSet = [this] (int v) { engine.recorder.setAuto (v != 0); saveNow(); };
         h.scanPlugins = [this] { if (scanning) return; knownPlugins.clear(); startPluginScan(); };
@@ -5758,7 +5793,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.44"; }
+    const String getApplicationVersion() override { return "0.90.45"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

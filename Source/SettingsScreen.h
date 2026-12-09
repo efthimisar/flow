@@ -56,6 +56,9 @@ public:
         std::function<juce::File()> recFolder;
         std::function<void (const juce::File&)> setRecFolder;
         std::function<void()> chooseRecFolder;
+        std::function<int()> audioInGet, audioInPairGet, audioInLevelGet;   // Master: είσοδος ήχου (Off/On, ζεύγος 0..3, επίπεδο 0..3)
+        std::function<void (int)> audioInSet, audioInPairSet, audioInLevelSet;
+        std::function<String()> audioInInfo;
         std::function<int()> recAutoGet;
         std::function<void (int)> recAutoSet;
         std::function<std::vector<PaintBlock>()> paintBlocks;
@@ -909,6 +912,17 @@ private:
         pill (g, { 40, 96, 260, 46 }, cc.isEmpty() ? "Assign knob (MIDI learn)" : "Knob: " + cc, cc.isNotEmpty(), true, [this] { if (host.masterAssign) host.masterAssign(); });
         if (cc.isNotEmpty())
             pill (g, { 40, 152, 260, 40 }, "Remove assignment", false, true, [this] { if (host.masterRemove) host.masterRemove(); repaint(); });
+        chipRow (g, 40, 232, "Audio in", "The sound arriving at the audio device (e.g. iPad) is added to the master", { "Off", "On" },
+                 host.audioInGet ? host.audioInGet() : 0, [this] (int v) { if (host.audioInSet) host.audioInSet (v); });
+        chipRow (g, 40, 332, "Input pair", "Which pair of device inputs", { "1-2", "3-4", "5-6", "7-8" },
+                 host.audioInPairGet ? host.audioInPairGet() : 0, [this] (int v) { if (host.audioInPairSet) host.audioInPairSet (v); });
+        chipRow (g, 40, 432, "Input level", "", { "25%", "50%", "75%", "100%" },
+                 host.audioInLevelGet ? host.audioInLevelGet() : 2, [this] (int v) { if (host.audioInLevelSet) host.audioInLevelSet (v); });
+        if (host.audioInInfo)
+        {
+            g.setColour (dim()); g.setFont (font (12.0f));
+            g.drawText (host.audioInInfo(), 40, 530, getWidth() - 80, 18, Justification::centredLeft, false);
+        }
         note (g, "Move the knob on your keyboard after pressing Assign.", getHeight() - 28);
     }
 
