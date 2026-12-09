@@ -1091,9 +1091,16 @@ private:
     void handleS88Control (int ctl, int v)
     {
         if (ctl >= 35 && ctl <= 42 && v != 0) flow::flowLog ("S88 button " + String (ctl) + " pressed (pending block " + String (engine.pendingBlock()) + ", selected " + String (selected) + ")");
-        if (ctl >= 200 && ctl < 308) return;   // ποτενσιόμετρα και touch του S88: δεν χρησιμοποιούνται
         auto& list = loopsView.getList();
         const bool listOpen = list.isVisible();
+        if (ctl >= 200 && ctl < 208 && s88ParamsOpen && ! listOpen) { s88ParamTurn (ctl - 200, v); return; }   // οθόνη Params: τα 8 knobs οδηγούν τις παραμέτρους
+        if (ctl >= 200 && ctl < 308) return;   // ποτενσιόμετρα και touch του S88: αλλού δεν χρησιμοποιούνται
+        if (s88ParamsOpen && ! listOpen)
+        {
+            if (ctl == 100) { s88ParamsStep (v > 0 ? 1 : -1); return; }                               // περιστροφή encoder = σελίδα
+            if (v != 0 && (ctl == 28 || ctl == 29)) { s88ParamsStep (ctl == 29 ? 1 : -1); return; }   // πλήκτρα 28/29 = προηγούμενη/επόμενη σελίδα
+            if (v != 0 && ctl == 1) { s88FavToggleLearn(); return; }                                  // πάτημα encoder = αγαπημένο: κούνα μια παράμετρο στο plugin
+        }
         if (ctl == 100)   // περιστροφή: + = δεξιά
         {
             if (listOpen) list.encoderStep (v > 0 ? 1 : -1);
@@ -1167,6 +1174,7 @@ private:
             if (knobStage != 0) stopKnobLearn();
         }
         if (s88ScenesOpen && ctl >= 35 && ctl <= 40) s88ScenesOpen = false;  // άλλο κουμπί κλείνει την οθόνη Scene
+        if (s88ParamsOpen && ctl >= 35 && ctl <= 41 && ctl != 40) { s88ParamsOpen = false; if (knobStage != 0 && knobSlot >= 100) stopKnobLearn(); }   // άλλο κουμπί κλείνει την οθόνη Params
         switch (ctl)
         {
             case 35: blockTile.triggerClick(); break;
@@ -1174,6 +1182,16 @@ private:
             case 37: mfxTile.triggerClick(); break;
             case 38: fxTile.triggerClick(); break;
             case 39: if (! s88RingsOpen) { s88RingsOpen = true; s88Ring = 0; s88Slot = 0; } else motionTile.triggerClick(); break;   // 1ο πάτημα: οθόνη Orb Rings· 2ο: Rec motion (η οθόνη μένει)
+            case 40:   // Params: τα 8 knobs οδηγούν τις παραμέτρους του plugin του επιλεγμένου block· δεύτερο πάτημα κλείνει
+                s88ParamsOpen = ! s88ParamsOpen;
+                if (s88ParamsOpen)
+                {
+                    s88RingsOpen = false; s88ScenesOpen = false;
+                    for (auto& a : s88ParamAcc) a = 0.0f;
+                    s88ParamsLog();
+                }
+                else if (knobStage != 0 && knobSlot >= 100) stopKnobLearn();
+                break;
             case 41:   // Scene: 1ο πάτημα ανοίγει τις οθόνες σκηνών (δείχνουν την τωρινή)· κάθε επόμενο πάτημα ζητά την άλλη σκηνή στο επόμενο μέτρο
                 if (! s88ScenesOpen) { s88ScenesOpen = true; s88RingsOpen = false; }
                 else if (sceneTarget < 0) requestScene ((currentScene + 1) % kScenes);   // κύκλος 1→2→3→1
@@ -1315,9 +1333,190 @@ private:
         return out;
     }
 
+    // ---- Οθόνη Params του S88: οι παράμετροι του plugin του επιλεγμένου block σε σελίδες των 8 (★ αγαπημένα πρώτα), στα 8 knobs ----
+    struct S88ParamPage { std::vector<int> idx; bool fav = false; };
+    bool s88ParamsOpen = false;
+    int s88ParamsPage = 0, s88PagesVer = 0, s88PagesBlock = -1;
+    float s88ParamAcc[8] = {};
+    std::vector<S88ParamPage> s88Pages;
+    String s88PagesKey;
+
+    static bool paramUseful (AudioProcessorParameter* p)
+    {
+        if (p == nullptr || ! p->isAutomatable()) return false;
+        const String n = p->getName (64).trim();
+        if (n.isEmpty()) return false;
+        return ! (n.startsWithIgnoreCase ("MIDI CC") || n.startsWithIgnoreCase ("MIDI Ch") || n.startsWithIgnoreCase ("Bypass") || n.startsWithIgnoreCase ("Program"));
+    }
+    String favKey (int block) { const auto k = knobKey (block); return k.isEmpty() ? String() : "fav" + String (k.hashCode64()); }
+    StringArray favNames (int block)
+    {
+        StringArray a;
+        const auto k = favKey (block);
+        if (k.isNotEmpty()) if (auto* us = properties.getUserSettings()) a.addTokens (us->getValue (k), ";", "");
+        a.removeEmptyStrings();
+        return a;
+    }
+    void saveFavNames (int block, const StringArray& a)
+    {
+        const auto k = favKey (block);
+        if (k.isEmpty()) return;
+        if (auto* us = properties.getUserSettings()) { us->setValue (k, a.joinIntoString (";")); us->saveIfNeeded(); }
+        ++s88PagesVer;
+    }
+    std::vector<S88ParamPage> s88BuildPages (int block)
+    {
+        std::vector<S88ParamPage> pages;
+        auto* p = engine.getPlugin (block);
+        if (p == nullptr) return pages;
+        auto& params = p->getParameters();
+        std::vector<char> isFav ((size_t) params.size(), 0);
+        std::vector<int> favs, rest;
+        for (const auto& nm : favNames (block))
+            for (int i = 0; i < params.size(); ++i)
+                if (! isFav[(size_t) i] && params[i]->getName (64) == nm) { favs.push_back (i); isFav[(size_t) i] = 1; break; }
+        for (int i = 0; i < params.size(); ++i)
+            if (! isFav[(size_t) i] && paramUseful (params[i])) rest.push_back (i);
+        auto add = [&] (const std::vector<int>& v, bool fav)
+        {
+            for (size_t o = 0; o < v.size(); o += 8)
+            {
+                S88ParamPage pg; pg.fav = fav;
+                pg.idx.assign (v.begin() + (long) o, v.begin() + (long) jmin (v.size(), o + 8));
+                pages.push_back (std::move (pg));
+            }
+        };
+        add (favs, true); add (rest, false);
+        return pages;
+    }
+    void updatePagesCache (int b)
+    {
+        auto* pl = engine.getPlugin (b);
+        const String key = String (b) + "/" + String ((int64) (pointer_sized_int) pl) + "/" + String (s88PagesVer);
+        if (key == s88PagesKey) return;
+        s88PagesKey = key;
+        if (b != s88PagesBlock) { s88PagesBlock = b; s88ParamsPage = 0; }
+        s88Pages = pl != nullptr ? s88BuildPages (b) : std::vector<S88ParamPage>();
+        s88ParamsPage = jlimit (0, jmax (0, (int) s88Pages.size() - 1), s88ParamsPage);
+    }
+    void s88ParamsLog()
+    {
+        updatePagesCache (selected);
+        auto* pl = engine.getPlugin (selected);
+        int total = 0, nfav = 0;
+        for (auto& pg : s88Pages) { total += (int) pg.idx.size(); if (pg.fav) nfav += (int) pg.idx.size(); }
+        flow::flowLog ("params: block " + String (selected + 1) + " '" + (pl != nullptr ? pl->getName() : String ("-")) + "', " + String (pl != nullptr ? pl->getParameters().size() : 0)
+                       + " parameters, " + String (total) + " shown (" + String (nfav) + " favorites), " + String ((int) s88Pages.size()) + " pages");
+    }
+    void s88ParamsStep (int d)
+    {
+        updatePagesCache (selected);
+        const int n = (int) s88Pages.size();
+        if (n <= 0) return;
+        s88ParamsPage = (s88ParamsPage + d + n) % n;
+        for (auto& a : s88ParamAcc) a = 0.0f;
+    }
+    AudioProcessorParameter* s88PageParam (int k)
+    {
+        updatePagesCache (selected);
+        auto* pl = engine.getPlugin (selected);
+        if (pl == nullptr || s88ParamsPage < 0 || s88ParamsPage >= (int) s88Pages.size()) return nullptr;
+        const auto& pg = s88Pages[(size_t) s88ParamsPage];
+        if (k < 0 || (size_t) k >= pg.idx.size() || pg.idx[(size_t) k] >= pl->getParameters().size()) return nullptr;
+        return pl->getParameters()[pg.idx[(size_t) k]];
+    }
+    void s88ParamTurn (int k, int d)
+    {
+        if (! isActive (selected)) return;
+        auto* prm = s88PageParam (k);
+        if (prm == nullptr) return;
+        float v = prm->getValue();
+        const int steps = prm->getNumSteps();
+        if (prm->isDiscrete() && steps > 1 && steps < 1000)   // βηματική παράμετρος: ένα βήμα ανά ~24 μονάδες περιστροφής
+        {
+            s88ParamAcc[k] += (float) d;
+            const float thr = 24.0f;
+            if (std::abs (s88ParamAcc[k]) < thr) return;
+            const int n = (int) (s88ParamAcc[k] / thr);
+            s88ParamAcc[k] -= (float) n * thr;
+            v = jlimit (0.0f, 1.0f, v + (float) n / (float) (steps - 1));
+        }
+        else v = jlimit (0.0f, 1.0f, v + (float) d / 512.0f);   // 1024 μονάδες = μια πλήρης περιστροφή: μισή περιστροφή = όλη η διαδρομή
+        prm->setValueNotifyingHost (v);
+    }
+    void s88FavToggleLearn()
+    {
+        if (knobStage != 0 && knobSlot >= 100) { stopKnobLearn(); return; }
+        if (isActive (selected)) startKnobLearn (100);   // κούνα μια παράμετρο στο παράθυρο του plugin: μπαίνει/βγαίνει από τα αγαπημένα
+    }
+    void s88FavToggle (int block, const String& name)
+    {
+        auto a = favNames (block);
+        if (a.contains (name)) a.removeString (name); else a.add (name);
+        saveFavNames (block, a);
+        s88ParamsPage = 0;
+    }
+    String s88ParamsSig()
+    {
+        updatePagesCache (selected);
+        String s = "PRM" + String (selected) + "/" + String (s88ParamsPage) + "/" + String ((int) s88Pages.size()) + "/" + String (s88PagesVer) + "/" + String ((knobStage != 0 && knobSlot >= 100) ? 1 + (int) s88Blink : 0);
+        for (int k = 0; k < 8; ++k)
+            if (auto* prm = s88PageParam (k)) s += "," + String (roundToInt (prm->getValue() * 1000.0f));
+        return s;
+    }
+    void drawS88Params (Graphics& gl, Graphics& gRt)
+    {
+        const int b = jlimit (0, flow::numBlocks - 1, selected);
+        updatePagesCache (b);
+        const Colour bcol = blockLight (b), white (0xfff3f4f6), dim (0xff3a3430), grey (0xffb7bbc6);
+        const int nPages = (int) s88Pages.size();
+        const bool favPage = nPages > 0 && s88ParamsPage < nPages && s88Pages[(size_t) s88ParamsPage].fav;
+        const bool learning = knobStage != 0 && knobSlot >= 100;
+        for (int k = 0; k < 8; ++k)
+        {
+            Graphics& g = k < 4 ? gl : gRt;
+            const int i = k % 4;
+            auto* prm = s88PageParam (k);
+            if (prm == nullptr) continue;
+            const float cx = (float) i * 120.0f + 60.0f, cy = 146.0f, r = 34.0f;
+            g.setColour (white); g.setFont (hobby::makeFont (typeface, 15.0f).boldened());
+            g.drawFittedText (prm->getName (32), Rectangle<int> (i * 120 + 4, 48, 112, 40), Justification::centred, 2, 0.8f);
+            const float a0 = MathConstants<float>::pi * 1.25f, sweep = MathConstants<float>::pi * 1.5f;
+            const float v = jlimit (0.0f, 1.0f, prm->getValue());
+            Path track; track.addCentredArc (cx, cy, r, r, 0.0f, a0, a0 + sweep, true);
+            g.setColour (dim); g.strokePath (track, PathStrokeType (7.0f, PathStrokeType::curved, PathStrokeType::rounded));
+            if (v > 0.002f)
+            {
+                Path val; val.addCentredArc (cx, cy, r, r, 0.0f, a0, a0 + v * sweep, true);
+                g.setColour (bcol); g.strokePath (val, PathStrokeType (7.0f, PathStrokeType::curved, PathStrokeType::rounded));
+            }
+            g.setColour (white); g.setFont (hobby::makeFont (typeface, 17.0f).boldened());
+            g.drawFittedText ((prm->getText (v, 12) + " " + prm->getLabel()).trim(), Rectangle<int> (i * 120 + 2, 196, 116, 26), Justification::centred, 1, 0.7f);
+        }
+        if (nPages == 0)
+        {
+            gl.setColour (grey); gl.setFont (hobby::makeFont (typeface, 20.0f));
+            gl.drawText ("No parameters", Rectangle<int> (0, 100, KeyScreens::width, 40), Justification::centred, false);
+        }
+        // κάτω γραμμή: plugin και block αριστερά, σελίδα και ★ δεξιά
+        gl.setColour (grey); gl.setFont (hobby::makeFont (typeface, 15.0f));
+        if (auto* pl = engine.getPlugin (b)) gl.drawText (String (b + 1) + "  " + pl->getName(), Rectangle<int> (14, 240, 440, 24), Justification::centredLeft, true);
+        if (nPages > 0)
+        {
+            gRt.setColour (grey); gRt.setFont (hobby::makeFont (typeface, 15.0f));
+            gRt.drawText (String (s88ParamsPage + 1) + "/" + String (nPages), Rectangle<int> (330, 240, 136, 24), Justification::centredRight, false);
+        }
+        if (favPage || learning)
+        {
+            Path star; star.addStar (Point<float> (28.0f, 252.0f), 5, 5.0f, 11.0f, 0.0f);
+            gRt.setColour (learning ? (s88Blink ? hobby::kRed : Colour (0xff6a2a2a)) : Colour (0xffe8b94a));
+            if (learning) gRt.strokePath (star, PathStrokeType (2.0f)); else gRt.fillPath (star);
+        }
+    }
+
     void drawS88Strip (Graphics& g, int screen)
     {
-        static const char* words[8] = { "Block", "VST", "MIDI FX", "FX", "Orb Rings", "", "Scene", "" };
+        static const char* words[8] = { "Block", "VST", "MIDI FX", "FX", "Orb Rings", "Params", "Scene", "" };
         g.setColour (Colour (0xff1c1a19).withAlpha (0.75f));   // 75% αδιαφάνεια: το σχέδιο φαίνεται αχνά από πίσω
         g.fillRect (0, 0, KeyScreens::width, s88StripH);
         g.setFont (hobby::makeFont (typeface, 22.0f).boldened());
@@ -1325,7 +1524,7 @@ private:
         {
             g.setColour (screen * 4 + i == 4 && s88Blink ? hobby::kRed : Colour (0xffe8e4e0));   // Rec motion οπλισμένο: η λέξη Orb Rings αναβοσβήνει κόκκινη
             g.drawText (words[screen * 4 + i], Rectangle<int> (i * 120 + s88WordShift, 0, 120, s88StripH), Justification::centred, false);
-            if (screen * 4 + i == 6 && s88ScenesOpen)   // οθόνη Scene ενεργή: πλαίσιο γύρω από τη λέξη
+            if ((screen * 4 + i == 6 && s88ScenesOpen) || (screen * 4 + i == 5 && s88ParamsOpen))   // οθόνη Scene ή Params ενεργή: πλαίσιο γύρω από τη λέξη
             {
                 g.setColour (Colours::white);
                 g.drawRoundedRectangle ((float) (i * 120 + s88WordShift + 8), 6.0f, 104.0f, (float) s88StripH - 12.0f, 8.0f, 2.0f);
@@ -2073,6 +2272,12 @@ private:
             if (sig == s88Sig) return;
             s88Sig = sig;
         }
+        else if (s88ParamsOpen && isActive (selected))
+        {
+            const String sig = s88ParamsSig();
+            if (sig == s88Sig) return;
+            s88Sig = sig;
+        }
         else if (s88BlockVisible())
         {
             const String sig = s88BlockSig();
@@ -2097,6 +2302,7 @@ private:
             if (! open && s88Sig.startsWith ("ART")) drawS88Art (gl, gRt);
             if (! open && s88Sig.startsWith ("O")) drawS88OrbRings (gl, gRt);
             if (! open && s88Sig.startsWith ("Z")) drawS88SetZone (gl, gRt);
+            if (! open && s88Sig.startsWith ("PRM")) drawS88Params (gl, gRt);
             if (! open && s88Sig.startsWith ("B")) drawS88Block (gl, gRt);
             if (! open && s88Sig.startsWith ("S")) drawS88Scenes (gl, gRt);
             if (open)
@@ -2986,11 +3192,20 @@ private:
                             if (ti < tp->getParameters().size())
                             {
                                 const auto nm = tp->getParameters()[ti]->getName (64);
+                                if (knobSlot >= 100)   // αγαπημένο της οθόνης Params: ξανά η ίδια παράμετρος το βγάζει
+                                {
+                                    s88FavToggle (tb, nm);
+                                    setMessage (nm.substring (0, 40));
+                                    flow::flowLog ("params favorite toggled: block " + String (tb + 1) + " '" + nm + "' (" + (viaFallback ? "no gesture, first value change" : "user gesture") + ")");
+                                }
+                                else
+                                {
                                 blockKnobs[(size_t) tb][(size_t) knobSlot] = { ti, nm };
                                 rememberKnobs (tb);
                                 setMessage (nm.substring (0, 40));
                                 flow::flowLog ("orb learn: slot " + String (knobSlot) + " block " + String (tb + 1) + " -> param " + String (ti) + " '" + nm + "' ("
                                                + (viaFallback ? "no gesture, first value change" : "user gesture") + "), ignored changes of assigned params: " + String (ign));
+                                }
                             }
                     knobStage = 0; knobSlot = -1;
                     saveNow();
@@ -5543,7 +5758,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.43"; }
+    const String getApplicationVersion() override { return "0.90.44"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
