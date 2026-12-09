@@ -1524,7 +1524,11 @@ private:
         auto setup = deviceManager.getAudioDeviceSetup();
         setup.useDefaultInputChannels = false;
         setup.inputChannels.clear();
-        if (on) setup.inputChannels.setRange (0, 16, true);
+        if (on)
+        {
+            setup.inputChannels.setRange (0, 16, true);
+            if (setup.inputDeviceName.isEmpty()) setup.inputDeviceName = setup.outputDeviceName;   // αν ξεκίνησε χωρίς είσοδο, δεν υπάρχει όνομα συσκευής εισόδου: ίδια με την έξοδο
+        }
         const auto err = deviceManager.setAudioDeviceSetup (setup, true);
         String info = "audio in: " + String (on ? "on" : "off") + ", device '" + (deviceManager.getCurrentAudioDevice() != nullptr ? deviceManager.getCurrentAudioDevice()->getName() : String ("-")) + "'";
         if (auto* d = deviceManager.getCurrentAudioDevice())
@@ -5793,7 +5797,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.46"; }
+    const String getApplicationVersion() override { return "0.90.47"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
