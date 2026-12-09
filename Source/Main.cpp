@@ -286,6 +286,7 @@ public:
         std::unique_ptr<XmlElement> savedAudio (settings->getXmlValue ("audioDeviceState"));
         deviceManager.initialise (0, 16, savedAudio.get(), true);
         engine.audioInPair = jlimit (0, 3, settings->getIntValue ("audioInPair", 0));
+        engine.audioInTo = jlimit (0, flow::numBlocks, settings->getIntValue ("audioInTo", 0));
         engine.audioInLevel = (float) (1 + jlimit (0, 3, settings->getIntValue ("audioInLevel", 2))) * 0.25f;
         if (settings->getIntValue ("audioInOn", 0) != 0) applyAudioIn (true);
 
@@ -4348,6 +4349,8 @@ private:
         h.audioInPairSet = [this] (int v) { engine.audioInPair = jlimit (0, 3, v); if (auto* us = properties.getUserSettings()) { us->setValue ("audioInPair", jlimit (0, 3, v)); us->saveIfNeeded(); } };
         h.audioInLevelGet = [this] { return jlimit (0, 3, roundToInt (engine.audioInLevel.load() * 4.0f) - 1); };
         h.audioInLevelSet = [this] (int v) { engine.audioInLevel = (float) (1 + jlimit (0, 3, v)) * 0.25f; if (auto* us = properties.getUserSettings()) { us->setValue ("audioInLevel", jlimit (0, 3, v)); us->saveIfNeeded(); } };
+        h.audioInToGet = [this] { return engine.audioInTo.load(); };
+        h.audioInToSet = [this] (int v) { engine.audioInTo = jlimit (0, flow::numBlocks, v); if (auto* us = properties.getUserSettings()) { us->setValue ("audioInTo", jlimit (0, flow::numBlocks, v)); us->saveIfNeeded(); } };
         h.audioInInfo = [this] { return audioInInfoText(); };
         h.recAutoGet = [this] { return engine.recorder.isAuto() ? 1 : 0; };
         h.recAutoSet = [this] (int v) { engine.recorder.setAuto (v != 0); saveNow(); };
@@ -5797,7 +5800,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.47"; }
+    const String getApplicationVersion() override { return "0.90.48"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

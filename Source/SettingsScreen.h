@@ -57,7 +57,8 @@ public:
         std::function<void (const juce::File&)> setRecFolder;
         std::function<void()> chooseRecFolder;
         std::function<int()> audioInGet, audioInPairGet, audioInLevelGet;   // Master: είσοδος ήχου (Off/On, ζεύγος 0..3, επίπεδο 0..3)
-        std::function<void (int)> audioInSet, audioInPairSet, audioInLevelSet;
+        std::function<void (int)> audioInSet, audioInPairSet, audioInLevelSet, audioInToSet;
+        std::function<int()> audioInToGet;   // 0 = master, 1..9 = από τα FX του block
         std::function<String()> audioInInfo;
         std::function<int()> recAutoGet;
         std::function<void (int)> recAutoSet;
@@ -913,16 +914,35 @@ private:
         pill (g, { 40, 96, 260, 46 }, cc.isEmpty() ? "Assign knob (MIDI learn)" : "Knob: " + cc, cc.isNotEmpty(), true, [this] { if (host.masterAssign) host.masterAssign(); });
         if (cc.isNotEmpty())
             pill (g, { 40, 152, 260, 40 }, "Remove assignment", false, true, [this] { if (host.masterRemove) host.masterRemove(); repaint(); });
-        chipRow (g, 40, 232, "Audio in", "The sound arriving at the audio device (e.g. iPad) is added to the master", { "Off", "On" },
+        chipRow (g, 40, 206, "Audio in", "The sound arriving at the audio device (e.g. iPad) is added to the master", { "Off", "On" },
                  host.audioInGet ? host.audioInGet() : 0, [this] (int v) { if (host.audioInSet) host.audioInSet (v); });
-        chipRow (g, 40, 332, "Input pair", "Which pair of device inputs", { "1-2", "3-4", "5-6", "7-8" },
+        chipRow (g, 40, 298, "Input pair", "Which pair of device inputs", { "1-2", "3-4", "5-6", "7-8" },
                  host.audioInPairGet ? host.audioInPairGet() : 0, [this] (int v) { if (host.audioInPairSet) host.audioInPairSet (v); });
-        chipRow (g, 40, 432, "Input level", "", { "25%", "50%", "75%", "100%" },
+        chipRow (g, 40, 390, "Input level", "", { "25%", "50%", "75%", "100%" },
                  host.audioInLevelGet ? host.audioInLevelGet() : 2, [this] (int v) { if (host.audioInLevelSet) host.audioInLevelSet (v); });
+        {   // Input to: Master ή ένα block (η είσοδος περνά από τα FX του και την ένταση του)
+            g.setColour (txt()); g.setFont (font (14.0f, true));
+            g.drawText ("Input to", 40, 482, 360, 20, Justification::centredLeft, false);
+            g.setColour (dim()); g.setFont (font (11.0f));
+            g.drawText ("Master, or a block: the input goes through that block's FX (the block needs a plugin)", 40, 504, 600, 16, Justification::centredLeft, false);
+            const int cur = host.audioInToGet ? host.audioInToGet() : 0;
+            for (int i = 0; i < 10; ++i)
+            {
+                const Rectangle<int> r (40 + i * (i == 0 ? 0 : 0) + (i == 0 ? 0 : 92 + (i - 1) * 54), 526, i == 0 ? 82 : 46, 40);
+                const bool on = i == cur;
+                g.setColour (on ? Colour (0xff284234) : (hov (r) ? Colour (0xff423d39) : Colour (0xff36322f)));
+                g.fillRoundedRectangle (r.toFloat(), 20.0f);
+                g.setColour (on ? hobby::kOn : lineC());
+                g.drawRoundedRectangle (r.toFloat().reduced (1.0f), 20.0f, on ? 2.0f : 1.0f);
+                g.setColour (on ? hobby::kOn : txt()); g.setFont (font (14.0f, true));
+                g.drawText (i == 0 ? String ("Master") : String (i), r, Justification::centred, false);
+                hits.push_back ({ r, [this, i] { if (host.audioInToSet) host.audioInToSet (i); if (onChanged) onChanged(); repaint(); } });
+            }
+        }
         if (host.audioInInfo)
         {
             g.setColour (dim()); g.setFont (font (12.0f));
-            g.drawText (host.audioInInfo(), 40, 530, getWidth() - 80, 18, Justification::centredLeft, false);
+            g.drawText (host.audioInInfo(), 40, 576, getWidth() - 80, 18, Justification::centredLeft, false);
         }
         note (g, "Move the knob on your keyboard after pressing Assign.", getHeight() - 28);
     }
