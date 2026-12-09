@@ -197,7 +197,17 @@ public:
         keyboardView.onTranspose = [this] (int b, int dir)
         {
             auto& t = engine.transpose[(size_t) b];
-            t = dir == 0 ? 0 : jlimit (-48, 48, t.load() + dir * 12);   // ανά οκτάβα, ±4
+            const int cur = t.load(), semi = trSemis (cur);
+            t = trOctaves (dir == 0 ? 0 : jlimit (-4, 4, trOctaves (cur) + dir)) * 12 + semi;   // ανά οκτάβα, ±4· τα ημιτόνια μένουν
+            saveNow();
+            refreshAll();
+        };
+        keyboardView.onSemitone = [this] (int b, int dir)
+        {
+            auto& t = engine.transpose[(size_t) b];
+            const int cur = t.load(), semi = trSemis (cur);
+            const int ns = dir == 0 ? 0 : ((semi + dir) % 12 + 12) % 12;   // κύκλος 12 νοτών, η οκτάβα δεν αλλάζει
+            t = cur - semi + ns;
             saveNow();
             refreshAll();
         };
@@ -430,7 +440,7 @@ private:
             {
                 s88AsEdit = false;
                 selectBlock (b);
-                s88MenuSel = dir > 0 ? 0 : 12;
+                s88MenuSel = dir > 0 ? 0 : 13;
                 return true;
             }
         }
@@ -1136,9 +1146,9 @@ private:
             else if (engine.pendingBlock() < 0 && s88BlockVisible())
             {
                 if (s88AsEdit) { engine.setAsPct (selected, jlimit (0, 100, engine.asPct[(size_t) selected].load() + (v > 0 ? 5 : -5))); saveNow(); refreshAll(); }
-                else if (s88MenuSel == 12 && v > 0 && s88SelectAdjacent (1)) {}
+                else if (s88MenuSel == 13 && v > 0 && s88SelectAdjacent (1)) {}
                 else if (s88MenuSel == 0 && v < 0 && s88SelectAdjacent (-1)) {}
-                else s88MenuSel = jlimit (0, 12, s88MenuSel + (v > 0 ? 1 : -1));
+                else s88MenuSel = jlimit (0, 13, s88MenuSel + (v > 0 ? 1 : -1));
                 s88BlockTouch();
             }   // μενού block: περιστροφή = επόμενο κυκλάκι   // Orb Rings: περιστροφή = άλλο ring, από την πρώτη θέση
             return;
@@ -1186,10 +1196,10 @@ private:
                 switch (ctl)
                 {
                     case 1: s88MenuActivate(); s88BlockTouch(); return;
-                    case 2: if (s88MenuSel == 1) s88StepCurve (selected, 1); else if (s88MenuSel == 7) s88StepFollow (selected, 1); else if (s88MenuSel == 8) s88StepScale (1, false); else if (s88MenuSel == 9) s88StepRepeat (selected, 1, false); else if (s88MenuSel == 10) s88StepAs (selected, 1); else if (s88MenuSel == 2 && keyboardView.onTranspose) keyboardView.onTranspose (selected, 1); s88BlockTouch(); return;    // transpose επιλεγμένο: κλίση πάνω = +1 οκτάβα
-                    case 3: if (s88MenuSel == 1) s88StepCurve (selected, -1); else if (s88MenuSel == 7) s88StepFollow (selected, -1); else if (s88MenuSel == 8) s88StepScale (-1, false); else if (s88MenuSel == 9) s88StepRepeat (selected, -1, false); else if (s88MenuSel == 10) s88StepAs (selected, -1); else if (s88MenuSel == 2 && keyboardView.onTranspose) keyboardView.onTranspose (selected, -1); s88BlockTouch(); return;   // κλίση κάτω = −1 οκτάβα
+                    case 2: if (s88MenuSel == 1) s88StepCurve (selected, 1); else if (s88MenuSel == 8) s88StepFollow (selected, 1); else if (s88MenuSel == 9) s88StepScale (1, false); else if (s88MenuSel == 10) s88StepRepeat (selected, 1, false); else if (s88MenuSel == 11) s88StepAs (selected, 1); else if (s88MenuSel == 3 && keyboardView.onSemitone) keyboardView.onSemitone (selected, 1); else if (s88MenuSel == 2 && keyboardView.onTranspose) keyboardView.onTranspose (selected, 1); s88BlockTouch(); return;    // transpose επιλεγμένο: κλίση πάνω = +1 οκτάβα
+                    case 3: if (s88MenuSel == 1) s88StepCurve (selected, -1); else if (s88MenuSel == 8) s88StepFollow (selected, -1); else if (s88MenuSel == 9) s88StepScale (-1, false); else if (s88MenuSel == 10) s88StepRepeat (selected, -1, false); else if (s88MenuSel == 11) s88StepAs (selected, -1); else if (s88MenuSel == 3 && keyboardView.onSemitone) keyboardView.onSemitone (selected, -1); else if (s88MenuSel == 2 && keyboardView.onTranspose) keyboardView.onTranspose (selected, -1); s88BlockTouch(); return;   // κλίση κάτω = −1 οκτάβα
                     case 4: s88AsEdit = false; if (s88MenuSel == 0 && s88SelectAdjacent (-1)) { s88BlockTouch(); return; } s88MenuSel = jmax (0, s88MenuSel - 1); s88BlockTouch(); return;
-                    case 5: s88AsEdit = false; if (s88MenuSel == 12 && s88SelectAdjacent (1)) { s88BlockTouch(); return; } s88MenuSel = jmin (12, s88MenuSel + 1); s88BlockTouch(); return;
+                    case 5: s88AsEdit = false; if (s88MenuSel == 13 && s88SelectAdjacent (1)) { s88BlockTouch(); return; } s88MenuSel = jmin (13, s88MenuSel + 1); s88BlockTouch(); return;
                     default: break;
                 }
             }
@@ -1703,21 +1713,22 @@ private:
     String s88MenuLabel (int i, int b) const
     {
         const bool armed = Time::getMillisecondCounter() < s88RemoveArmUntil;
-        const int tr = engine.transpose[(size_t) b].load() / 12;
+        const int tr = trOctaves (engine.transpose[(size_t) b].load());
         switch (i)
         {
             case 0: { const int h = engine.holdMode[(size_t) b].load(); return "Hold " + String::fromUTF8 ("\xc2\xb7 ") + (h == 0 ? "off" : h == 1 ? "LM" : h == 2 ? "LP" : "AL"); }
             case 1: return "Volume curve " + String::fromUTF8 ("\xc2\xb7 ") + String (engine.curveMode[(size_t) b].load() + 1) + "/" + String (flow::numCurves) + "  (tilt up / down)";
             case 2: return "Transpose " + String::fromUTF8 ("\xc2\xb7 ") + (tr > 0 ? "+" : "") + String (tr) + "  (tilt up / down)";
-            case 3: return "Live " + String::fromUTF8 ("\xc2\xb7 ") + (engine.liveSilent[(size_t) b].load() != 0 ? "silent" : "sounding");
-            case 4: return "Change instrument";
-            case 5: return "Special " + String::fromUTF8 ("\xc2\xb7 ") + (engine.isSp (b) ? "on" : "off");
-            case 6: return "Master flow " + String::fromUTF8 ("\xc2\xb7 ") + (engine.mfBlock.load() == b ? "on" : "off");
-            case 7: return "Follow " + String::fromUTF8 ("\xc2\xb7 ") + (engine.followBlock[(size_t) b].load() == 0 ? "off" : engine.followPolyBlock[(size_t) b].load() != 0 ? "poly" : "on") + "  (tilt up / down)";
-            case 8: return "Scale " + String::fromUTF8 ("\xc2\xb7 ") + (engine.followAuto.load() != 0 ? (engine.followAutoFound.load() != 0 ? String ("auto: ") + String (juce::StringArray { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" }[engine.followRoot.load()]) + " " : String ("auto: listening ")) : String()) + (engine.followAuto.load() != 0 && engine.followAutoFound.load() == 0 ? String() : String (engine.followType.load() == 0 ? "major" : "minor")) + "  (all blocks)";
-            case 9: { const int rm = engine.repeatMode[(size_t) b].load(); return "Repeat " + String::fromUTF8 ("\xc2\xb7 ") + (rm == 0 ? "loop" : rm == 1 ? "once" : "hold at end") + "  (tilt up / down)"; }
-            case 10: return engine.isAs (b) ? "Assistant " + String::fromUTF8 ("\xc2\xb7 ") + String ("style ") + String::fromUTF8 ("\xc2\xb7 ") + String (engine.asPct[(size_t) b].load()) + "%" + (s88AsEdit ? "  (rotate: amount, press: done)" : "  (tilt: off / style, press: amount)  key " + noteName (engine.lo[(size_t) b].load())) : String ("Assistant ") + String::fromUTF8 ("\xc2\xb7 ") + "off  (tilt up: style)";
-            case 11: return "Set the zone again";
+            case 3: return "Semitone " + String::fromUTF8 ("\xc2\xb7 ") + pcName (engine.lo[(size_t) b].load()) + String::fromUTF8 (" \xe2\x86\x92 ") + pcName (engine.lo[(size_t) b].load() + engine.transpose[(size_t) b].load()) + "  (tilt up / down)";
+            case 4: return "Live " + String::fromUTF8 ("\xc2\xb7 ") + (engine.liveSilent[(size_t) b].load() != 0 ? "silent" : "sounding");
+            case 5: return "Change instrument";
+            case 6: return "Special " + String::fromUTF8 ("\xc2\xb7 ") + (engine.isSp (b) ? "on" : "off");
+            case 7: return "Master flow " + String::fromUTF8 ("\xc2\xb7 ") + (engine.mfBlock.load() == b ? "on" : "off");
+            case 8: return "Follow " + String::fromUTF8 ("\xc2\xb7 ") + (engine.followBlock[(size_t) b].load() == 0 ? "off" : engine.followPolyBlock[(size_t) b].load() != 0 ? "poly" : "on") + "  (tilt up / down)";
+            case 9: return "Scale " + String::fromUTF8 ("\xc2\xb7 ") + (engine.followAuto.load() != 0 ? (engine.followAutoFound.load() != 0 ? String ("auto: ") + String (juce::StringArray { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" }[engine.followRoot.load()]) + " " : String ("auto: listening ")) : String()) + (engine.followAuto.load() != 0 && engine.followAutoFound.load() == 0 ? String() : String (engine.followType.load() == 0 ? "major" : "minor")) + "  (all blocks)";
+            case 10: { const int rm = engine.repeatMode[(size_t) b].load(); return "Repeat " + String::fromUTF8 ("\xc2\xb7 ") + (rm == 0 ? "loop" : rm == 1 ? "once" : "hold at end") + "  (tilt up / down)"; }
+            case 11: return engine.isAs (b) ? "Assistant " + String::fromUTF8 ("\xc2\xb7 ") + String ("style ") + String::fromUTF8 ("\xc2\xb7 ") + String (engine.asPct[(size_t) b].load()) + "%" + (s88AsEdit ? "  (rotate: amount, press: done)" : "  (tilt: off / style, press: amount)  key " + noteName (engine.lo[(size_t) b].load())) : String ("Assistant ") + String::fromUTF8 ("\xc2\xb7 ") + "off  (tilt up: style)";
+            case 12: return "Set the zone again";
             default: return armed ? "Press again to delete" : "Delete block";
         }
     }
@@ -1727,12 +1738,13 @@ private:
         {
             case 0: return engine.holdMode[(size_t) b].load() != 0;
             case 2: return engine.transpose[(size_t) b].load() != 0;
-            case 3: return engine.liveSilent[(size_t) b].load() != 0;
-            case 5: return engine.isSp (b);
-            case 6: return engine.mfBlock.load() == b;
-            case 7: return engine.followBlock[(size_t) b].load() != 0;
-            case 9: return engine.repeatMode[(size_t) b].load() != 0;
-            case 10: return engine.isAs (b);
+            case 3: return trSemis (engine.transpose[(size_t) b].load()) != 0;
+            case 4: return engine.liveSilent[(size_t) b].load() != 0;
+            case 6: return engine.isSp (b);
+            case 7: return engine.mfBlock.load() == b;
+            case 8: return engine.followBlock[(size_t) b].load() != 0;
+            case 10: return engine.repeatMode[(size_t) b].load() != 0;
+            case 11: return engine.isAs (b);
             default: return false;
         }
     }
@@ -1799,18 +1811,19 @@ private:
             case 0: if (keyboardView.onHold) keyboardView.onHold (b); break;
             case 1: engine.curveMode[(size_t) b] = 0; saveNow(); refreshAll(); break;   // πάτημα: πρώτη καμπύλη (+/− με κλίση πάνω/κάτω)
             case 2: if (keyboardView.onTranspose) keyboardView.onTranspose (b, 0); break;   // πάτημα: transpose στο 0 (+/− με κλίση πάνω/κάτω)
-            case 3: if (keyboardView.onToggleSilent) keyboardView.onToggleSilent (b); break;
-            case 4: if (keyboardView.onSwapInstrument) keyboardView.onSwapInstrument (b); break;
-            case 5: if (keyboardView.onToggleSpecialBlock) keyboardView.onToggleSpecialBlock (b); break;
-            case 6: if (keyboardView.onToggleMf) keyboardView.onToggleMf (b); break;
-            case 7: if (keyboardView.onToggleFollowBlock) keyboardView.onToggleFollowBlock (b); break;
-            case 8: s88StepScale (1, true); break;   // πάτημα: επόμενη κλίμακα (και με κλίση πάνω/κάτω)
-            case 9: s88StepRepeat (b, 1, true); break;   // πάτημα: επόμενος τρόπος (και με κλίση πάνω/κάτω)
-            case 10:   // πάτημα: αν ο βοηθός είναι off ανοίγει σε rules, αλλιώς μπαίνει/βγαίνει από τη ρύθμιση ποσοστού
+            case 3: if (keyboardView.onSemitone) keyboardView.onSemitone (b, 0); break;   // πάτημα: ημιτόνια στο 0 (+/− με κλίση πάνω/κάτω)
+            case 4: if (keyboardView.onToggleSilent) keyboardView.onToggleSilent (b); break;
+            case 5: if (keyboardView.onSwapInstrument) keyboardView.onSwapInstrument (b); break;
+            case 6: if (keyboardView.onToggleSpecialBlock) keyboardView.onToggleSpecialBlock (b); break;
+            case 7: if (keyboardView.onToggleMf) keyboardView.onToggleMf (b); break;
+            case 8: if (keyboardView.onToggleFollowBlock) keyboardView.onToggleFollowBlock (b); break;
+            case 9: s88StepScale (1, true); break;   // πάτημα: επόμενη κλίμακα (και με κλίση πάνω/κάτω)
+            case 10: s88StepRepeat (b, 1, true); break;   // πάτημα: επόμενος τρόπος (και με κλίση πάνω/κάτω)
+            case 11:   // πάτημα: αν ο βοηθός είναι off ανοίγει σε rules, αλλιώς μπαίνει/βγαίνει από τη ρύθμιση ποσοστού
                 if (! engine.isAs (b)) { engine.setAsMode (b, 2); saveNow(); refreshAll(); }
                 else s88AsEdit = ! s88AsEdit;
                 break;
-            case 11: if (keyboardView.onRedoZone && ! engine.isAs (b)) keyboardView.onRedoZone (b); break;
+            case 12: if (keyboardView.onRedoZone && ! engine.isAs (b)) keyboardView.onRedoZone (b); break;
             default:
                 if (Time::getMillisecondCounter() < s88RemoveArmUntil) { s88RemoveArmUntil = 0; removeBlock (b); }   // σβήσιμο: δύο πατήματα, όπως στον Mac
                 else { s88RemoveArmUntil = Time::getMillisecondCounter() + 3000; setMessage (gr ("Press again to delete the block")); }
@@ -1825,7 +1838,7 @@ private:
         if (auto* pl = engine.getPlugin (b)) { pn = pl->getName(); hasSnap = thumbFor (pn).isValid(); }
         String s = "B" + String (b) + "," + String (s88MenuSel) + "," + String (engine.lo[(size_t) b].load()) + "," + String (engine.hi[(size_t) b].load()) + ","
                    + String ((int) (engine.volPos[(size_t) b].load() * 200.0f)) + "," + pn + "," + String ((int) hasSnap) + ",";
-        for (int i = 0; i < 13; ++i) s += s88MenuLabel (i, b) + "|";
+        for (int i = 0; i < 14; ++i) s += s88MenuLabel (i, b) + "|";
         s += String (engine.asPct[(size_t) b].load()) + (engine.isAs (b) ? "A" : "a") + (s88AsEdit ? "e" : "");
         return s;
     }
@@ -2051,7 +2064,7 @@ private:
 
         // ---- δεξιά: 10 κυκλάκια, 5×2 ----
         const float D = 54.0f, gap = 8.0f, gx = 14.0f + (452.0f - (7.0f * D + 6.0f * gap)) * 0.5f;
-        for (int i = 0; i < 13; ++i)
+        for (int i = 0; i < 14; ++i)
         {
             const float cx = gx + (float) (i < 7 ? i : i - 7) * (D + gap), cy = 62.0f + (float) (i < 7 ? 0 : 1) * (D + 12.0f);
             gRt.setColour (Colours::black); gRt.fillEllipse (cx, cy, D, D);
@@ -2059,7 +2072,7 @@ private:
             if (i == s88MenuSel) { gRt.setColour (white); gRt.drawEllipse (cx - 3.0f, cy - 3.0f, D + 6.0f, D + 6.0f, 3.0f); }
             gRt.setColour (white);
             const Rectangle<float> r (cx, cy, D, D);
-            const int h = engine.holdMode[(size_t) b].load(), tr = engine.transpose[(size_t) b].load() / 12;
+            const int h = engine.holdMode[(size_t) b].load(), tr = trOctaves (engine.transpose[(size_t) b].load());
             gRt.setFont (hobby::makeFont (typeface, 22.0f).boldened());
             switch (i)
             {
@@ -2078,15 +2091,16 @@ private:
                     break;
                 }
                 case 2: gRt.drawText (tr > 0 ? "+" + String (tr) : String (tr), r, Justification::centred, false); break;
-                case 3:
+                case 3: gRt.drawText (pcName (engine.lo[(size_t) b].load() + engine.transpose[(size_t) b].load()), r, Justification::centred, false); break;
+                case 4:
                     gRt.drawText (String::fromUTF8 ("\xe2\x99\xaa"), r, Justification::centred, false);
                     if (engine.liveSilent[(size_t) b].load() != 0) gRt.drawLine (cx + 16.0f, cy + D - 16.0f, cx + D - 16.0f, cy + 16.0f, 3.0f);
                     break;
-                case 4: gRt.drawText (String::fromUTF8 ("\xe2\x87\x84"), r, Justification::centred, false); break;
-                case 5: gRt.drawText ("SP", r, Justification::centred, false); break;
-                case 6: gRt.drawText ("MF", r, Justification::centred, false); break;
-                case 7: gRt.drawText ("f", r, Justification::centred, false); break;
-                case 8:   // κλίμακα: τρίγωνο = major, παύλα = minor, τελεία = αυτόματη
+                case 5: gRt.drawText (String::fromUTF8 ("\xe2\x87\x84"), r, Justification::centred, false); break;
+                case 6: gRt.drawText ("SP", r, Justification::centred, false); break;
+                case 7: gRt.drawText ("MF", r, Justification::centred, false); break;
+                case 8: gRt.drawText ("f", r, Justification::centred, false); break;
+                case 9:   // κλίμακα: τρίγωνο = major, παύλα = minor, τελεία = αυτόματη
                 {
                     const int ft = engine.followType.load();
                     const float mx = cx + D * 0.5f, my = cy + D * 0.5f;
@@ -2095,7 +2109,7 @@ private:
                     if (engine.followAuto.load() != 0) gRt.fillEllipse (cx + D - 16.0f, cy + 8.0f, 7.0f, 7.0f);   // τελεία = αυτόματη εύρεση
                     break;
                 }
-                case 9:   // Repeat: ∞ = loop, →| = once, →‖ = hold at end
+                case 10:   // Repeat: ∞ = loop, →| = once, →‖ = hold at end
                 {
                     const int rm = engine.repeatMode[(size_t) b].load();
                     const float mx = cx + D * 0.5f, my = cy + D * 0.5f;
@@ -2110,7 +2124,7 @@ private:
                     }
                     break;
                 }
-                case 10:
+                case 11:
                     gRt.drawText ("AS", r, Justification::centred, false);
                     if (engine.asMode[(size_t) b].load() == 3)   // orch: τρεις παύλες (κρατημένες νότες) κάτω από το AS
                         for (int k = 0; k < 3; ++k) gRt.drawLine (cx + 15.0f + (float) k * 9.0f, cy + D - 11.0f, cx + 15.0f + (float) k * 9.0f + 6.0f, cy + D - 11.0f, 2.5f);
@@ -2121,7 +2135,7 @@ private:
                         gRt.strokePath (wv, PathStrokeType (2.0f));
                     }
                     break;
-                case 11: gRt.drawText (String::fromUTF8 ("\xe2\x9f\xb2"), r, Justification::centred, false); break;
+                case 12: gRt.drawText (String::fromUTF8 ("\xe2\x9f\xb2"), r, Justification::centred, false); break;
                 default:
                     gRt.setColour (Time::getMillisecondCounter() < s88RemoveArmUntil ? hobby::kRed : white);
                     gRt.drawLine (cx + 18.0f, cy + 18.0f, cx + D - 18.0f, cy + D - 18.0f, 3.0f);
@@ -5051,8 +5065,8 @@ private:
             engine.volPos[(size_t) slot]    = (float) jlimit (0.0, 1.0, e->getDoubleAttribute ("vol", 1.0));
             engine.volMap[(size_t) slot]    = e->getIntAttribute ("vmap", 0);
             {
-                const int trLoaded = jlimit (-48, 48, e->getIntAttribute ("tr", 0));
-                engine.transpose[(size_t) slot] = ((trLoaded + (trLoaded >= 0 ? 6 : -6)) / 12) * 12;   // παλιά sets: στρογγυλοποίηση στην πλησιέστερη οκτάβα
+                const int trLoaded = jlimit (-59, 59, e->getIntAttribute ("tr", 0));
+                engine.transpose[(size_t) slot] = trLoaded;   // ημιτόνια επιτρέπονται: ό,τι είναι αποθηκευμένο μένει
             }
 
             const bool hasZone = e->getIntAttribute ("zone", 0) != 0;
@@ -5860,7 +5874,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.50"; }
+    const String getApplicationVersion() override { return "0.90.51"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

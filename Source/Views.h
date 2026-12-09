@@ -59,6 +59,15 @@ static inline Colour blockDeep (int b)
 
 static inline String noteName (int n) { return MidiMessage::getMidiNoteName (n, true, true, 4); }
 
+// transpose σε ημιτόνια: οκτάβες (floor) και ημιτόνια 0..11· το όνομα της νότας (χωρίς οκτάβα) με δίεση ♯
+static inline int trOctaves (int t) { return t >= 0 ? t / 12 : -((-t + 11) / 12); }
+static inline int trSemis (int t) { return t - 12 * trOctaves (t); }
+static inline String pcName (int n)
+{
+    static const char* const nm[12] = { "C", "C\xe2\x99\xaf", "D", "D\xe2\x99\xaf", "E", "F", "F\xe2\x99\xaf", "G", "G\xe2\x99\xaf", "A", "A\xe2\x99\xaf", "B" };
+    return String::fromUTF8 (nm[((n % 12) + 12) % 12]);
+}
+
 static inline float textWidth (const Font& f, const String& s)
 {
     GlyphArrangement ga;
@@ -1874,7 +1883,8 @@ public:
     std::function<void (int, int)> onChordType;   // (block, +1 / -1 / 0 = maj ή νέα τονική)
     std::function<void (int, float)> onVolume;
     std::function<void (int, int, int, bool)> onSpecialZone;   // (block, lo, hi, τέλος)   // ειδικό block: νέα ζώνη από σύρσιμο (lo, hi, τέλος σύρσιμου)
-    std::function<void (int, int)> onTranspose;   // (block, +1 / -1 / 0 = μηδενισμός)
+    std::function<void (int, int)> onTranspose;   // (block, +1 / -1 / 0 = μηδενισμός): οκτάβες
+    std::function<void (int, int)> onSemitone;    // (block, +1 / -1 / 0 = μηδενισμός): ημιτόνια 0..11 (κύκλος, χωρίς αλλαγή οκτάβας)
 
     Colour keyLight (int b) const { return engine.blockOff[(size_t) b].load() != 0 ? Colour (0xff7a7168) : blockLight (b); }
     Colour keyDeep (int b) const  { return engine.blockOff[(size_t) b].load() != 0 ? Colour (0xff4f4944) : blockDeep (b); }
@@ -2040,7 +2050,7 @@ public:
             if (b < 0) continue;
             auto& s = spans[(size_t) b];
             silentRect[(size_t) b] = {};
-            for (auto* r : { &numRect[(size_t) b], &holdRect[(size_t) b], &curveRect[(size_t) b], &trRect[(size_t) b], &chordRect[(size_t) b], &barRect[(size_t) b], &xRect[(size_t) b], &swapRect[(size_t) b], &spRect[(size_t) b], &mfRect[(size_t) b], &fRect[(size_t) b], &redoRect[(size_t) b] })
+            for (auto* r : { &numRect[(size_t) b], &holdRect[(size_t) b], &curveRect[(size_t) b], &trRect[(size_t) b], &semiRect[(size_t) b], &chordRect[(size_t) b], &barRect[(size_t) b], &xRect[(size_t) b], &swapRect[(size_t) b], &spRect[(size_t) b], &mfRect[(size_t) b], &fRect[(size_t) b], &redoRect[(size_t) b] })
                 *r = {};
             if (! s.used) continue;
 
@@ -2057,7 +2067,7 @@ public:
             const bool open = b == expanded;
             const bool showChord = false;   // το Chord δεν χρησιμοποιείται πια: δεν υπάρχει κυκλάκι
             const bool showCurve = open, showHold = open, showTr = open, showSilent = open && ! isSpecial, showX = open, showSwap = open, showSp = open, showMf = open, showF = open, showRedo = open;
-            const int shown = 1 + (showHold ? 1 : 0) + (showCurve ? 1 : 0) + (showTr ? 1 : 0) + (showSilent ? 1 : 0) + (showSwap ? 1 : 0) + (showSp ? 1 : 0) + (showMf ? 1 : 0) + (showF ? 1 : 0) + (showRedo ? 1 : 0) + (showX ? 1 : 0);
+            const int shown = 1 + (showHold ? 1 : 0) + (showCurve ? 1 : 0) + (showTr ? 2 : 0) + (showSilent ? 1 : 0) + (showSwap ? 1 : 0) + (showSp ? 1 : 0) + (showMf ? 1 : 0) + (showF ? 1 : 0) + (showRedo ? 1 : 0) + (showX ? 1 : 0);
             const float total = (float) shown * D + (float) (shown - 1) * gap;
             float x = isSpecial ? s.l : s.l + (width - total) * 0.5f;   // το ειδικό block: τα κυκλάκια τέρμα αριστερά στη λωρίδα του
             if (open)
@@ -2136,7 +2146,19 @@ public:
                 g.fillEllipse (tr2);
                 g.setColour (col.withMultipliedAlpha (tr != 0 ? alpha : 0.5f));
                 g.setFont (smallFont);
-                g.drawText (tr > 0 ? "+" + String (tr / 12) : String (tr / 12), tr2, Justification::centred, false);
+                g.drawText (trOctaves (tr) > 0 ? "+" + String (trOctaves (tr)) : String (trOctaves (tr)), tr2, Justification::centred, false);
+                x += D + gap;
+
+                // ημιτόνια: δείχνει τη νότα που ακούγεται όταν πατάς το πρώτο πλήκτρο της ζώνης (π.χ. C → D♯), κύκλος 12 νοτών
+                semiRect[(size_t) b] = { x, cy, D, D };
+                const auto sm2 = semiRect[(size_t) b];
+                if (open) { g.setColour (hobby::kScreen); g.fillEllipse (sm2); }
+                const int semi = trSemis (tr);
+                g.setColour (col.withMultipliedAlpha (alpha * (semi != 0 ? 0.4f : 0.16f)));
+                g.fillEllipse (sm2);
+                g.setColour (col.withMultipliedAlpha (semi != 0 ? alpha : 0.5f));
+                g.setFont (smallFont);
+                g.drawText (pcName (engine.lo[(size_t) b].load() + tr), sm2, Justification::centred, false);
                 x += D + gap;
             }
 
@@ -2291,12 +2313,13 @@ public:
             if (holdRect[(size_t) b].expanded (2.0f).contains (p))   { if (onHold) onHold (b); return; }
             if (curveRect[(size_t) b].expanded (2.0f).contains (p))  { if (onCurve) onCurve (b); return; }
             if (trRect[(size_t) b].expanded (2.0f).contains (p))     { if (onTranspose) onTranspose (b, e.getNumberOfClicks() >= 2 ? 0 : 1); return; }
+            if (semiRect[(size_t) b].expanded (2.0f).contains (p))   { if (onSemitone) onSemitone (b, e.getNumberOfClicks() >= 2 ? 0 : 1); return; }
         }
 
         bool onCircle = false;   // κλικ σε κυκλάκι κανονικού block μένει στο block, ακόμα κι αν η λωρίδα του ειδικού περνά από πάνω
         for (int b = 0; b < flow::numBlocks && ! onCircle; ++b)
             if (spans[(size_t) b].used)
-                for (const auto* r : { &holdRect[(size_t) b], &curveRect[(size_t) b], &trRect[(size_t) b], &chordRect[(size_t) b], &silentRect[(size_t) b], &swapRect[(size_t) b], &spRect[(size_t) b], &mfRect[(size_t) b], &fRect[(size_t) b], &redoRect[(size_t) b] })
+                for (const auto* r : { &holdRect[(size_t) b], &curveRect[(size_t) b], &trRect[(size_t) b], &semiRect[(size_t) b], &chordRect[(size_t) b], &silentRect[(size_t) b], &swapRect[(size_t) b], &spRect[(size_t) b], &mfRect[(size_t) b], &fRect[(size_t) b], &redoRect[(size_t) b] })
                     if (r->expanded (2.0f).contains (p)) { onCircle = true; break; }
 
         for (int spi = 0; spi < 2 && ! onCircle && ! inMenu; ++spi)
@@ -2322,11 +2345,13 @@ public:
 
             const bool onBar = barRect[(size_t) b].expanded (0.0f, 6.0f).contains (p);
             const bool onTr = trRect[(size_t) b].expanded (2.0f).contains (p);
+            const bool onSemi = semiRect[(size_t) b].expanded (2.0f).contains (p);
             const bool onChord = chordRect[(size_t) b].expanded (2.0f).contains (p);
 
             if (e.mods.isPopupMenu())
             {
                 if (onTr) { if (onTranspose) onTranspose (b, -1); }
+                else if (onSemi) { if (onSemitone) onSemitone (b, -1); }
                 else if (onChord) { if (onChordType) onChordType (b, -1); }
                 return;
             }
@@ -2334,6 +2359,11 @@ public:
             if (onTr)
             {
                 if (onTranspose) onTranspose (b, e.getNumberOfClicks() >= 2 ? 0 : 1);
+                return;
+            }
+            if (onSemi)
+            {
+                if (onSemitone) onSemitone (b, e.getNumberOfClicks() >= 2 ? 0 : 1);
                 return;
             }
             if (numRect[(size_t) b].expanded (2.0f).contains (p)) { expanded = expanded == b ? -1 : b; repaint(); return; }   // ο αριθμός δεν επιλέγει: ανοίγει τις λειτουργίες
@@ -2463,7 +2493,7 @@ private:
     int expanded = -1;
     int lastSelSeen = -2;
     std::array<Rectangle<float>, flow::numBlocks> silentRect;
-    std::array<Rectangle<float>, flow::numBlocks> numRect, holdRect, curveRect, trRect, chordRect, barRect, xRect, swapRect, spRect, mfRect, fRect, redoRect;
+    std::array<Rectangle<float>, flow::numBlocks> numRect, holdRect, curveRect, trRect, semiRect, chordRect, barRect, xRect, swapRect, spRect, mfRect, fRect, redoRect;
     int armedBlock = -1;
     uint32 armedUntil = 0;
     float kw = 1.0f, labelY = 46.0f, keysY = 77.0f;
