@@ -376,6 +376,7 @@ private:
             { 8, "Window size", false, false, [this] { showPage (WindowSize); } },
             { 10, "MIDI learn", false, false, [this] { showPage (Learn); } },
             { 0, "Audio & MIDI", false, false, [this] { if (host.openAudio) host.openAudio(); } },
+            { 5, "Audio in", false, false, [this] { showPage (Master); } },
             { 6, "Ableton Link", linkOn, ! linkAv, [this, linkAv] { if (linkAv && host.linkToggle) host.linkToggle(); } },
             { 17, "Help", host.helpGet && host.helpGet(), false, [this] { if (host.helpToggle) host.helpToggle(); repaint(); } },
             { 7, "Panic", false, false, [this] { showPage (Panic); } },
