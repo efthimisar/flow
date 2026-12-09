@@ -15,7 +15,7 @@
 
 namespace
 {
-    enum PanelMode { panelInstrument = 0, panelMidiFx, panelFx, panelMaster };
+    enum PanelMode { panelInstrument = 0, panelMidiFx, panelFx, panelMaster, panelInput };
     constexpr int maxFxPerChain = 8;
     using PluginPtr = flow::PluginPtr;
 }
@@ -35,6 +35,7 @@ public:
           vstTile (Symbol::Vst, typeface),
           mfxTile (Symbol::Thru, typeface),
           fxTile (Symbol::Fx, typeface),
+          audioInTile (Symbol::Speaker, typeface),
           holdTile (Symbol::Hold, typeface),
           chordTile (Symbol::Chord, typeface),
           recTile (Symbol::PadRecord, typeface),
@@ -72,6 +73,7 @@ public:
         blockTile.setTooltip (gr ("Block: loads a new plugin into a new block. Right-click: ★ special block (the selected block always plays live on top of the others, without a loop. White strip above the keys: drag = position, ends = range) and on/off pedal"));
         vstTile.setTooltip (gr ("VST: opens / closes the instrument window (green = the block has a VST). Right-click: replace, remove"));
         mfxTile.setTooltip (gr ("MIDI FX: MIDI effect (e.g. Stepic) before the instrument. If there is no plugin, opens a file chooser. Right-click: replace, remove"));
+        audioInTile.setTooltip (gr ("Audio in: sound arriving at the audio device (e.g. iPad). The circles 1, 2, 3 and the + are in the panel header. On/Off, input pair and level are in Settings > Audio in"));
         fxTile.setTooltip (gr ("FX: chain of audio effects after the instrument. The circles 1, 2, 3 and the + are in the panel header. Right-click: add"));
         folderTile.setTooltip (gr ("Settings: sets, audio and MIDI, master volume, Rec Audio folder, Link, Panic"));
         recTile.setTooltip ("Rec MIDI loop: " + gr ("records the loop of the selected block (the number inside the circle). Press again = end. If the block already has a loop, it starts an overdub (up to 2 layers); press again to end it. Right-click: quantize and pedal"));
@@ -98,6 +100,7 @@ public:
         vstTile.onClick = [this] { onVstClick(); };
         mfxTile.onClick = [this] { onMidiFxClick(); };
         fxTile.onClick = [this] { onFxClick(); };
+        audioInTile.onClick = [this] { onAudioInClick(); };
 
         holdTile.onClick = [this] { cycleHold (selected); };
         motionTile.onClick = [this] { toggleOrbRec(); };
@@ -214,14 +217,14 @@ public:
 
         header.onCircle = [this] (int i)
         {
-            const bool same = (panelMode == panelFx || panelMode == panelMaster) && panelIndex == i;
-            if (panelMode != panelMaster) panelMode = panelFx;
+            const bool same = (panelMode == panelFx || panelMode == panelMaster || panelMode == panelInput) && panelIndex == i;
+            if (panelMode != panelMaster && panelMode != panelInput) panelMode = panelFx;
             panelIndex = i;
             updateEditor();
             toggleWindowForPanel (same);
         };
         header.onCircleMenu = [this] (int i) { showCircleMenu (i); };
-        header.onPlus = [this] { addFxTo (panelMode == panelMaster ? -1 : selected); };
+        header.onPlus = [this] { addFxTo (chainTarget()); };
         header.onMaster = [this]
         {
             const bool toMaster = panelMode != panelMaster;
@@ -286,7 +289,6 @@ public:
         std::unique_ptr<XmlElement> savedAudio (settings->getXmlValue ("audioDeviceState"));
         deviceManager.initialise (0, 16, savedAudio.get(), true);
         engine.audioInPair = jlimit (0, 3, settings->getIntValue ("audioInPair", 0));
-        engine.audioInTo = jlimit (0, flow::numBlocks, settings->getIntValue ("audioInTo", 0));
         engine.audioInLevel = (float) (1 + jlimit (0, 3, settings->getIntValue ("audioInLevel", 2))) * 0.25f;
         if (settings->getIntValue ("audioInOn", 0) != 0) applyAudioIn (true);
 
@@ -339,6 +341,8 @@ public:
         }
         while (engine.numFx (-1) > 0)
             engine.removeFx (-1, 0).reset();
+        while (engine.numFx (-2) > 0)
+            engine.removeFx (-2, 0).reset();
     }
 
     void paintOverChildren (Graphics& g) override
@@ -392,9 +396,9 @@ public:
 
 private:
     //==========================================================================
-    std::array<ValueTile*, 10> tiles()   // ο μετρονόμος δεν υπάρχει πια: το δαχτυλίδι του loop δείχνει τον ρυθμό
+    std::array<ValueTile*, 11> tiles()   // ο μετρονόμος δεν υπάρχει πια: το δαχτυλίδι του loop δείχνει τον ρυθμό
     {
-        return { &blockTile, &vstTile, &mfxTile, &fxTile, &motionTile, &recTile, &undoTile, &stopTile, &tapeTile, &folderTile };
+        return { &blockTile, &vstTile, &mfxTile, &audioInTile, &fxTile, &motionTile, &recTile, &undoTile, &stopTile, &tapeTile, &folderTile };
     }
 
     bool isActive (int b) const { return b >= 0 && b < flow::numBlocks && engine.active[(size_t) b].load() != 0; }
@@ -585,8 +589,8 @@ private:
     // πάνελ plugin: ποιο plugin δείχνει ο editor
     juce::AudioPluginInstance* panelPlugin()
     {
-        if (panelMode == panelMaster)
-            return engine.getFx (-1, panelIndex);
+        if (panelMode == panelMaster) return engine.getFx (-1, panelIndex);
+        if (panelMode == panelInput)  return engine.getFx (-2, panelIndex);
         if (! isActive (selected)) return nullptr;
         switch (panelMode)
         {
@@ -598,9 +602,9 @@ private:
 
     void normalisePanel()
     {
-        if (panelMode == panelMaster)
+        if (panelMode == panelMaster || panelMode == panelInput)
         {
-            const int n = engine.numFx (-1);
+            const int n = engine.numFx (panelMode == panelInput ? -2 : -1);
             panelIndex = n > 0 ? jlimit (0, n - 1, panelIndex) : 0;
             return;
         }
@@ -617,6 +621,7 @@ private:
     String emptyPanelText() const
     {
         if (panelMode == panelMaster) return gr ("Master FX: press + to load an effect on the final mix");
+        if (panelMode == panelInput)  return gr ("Audio in: press + to load an effect on the incoming sound");
         if (! isActive (selected))    return gr ("Press Block to load the first plugin");
         return gr ("This plugin has no editor");
     }
@@ -659,11 +664,11 @@ private:
         const int leftX = strip.getX() + 14;
         const int midW = 4 * 52 + 3 * 8;
         const int rightX = strip.getRight() - 14 - 52;
-        const int leftEnd = leftX + 5 * 60, rightStart = rightX - 8;
+        const int leftEnd = leftX + 6 * 60, rightStart = rightX - 8;
         const int midX = leftEnd + jmax (4, (rightStart - leftEnd - midW) / 2);
 
         int x = leftX;
-        for (auto* t : { &blockTile, &vstTile, &mfxTile, &fxTile, &motionTile })
+        for (auto* t : { &blockTile, &vstTile, &mfxTile, &audioInTile, &fxTile, &motionTile })
         {
             t->setBounds (x, ty, 52, 52);
             x += 60;
@@ -828,6 +833,7 @@ private:
     String windowTitle (AudioPluginInstance* p) const
     {
         const String name = p->getName();
+        if (panelMode == panelInput) return "AUDIO IN FX " + String (panelIndex + 1) + String::fromUTF8 (" \xc2\xb7 ") + name;
         if (panelMode == panelMaster) return "MASTER FX " + String (panelIndex + 1) + String::fromUTF8 (" \xc2\xb7 ") + name;
         const String blk = "BLOCK " + String (selected + 1) + String::fromUTF8 (" \xc2\xb7 ");
         if (panelMode == panelMidiFx) return blk + String::fromUTF8 ("MIDI FX \xc2\xb7 ") + name;
@@ -1036,6 +1042,23 @@ private:
         {
             loadMidiFxInto (selected);
         }
+    }
+
+    int chainTarget() const { return panelMode == panelMaster ? -1 : panelMode == panelInput ? -2 : selected; }
+
+    void onAudioInClick()
+    {
+        loopsView.getList().close();
+        if (engine.numFx (-2) > 0)
+        {
+            const bool same = panelMode == panelInput;
+            panelMode = panelInput;
+            panelIndex = jlimit (0, engine.numFx (-2) - 1, panelIndex);
+            updateEditor();
+            toggleWindowForPanel (same);
+            refreshAll();
+        }
+        else addFxTo (-2);
     }
 
     void onFxClick()
@@ -3361,7 +3384,7 @@ private:
 
     void showCircleMenu (int i)
     {
-        const int target = panelMode == panelMaster ? -1 : selected;
+        const int target = chainTarget();
         const int n = engine.numFx (target);
         PopupMenu menu;
         menu.addItem (1, gr ("\xe2\x9c\x95"));
@@ -3809,20 +3832,21 @@ private:
         saveNow (true);
     }
 
-    // target: block 0..8 ή -1 για master
+    // target: block 0..8, -1 για master, -2 για την είσοδο ήχου (Audio in)
     void addFxTo (int target)
     {
         if (target >= 0 && ! isActive (target)) { setMessage (gr ("Load an instrument (VST) first")); return; }
         if (engine.numFx (target) >= maxFxPerChain) { setMessage (gr ("Maximum 8 effects per chain")); return; }
 
-        pickPlugin (target < 0 ? gr ("Master FX: choose an effect") : gr ("FX: choose an effect"), 1, [this, target] (const PluginDescription& d)
+        pickPlugin (target == -2 ? gr ("Audio in: choose an effect") : target < 0 ? gr ("Master FX: choose an effect") : gr ("FX: choose an effect"), 1, [this, target] (const PluginDescription& d)
         {
             loadAux (d, MemoryBlock(), "f" + String (target) + "_" + String (engine.numFx (target)), [this, target] (PluginPtr p)
             {
                 if (target >= 0 && ! isActive (target)) return;
                 closeEditor();
                 engine.addFx (target, std::move (p));
-                if (target < 0) panelMode = panelMaster;
+                if (target == -2) panelMode = panelInput;
+                else if (target < 0) panelMode = panelMaster;
                 else { panelMode = panelFx; selected = target; engine.selectedBlock = target; }
                 panelIndex = engine.numFx (target) - 1;
                 updateEditor();
@@ -4349,8 +4373,6 @@ private:
         h.audioInPairSet = [this] (int v) { engine.audioInPair = jlimit (0, 3, v); if (auto* us = properties.getUserSettings()) { us->setValue ("audioInPair", jlimit (0, 3, v)); us->saveIfNeeded(); } };
         h.audioInLevelGet = [this] { return jlimit (0, 3, roundToInt (engine.audioInLevel.load() * 4.0f) - 1); };
         h.audioInLevelSet = [this] (int v) { engine.audioInLevel = (float) (1 + jlimit (0, 3, v)) * 0.25f; if (auto* us = properties.getUserSettings()) { us->setValue ("audioInLevel", jlimit (0, 3, v)); us->saveIfNeeded(); } };
-        h.audioInToGet = [this] { return engine.audioInTo.load(); };
-        h.audioInToSet = [this] (int v) { engine.audioInTo = jlimit (0, flow::numBlocks, v); if (auto* us = properties.getUserSettings()) { us->setValue ("audioInTo", jlimit (0, flow::numBlocks, v)); us->saveIfNeeded(); } };
         h.audioInInfo = [this] { return audioInInfoText(); };
         h.recAutoGet = [this] { return engine.recorder.isAuto() ? 1 : 0; };
         h.recAutoSet = [this] (int v) { engine.recorder.setAuto (v != 0); saveNow(); };
@@ -4778,6 +4800,12 @@ private:
         auto* master = root->createNewChildElement ("Master");
         for (int k = 0; k < engine.numFx (-1); ++k)
             pluginElement (*master, "Fx", engine.getFx (-1, k), fresh);
+        if (engine.numFx (-2) > 0)
+        {
+            auto* ain = root->createNewChildElement ("AudioIn");
+            for (int k = 0; k < engine.numFx (-2); ++k)
+                pluginElement (*ain, "Fx", engine.getFx (-2, k), fresh);
+        }
 
         return root;
     }
@@ -4803,6 +4831,7 @@ private:
         for (int b = 0; b < flow::numBlocks; ++b)
             removeBlock (b, false);
         clearFx (-1);
+        clearFx (-2);
         panelMode = panelInstrument;
         panelIndex = 0;
     }
@@ -5056,6 +5085,16 @@ private:
                 if (pe.ok && ! crashed.contains ("f-1_" + String ((int) items->size()))) items->push_back (std::move (pe));
             }
             loadFxSequence (-1, items, 0);
+        }
+        if (auto* m = root.getChildByName ("AudioIn"))
+        {
+            auto items = std::make_shared<std::vector<PluginEntry>>();
+            for (auto* f : m->getChildWithTagNameIterator ("Fx"))
+            {
+                auto pe = readPluginEntry (f);
+                if (pe.ok && ! crashed.contains ("f-2_" + String ((int) items->size()))) items->push_back (std::move (pe));
+            }
+            loadFxSequence (-2, items, 0);
         }
         if (pendingLoads == 0) setLoadT0 = 0;   // set χωρίς plugins: δεν υπάρχει φόρτωση να μετρηθεί
     }
@@ -5415,6 +5454,8 @@ private:
         mfxTile.setDots (hasMfx ? 1 : 0);
         fxTile.setIconColour (nfx > 0 ? tileWhite : dimGrey);
         fxTile.setDots (jmin (nfx, 3));
+        audioInTile.setIconColour (engine.audioInOn.load() != 0 ? tileWhite : dimGrey);
+        audioInTile.setDots (jmin (engine.numFx (-2), 3));
 
         const int hold = valid ? engine.holdMode[(size_t) sel].load() : 0;
         chordTile.setDots (0);
@@ -5463,9 +5504,11 @@ private:
         }
 
         // κεφαλίδα πάνελ
-        const bool master = panelMode == panelMaster;
+        const bool inputP = panelMode == panelInput;
+        const bool master = panelMode == panelMaster || inputP;   // panel αλυσίδας χωρίς block: ίδια εμφάνιση κεφαλίδας
         String title;
-        if (master)            title = "MASTER FX";
+        if (inputP)            title = "AUDIO IN";
+        else if (master)       title = "MASTER FX";
         else if (! valid)      title = "FLOW";
         else                   title = "BLOCK " + String (sel + 1);
         header.title = title;
@@ -5478,7 +5521,7 @@ private:
         else                       header.notice = String();
         header.accent = valid ? blockLight (sel) : hobby::kIconGrey;
         header.masterMode = master;
-        header.numCircles = master ? engine.numFx (-1) : (valid ? engine.numFx (sel) : 0);
+        header.numCircles = master ? engine.numFx (inputP ? -2 : -1) : (valid ? engine.numFx (sel) : 0);
         header.activeCircle = (master || panelMode == panelFx) ? panelIndex : -1;
         header.canAdd = (master || valid) && header.numCircles < maxFxPerChain;
         cpuSmooth = 0.85f * cpuSmooth + 0.15f * (float) deviceManager.getCpuUsage();
@@ -5790,7 +5833,7 @@ private:
     SettingsScreen settingsScreen { typeface };
     bool audioFromSettings = false;
     int lastTapeDbg = 0; bool lastTapePend = false;
-    ValueTile blockTile, vstTile, mfxTile, fxTile, holdTile, chordTile, recTile, undoTile, stopTile, tapeTile, metroTile, folderTile, smartTile, motionTile;
+    ValueTile blockTile, vstTile, mfxTile, fxTile, audioInTile, holdTile, chordTile, recTile, undoTile, stopTile, tapeTile, metroTile, folderTile, smartTile, motionTile;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };
@@ -5800,7 +5843,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.48"; }
+    const String getApplicationVersion() override { return "0.90.49"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

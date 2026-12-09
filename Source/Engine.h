@@ -207,8 +207,8 @@ namespace flow
         std::atomic<int> knobLearnSlot { -1 }, knobLearnedSlot { -1 };
         // master: ένταση (θέση 0..1, κέρδος = θέση²), ασφαλιστικός limiter, CC για ένταση
         std::atomic<float> masterPos { 1.0f };
-        std::atomic<int> audioInOn { 0 }, audioInPair { 0 }, audioInTo { 0 };   // audioInTo: 0 = master, 1..9 = περνά από τα FX αυτού του block
-        juce::AudioBuffer<float> audioInBuf;   // είσοδος ήχου της κάρτας: μπαίνει στο master (πριν τα master FX)
+        std::atomic<int> audioInOn { 0 }, audioInPair { 0 };
+        juce::AudioBuffer<float> audioInBuf;   // η είσοδος ήχου περνά από την αλυσίδα FX inputFx (b = -2) και μετά μπαίνει στο master   // είσοδος ήχου της κάρτας: μπαίνει στο master (πριν τα master FX)
         std::atomic<float> audioInLevel { 0.75f }, audioInPk { 0.0f };
         std::atomic<int> limiterOn { 0 }, masterCc { 0 }, masterLearn { 0 }, masterLearned { 0 };
         // Follow: οι λούπες των block που το έχουν ανάψει ακολουθούν τη συγχορδία που παίζεις (μεταφορά με κλίμακα)
@@ -685,7 +685,7 @@ namespace flow
             return old;
         }
 
-        // αλυσίδα FX: b = 0..8 για block, b = -1 για το master
+        // αλυσίδα FX: b = 0..8 για block, b = -1 για το master, b = -2 για την είσοδο ήχου (Audio in)
         void addFx (int b, PluginPtr fresh)
         {
             if (fresh == nullptr) return;
@@ -949,6 +949,7 @@ namespace flow
                 for (auto& p : B.fx) reprepare (*p, true);
             }
             for (auto& p : masterFx) reprepare (*p, true);
+            for (auto& p : inputFx) reprepare (*p, true);
         }
 
         void audioDeviceStopped() override
@@ -961,6 +962,7 @@ namespace flow
                 for (auto& p : B.fx) p->releaseResources();
             }
             for (auto& p : masterFx) p->releaseResources();
+            for (auto& p : inputFx) p->releaseResources();
             recorder.release();
         }
 
@@ -1065,8 +1067,8 @@ namespace flow
             stemBuf.clear (0, numSamples);
             uint32_t stemMask = 0;
 
-            // ---- είσοδος ήχου (π.χ. iPad μέσω της κάρτας ήχου): ζεύγος εισόδου στο audioInBuf· μπαίνει στο master ή στα FX ενός block
-            bool inReady = false, inUsed = false;
+            // ---- είσοδος ήχου (π.χ. iPad μέσω της κάρτας ήχου): ζεύγος εισόδου στο audioInBuf
+            bool inReady = false;
             if (audioInOn.load() != 0 && inputChannelData != nullptr && audioInBuf.getNumSamples() >= numSamples)
             {
                 const int c0 = audioInPair.load() * 2;
@@ -1138,14 +1140,6 @@ namespace flow
                 float* r = view.getWritePointer (juce::jmin (1, chans - 1));
                 if (chans < 2) juce::FloatVectorOperations::copy (B.scratch.getWritePointer (1), l, numSamples);
 
-                // η είσοδος ήχου περνά από τα FX αυτού του block μαζί με το instrument
-                if (inReady && audioInTo.load() == b + 1)
-                {
-                    B.scratch.addFrom (0, 0, audioInBuf, 0, 0, numSamples);
-                    B.scratch.addFrom (1, 0, audioInBuf, 1, 0, numSamples);
-                    inUsed = true;
-                }
-
                 // FX του block (μετά το instrument, πριν από την ένταση)
                 for (auto& fx : B.fx)
                     processFx (*fx, B.scratch.getWritePointer (0), B.scratch.getWritePointer (1), numSamples);
@@ -1175,9 +1169,11 @@ namespace flow
                 stemMask |= (1u << b);
             }
 
-            // ---- είσοδος ήχου που δεν πέρασε από block (στόχος master ή block χωρίς plugin)
-            if (inReady && ! inUsed)
+            // ---- είσοδος ήχου: πρώτα τα δικά της FX, μετά στο master
+            if (inReady)
             {
+                for (auto& fx : inputFx)
+                    processFx (*fx, audioInBuf.getWritePointer (0), audioInBuf.getWritePointer (1), numSamples);
                 masterBuf.addFrom (0, 0, audioInBuf, 0, 0, numSamples);
                 masterBuf.addFrom (1, 0, audioInBuf, 1, 0, numSamples);
             }
@@ -1608,7 +1604,7 @@ namespace flow
 
         juce::CriticalSection lock;
         std::array<Block, numBlocks> blocks;
-        std::vector<PluginPtr> masterFx;
+        std::vector<PluginPtr> masterFx, inputFx;
         float masterGainPrev = 1.0f, limEnv = 1.0f, musicEnv = 0.0f, metroAutoLevel = 0.25f;
         juce::MidiBuffer chordTmp;
         Head head;
@@ -1639,8 +1635,8 @@ namespace flow
         int metroPos = -1;
         bool metroAccent = false;
 
-        std::vector<PluginPtr>& chainOf (int b) { return b < 0 ? masterFx : blocks[(size_t) b].fx; }
-        const std::vector<PluginPtr>& chainOf (int b) const { return b < 0 ? masterFx : blocks[(size_t) b].fx; }
+        std::vector<PluginPtr>& chainOf (int b) { return b == -2 ? inputFx : b < 0 ? masterFx : blocks[(size_t) b].fx; }
+        const std::vector<PluginPtr>& chainOf (int b) const { return b == -2 ? inputFx : b < 0 ? masterFx : blocks[(size_t) b].fx; }
 
         //==================== plugin set-up ====================
         void prepare (juce::AudioPluginInstance& p)
