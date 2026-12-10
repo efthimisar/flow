@@ -335,12 +335,67 @@ static void t_clock_phrase (bool userTempo)
     if (userTempo) CHECK (jumps == 0);
 }
 
+
+static void t_loop_edit()
+{
+    std::printf("επεξεργασία νοτών λούπας: λίστα, σβήσιμο, ημιτόνιο, χρόνος (με wrap), αναίρεση\n");
+    Rig r;
+    r.add (0, 36, 72);
+    auto& B = r.e.blocks[0];
+    B.nLayers = 2; B.loopBeats = 8.0; B.layerBeats[0] = 8.0; B.layerBeats[1] = 4.0;
+    B.layerEv[0] = { { 0.0, true, 60, 100 }, { 1.0, false, 60, 0 }, { 2.0, true, 64, 100 }, { 3.0, false, 64, 0 },
+                     { 7.5, true, 67, 100 }, { 0.5, false, 67, 0 } };            // η 67 τυλίγεται (7.5 → 0.5)
+    B.layerEv[1] = { { 1.0, true, 48, 90 }, { 2.0, false, 48, 0 } };
+    std::vector<LoopNoteRef> nl;
+    CHECK (r.e.getLoopNotes (0, nl));
+    CHECK (nl.size() == 4);
+    CHECK (nl[0].note == 60 && nl[0].start == 0.0 && std::abs (nl[0].dur - 1.0) < 1e-9);
+    CHECK (nl[1].note == 48 && nl[1].layer == 1);
+    CHECK (nl[3].note == 67 && std::abs (nl[3].dur - 1.0) < 1e-9);              // 7.5 → 8.5 = διάρκεια 1.0 (wrap)
+    // ημιτόνιο
+    LoopNoteRef nr;
+    CHECK (r.e.editLoopNote (0, nl[0], 1, 0.0, false, &nr) && nr.note == 61);
+    r.e.getLoopNotes (0, nl);
+    CHECK (nl[0].note == 61);
+    // χρόνος: +0.25 και -0.25 από την αρχή (wrap προς το τέλος)
+    CHECK (r.e.editLoopNote (0, nl[0], 0, -0.25, false, &nr) && std::abs (nr.start - 7.75) < 1e-9);
+    r.e.getLoopNotes (0, nl);
+    int found = 0; for (auto& n : nl) if (n.note == 61 && std::abs (n.start - 7.75) < 1e-9 && std::abs (n.dur - 1.0) < 1e-9) ++found;
+    CHECK (found == 1);
+    // σβήσιμο
+    CHECK (r.e.getLoopNotes (0, nl));
+    LoopNoteRef del; for (auto& n : nl) if (n.note == 64) del = n;
+    const size_t before = nl.size();
+    CHECK (r.e.editLoopNote (0, del, 0, 0.0, true));
+    r.e.getLoopNotes (0, nl);
+    CHECK (nl.size() == before - 1);
+    for (auto& n : nl) CHECK (n.note != 64);
+    CHECK (B.layerEv[0].size() == 4);                                           // βγήκαν και τα δύο events
+    // όρια ύψους
+    LoopNoteRef lo; for (auto& n : nl) if (n.note == 48) lo = n;
+    CHECK (! r.e.editLoopNote (0, lo, -100, 0.0, false));
+    // αναίρεση: 3 αλλαγές έγιναν (ημιτόνιο, χρόνος, σβήσιμο)
+    CHECK (r.e.undoLoopEdit (0));
+    r.e.getLoopNotes (0, nl);
+    int n64 = 0; for (auto& n : nl) if (n.note == 64) ++n64;
+    CHECK (n64 == 1);
+    CHECK (r.e.undoLoopEdit (0));
+    CHECK (r.e.undoLoopEdit (0));
+    r.e.getLoopNotes (0, nl);
+    CHECK (nl[0].note == 60 && nl[0].start == 0.0);
+    CHECK (! r.e.undoLoopEdit (0));
+    // νότα που παίζει δεν μένει κολλημένη: το edit κόβει τις νότες της λούπας
+    r.e.clearLoopEditHist (0);
+    CHECK (! r.e.canUndoLoopEdit (0));
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
     t_sets_routing(); t_sustain_toggle(); t_held_notes_no_stuck(); t_pedals(); t_zone_priority();
     t_transpose(); t_control_keys(); t_empty_set(); t_many_switches();
     t_clock_phrase (false); t_clock_phrase (true);
+    t_loop_edit();
     std::printf("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }

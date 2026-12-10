@@ -1141,7 +1141,7 @@ private:
         if (ctl == 100)   // περιστροφή: + = δεξιά
         {
             if (listOpen) list.encoderStep (v > 0 ? 1 : -1);
-            else if (s88ScenesOpen) s88SelectAdjacent (v > 0 ? 1 : -1);
+            else if (s88ScenesOpen) { if (s88EditOn) s88EditRotate (v > 0 ? 1 : -1); else s88SelectAdjacent (v > 0 ? 1 : -1); }
             else if (s88RingsOpen) orbShapeStep (s88Ring, v > 0 ? 1 : -1);   // Orb Rings: περιστροφή = σχέδιο του επιλεγμένου ring
             else if (engine.pendingBlock() < 0 && s88BlockVisible())
             {
@@ -1154,6 +1154,7 @@ private:
             return;
         }
         if (v == 0) return;   // μόνο πάτημα
+        if ((ctl == 28 || ctl == 29) && s88EditOn) { s88EditExit(); return; }   // στην επεξεργασία νοτών τα 28/29 απλά βγάζουν από αυτήν
         if (ctl == 28 || ctl == 29)   // 28 = προηγούμενη σκηνή, 29 = επόμενη (κύκλος 1-2-3)· δείχνει και τις οθόνες Scene με την αντίστροφη μέτρηση
         {
             flow::flowLog ("S88 button " + String (ctl) + " pressed (scene " + String (currentScene + 1) + ", pending " + String (sceneTarget + 1) + ")");
@@ -1189,6 +1190,25 @@ private:
                 default: break;
             }
         }
+        if (s88ScenesOpen && ! listOpen && ! s88RingsOpen)
+        {
+            if (s88EditOn)
+            {
+                switch (ctl)
+                {
+                    case 1: s88EditDo (0); return;     // πάτημα = σβήσιμο νότας
+                    case 2: s88EditDo (1); return;     // κλίση πάνω = +1 ημιτόνιο
+                    case 3: s88EditDo (-1); return;    // κλίση κάτω = -1 ημιτόνιο
+                    case 4: s88EditDo (-2); return;    // αριστερά = νωρίτερα (1/16)
+                    case 5: s88EditDo (2); return;     // δεξιά = αργότερα (1/16)
+                    case 42: s88EditUndo(); return;    // κουμπί 42 = αναίρεση
+                    default: break;
+                }
+            }
+            else if (ctl == 3) { s88EditEnter(); if (s88EditOn) return; }   // κλίση κάτω στην οθόνη Scenes = μπαίνει στην επεξεργασία νοτών
+        }
+        if (s88EditOn && ctl == 41) { s88EditExit(); return; }   // κουμπί Scene = έξοδος από την επεξεργασία (χωρίς αλλαγή σκηνής)
+        if (s88EditOn && ctl >= 35 && ctl <= 40) s88EditExit();   // άλλο κουμπί = έξοδος και κλείσιμο της οθόνης
         if (! listOpen && ! s88RingsOpen && ! s88ScenesOpen && engine.pendingBlock() < 0 && isActive (selected))
         {
             if (s88BlockVisible())
@@ -1847,6 +1867,72 @@ private:
     std::array<flow::LoopSnapshot, flow::numBlocks> s88LoopCache;
     std::array<bool, flow::numBlocks> s88LoopHas {};
     String s88LoopKey;
+    // ---- επεξεργασία νοτών λούπας από το S88 (οθόνη Scenes): περιστροφή = επόμενη νότα, πάτημα = σβήσιμο, κλίση ↑↓ = ημιτόνιο, ←→ = χρόνος
+    bool s88EditOn = false;
+    int s88EditBlock = -1, s88EditIdx = 0, s88EditVer = 0;
+    std::vector<flow::LoopNoteRef> s88EditNotes;
+    static constexpr double s88EditStep = 0.25;   // 1/16 του μέτρου (1/4 beat)
+
+    void s88EditRefresh()
+    {
+        s88EditNotes.clear();
+        if (s88EditBlock >= 0) engine.getLoopNotes (s88EditBlock, s88EditNotes);
+        s88EditIdx = s88EditNotes.empty() ? 0 : jlimit (0, (int) s88EditNotes.size() - 1, s88EditIdx);
+        s88LoopMs = 0; ++s88EditVer;   // να ξαναδιαβαστεί το snapshot της λούπας και να ξανασχεδιαστεί η οθόνη
+    }
+    void s88EditEnter()
+    {
+        if (! isActive (selected) || ! s88LoopHas[(size_t) selected]) return;
+        s88EditBlock = selected; s88EditIdx = 0;
+        engine.clearLoopEditHist (selected);
+        s88EditRefresh();
+        if (s88EditNotes.empty()) { s88EditOn = false; return; }
+        s88EditOn = true;
+        flow::flowLog ("loop edit: block " + String (selected + 1) + ", " + String ((int) s88EditNotes.size()) + " notes");
+    }
+    void s88EditExit()
+    {
+        if (! s88EditOn) return;
+        s88EditOn = false;
+        engine.clearLoopEditHist (s88EditBlock);
+        s88EditBlock = -1; ++s88EditVer;
+    }
+    void s88EditRotate (int dir)
+    {
+        const int n = (int) s88EditNotes.size();
+        if (n == 0) return;
+        s88EditIdx = ((s88EditIdx + dir) % n + n) % n;
+        ++s88EditVer;
+    }
+    int s88EditFind (const flow::LoopNoteRef& r) const
+    {
+        for (int i = 0; i < (int) s88EditNotes.size(); ++i)
+            if (s88EditNotes[(size_t) i].layer == r.layer && s88EditNotes[(size_t) i].note == r.note && std::abs (s88EditNotes[(size_t) i].start - r.start) < 1.0e-6) return i;
+        return -1;
+    }
+    void s88EditDo (int what)   // 0 σβήσιμο, 1/-1 ημιτόνιο, 2/-2 χρόνος (+/-)
+    {
+        if (! s88EditOn || s88EditNotes.empty()) return;
+        const auto r = s88EditNotes[(size_t) s88EditIdx];
+        flow::LoopNoteRef nr = r;
+        bool ok = false;
+        if (what == 0) ok = engine.editLoopNote (s88EditBlock, r, 0, 0.0, true, &nr);
+        else if (what == 1 || what == -1) ok = engine.editLoopNote (s88EditBlock, r, what, 0.0, false, &nr);
+        else ok = engine.editLoopNote (s88EditBlock, r, 0, what > 0 ? s88EditStep : -s88EditStep, false, &nr);
+        if (! ok) return;
+        const int keep = s88EditIdx;
+        s88EditRefresh();
+        if (what != 0) { const int f = s88EditFind (nr); if (f >= 0) s88EditIdx = f; }
+        else s88EditIdx = jlimit (0, jmax (0, (int) s88EditNotes.size() - 1), keep);
+        if (s88EditNotes.empty()) s88EditExit();
+        saveNow();
+    }
+    void s88EditUndo()
+    {
+        if (! s88EditOn) return;
+        if (engine.undoLoopEdit (s88EditBlock)) { s88EditRefresh(); saveNow(); }
+    }
+
     uint32 s88LoopMs = 0;
     int s88LoopVer = 0;
 
@@ -1870,23 +1956,24 @@ private:
             for (int b = 0; b < flow::numBlocks; ++b)
                 s88LoopHas[(size_t) b] = isActive (b) && engine.getLoop (b, s88LoopCache[(size_t) b]);
         }
+        if (s88EditOn && selected != s88EditBlock) s88EditExit();
         String s = "SC" + String (currentScene) + "," + String (sceneTarget) + "," + String ((int) ((now / 400) & 1)) + "," + String ((int) (engine.scenePhaseOut.load() * 48.0)) + "," + String (selected) + "," + String (s88LoopVer) + ",";
         for (int b = 0; b < flow::numBlocks; ++b)
             if (s88LoopHas[(size_t) b]) s += String ((int) (s88LoopPhase (b) * 40.0)) + ".";
+        if (s88EditOn) s += "E" + String (s88EditIdx) + "/" + String (s88EditVer);
         return s;
     }
 
     static void sceneNotes (const std::vector<flow::LoopEvent>& ev, double len, std::vector<std::array<double, 3>>& out)
     {
-        double on[128] = {}; bool has[128] = {};
-        for (const auto& e : ev)
+        std::vector<std::array<int, 2>> pr; flow::pairLoopNotes (ev, pr);
+        for (const auto& p : pr)
         {
-            if (e.isRaw || e.note < 0 || e.note > 127) continue;
-            if (e.on) { on[e.note] = e.phase; has[e.note] = true; }
-            else if (has[e.note]) { out.push_back ({ on[e.note], jmax (0.05, e.phase - on[e.note]), (double) e.note }); has[e.note] = false; }
+            const auto& on = ev[(size_t) p[0]];
+            double d = len - on.phase;
+            if (p[1] >= 0) { d = ev[(size_t) p[1]].phase - on.phase; if (d <= 0.0) d += len; }
+            out.push_back ({ on.phase, jmax (0.05, d), (double) on.note });
         }
-        for (int n = 0; n < 128; ++n)
-            if (has[n]) out.push_back ({ on[n], jmax (0.05, len - on[n]), (double) n });
     }
 
     void drawS88Scenes (Graphics& gl, Graphics& gRt)
@@ -1981,6 +2068,14 @@ private:
         const double L = sn.beats; const int nl = (int) sn.layers.size();
         const double bars = L / 4.0;
         gRt.setColour (white); gRt.setFont (hobby::makeFont (typeface, 20.0f).boldened());
+        if (s88EditOn && b == s88EditBlock && (size_t) s88EditIdx < s88EditNotes.size())
+        {
+            const auto& en = s88EditNotes[(size_t) s88EditIdx];
+            gRt.drawText (String ("EDIT  ") + pcName (en.note) + String (en.note / 12 - 1) + "  " + String::fromUTF8 ("\xc2\xb7") + "  bar " + String ((int) (en.start / 4.0) + 1) + "." + String (std::fmod (en.start, 4.0) + 1.0, 2)
+                          + "  " + String::fromUTF8 ("\xc2\xb7") + "  " + String (s88EditIdx + 1) + "/" + String ((int) s88EditNotes.size()),
+                          Rectangle<float> (120.0f, 52.0f, 342.0f, 28.0f), Justification::centredLeft, false);
+        }
+        else
         gRt.drawText (String (bars, std::abs (bars - std::floor (bars)) < 0.01 ? 0 : 1) + " bars  " + String::fromUTF8 ("\xc2\xb7") + "  " + String (nl) + (nl == 1 ? " layer" : " layers"),
                       Rectangle<float> (120.0f, 52.0f, 342.0f, 28.0f), Justification::centredLeft, false);
         const float X0 = 112.0f, X1 = 462.0f, Y0 = 92.0f, lh = jmin (70.0f, 150.0f / (float) jmax (1, nl)), H = lh * (float) nl, sw = X1 - X0;
@@ -2012,6 +2107,13 @@ private:
                     const float xx = X0 + sw * (float) (st / L), ww = jmax (3.0f, sw * (float) (jmin (e[1], L - st) / L) - 2.0f);
                     const float yy = ty + 8.0f + (1.0f - (float) ((e[2] - lo) / jmax (1.0, hi - lo))) * jmax (0.0f, lh - 8.0f - nh - 6.0f);
                     gRt.fillRoundedRectangle (xx, yy, ww, nh, nh * 0.5f);
+                    if (s88EditOn && b == s88EditBlock && (size_t) s88EditIdx < s88EditNotes.size() && l == s88EditNotes[(size_t) s88EditIdx].layer
+                        && (int) e[2] == s88EditNotes[(size_t) s88EditIdx].note && std::abs (e[0] - s88EditNotes[(size_t) s88EditIdx].start) < 1.0e-6)
+                    {
+                        gRt.setColour (white); gRt.fillRoundedRectangle (xx - 1.0f, yy - 3.0f, ww + 2.0f, nh + 6.0f, (nh + 6.0f) * 0.5f);
+                        gRt.setColour (blockLight (b)); gRt.fillRoundedRectangle (xx + 1.0f, yy - 1.0f, jmax (1.0f, ww - 2.0f), nh + 2.0f, (nh + 2.0f) * 0.5f);
+                        gRt.setColour (((sn.mute >> l) & 1u) != 0 ? mutedC : blockLight (b));
+                    }
                 }
             const int md = (size_t) l < sn.layerMode.size() ? sn.layerMode[(size_t) l] : 0;
             if (lh >= 22.0f)
@@ -5874,7 +5976,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.51"; }
+    const String getApplicationVersion() override { return "0.90.52"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

@@ -84,6 +84,30 @@ namespace flow
     // γεγονός loop: phase σε beats μέσα στο loop (στην εγγραφή: απόλυτη θέση beat)
     struct LoopEvent { double phase; bool on; int note; int vel; bool isRaw = false; int d2 = 0; };   // isRaw: note = status, vel = data1, d2 = data2 (CC, pitch bend, aftertouch)
 
+    // ζευγάρια on/off νοτών ενός layer (με τη σειρά του vector). {on, off}: off = -1 αν δεν έχει off. Νότα που τυλίγεται (off πριν το on) ζευγαρώνει κυκλικά.
+    inline void pairLoopNotes (const std::vector<LoopEvent>& ev, std::vector<std::array<int, 2>>& out)
+    {
+        int open[128]; for (int& o : open) o = -1;
+        std::array<std::vector<int>, 128> stray;
+        for (int i = 0; i < (int) ev.size(); ++i)
+        {
+            const auto& e = ev[(size_t) i];
+            if (e.isRaw || e.note < 0 || e.note > 127) continue;
+            if (e.on) { if (open[e.note] >= 0) out.push_back ({ open[e.note], -1 }); open[e.note] = i; }
+            else if (open[e.note] >= 0) { out.push_back ({ open[e.note], i }); open[e.note] = -1; }
+            else stray[(size_t) e.note].push_back (i);
+        }
+        for (int n = 0; n < 128; ++n)
+            if (open[n] >= 0)
+            {
+                if (! stray[(size_t) n].empty()) { out.push_back ({ open[n], stray[(size_t) n].front() }); stray[(size_t) n].erase (stray[(size_t) n].begin()); }
+                else out.push_back ({ open[n], -1 });
+            }
+    }
+
+    // νότα μέσα σε λούπα, για την επεξεργασία από το S88: layer, αρχή και διάρκεια σε beats, ύψος
+    struct LoopNoteRef { int layer = 0; double start = 0.0, dur = 0.0; int note = 0; };
+
     struct LoopSnapshot
     {
         std::vector<int> layerMode;       // τρόπος επανάληψης κάθε layer: 0 loop, 1 once, 2 hold at end
@@ -403,6 +427,8 @@ namespace flow
         std::atomic<int> panicCount { 0 };
         std::atomic<int> linkPeersOut { 0 };
 
+        struct EditSnap { int n = 0; std::vector<std::vector<LoopEvent>> layers; };
+        std::array<std::vector<EditSnap>, numBlocks> editHist;   // αναίρεση επεξεργασίας νοτών λούπας
         RecorderEngine recorder;   // Rec Audio
         LinkBridge link;
 
@@ -784,6 +810,94 @@ namespace flow
             B.loopAnchor = snap.anchor; B.stopLoopAt = -1.0; B.playAt = -1.0;
             B.loopState = B.nLayers > 0 ? loopPlay : loopOff;
         }
+
+        // ---- επεξεργασία νοτών λούπας (S88): λίστα, σβήσιμο, μετακίνηση (ύψος / χρόνος), αναίρεση. Όλα κάτω από το lock του ήχου.
+        bool getLoopNotes (int b, std::vector<LoopNoteRef>& out)
+        {
+            out.clear();
+            if (b < 0 || b >= numBlocks) return false;
+            const juce::ScopedLock sl (lock);
+            auto& B = blocks[(size_t) b];
+            if (B.nLayers == 0 || B.loopBeats <= 0.0) return false;
+            for (int l = 0; l < B.nLayers; ++l)
+            {
+                const double L = B.layerBeats[(size_t) l] > 0.0 ? B.layerBeats[(size_t) l] : B.loopBeats;
+                const auto& ev = B.layerEv[(size_t) l];
+                std::vector<std::array<int, 2>> pr; pairLoopNotes (ev, pr);
+                for (const auto& p : pr)
+                {
+                    const auto& on = ev[(size_t) p[0]];
+                    double d = L - on.phase;
+                    if (p[1] >= 0) { d = ev[(size_t) p[1]].phase - on.phase; if (d <= 0.0) d += L; }
+                    out.push_back ({ l, on.phase, juce::jmax (0.05, d), on.note });
+                }
+            }
+            std::sort (out.begin(), out.end(), [] (const LoopNoteRef& a, const LoopNoteRef& c)
+            { if (std::abs (a.start - c.start) > 1.0e-6) return a.start < c.start; if (a.note != c.note) return a.note < c.note; return a.layer < c.layer; });
+            return ! out.empty();
+        }
+
+        // μετακίνηση (dSemi ημιτόνια, dBeats beats) ή σβήσιμο (del). Επιστρέφει true αν έγινε. newRef = η νότα μετά την αλλαγή.
+        bool editLoopNote (int b, const LoopNoteRef& r, int dSemi, double dBeats, bool del, LoopNoteRef* newRef = nullptr)
+        {
+            if (b < 0 || b >= numBlocks) return false;
+            const juce::ScopedLock sl (lock);
+            auto& B = blocks[(size_t) b];
+            if (r.layer < 0 || r.layer >= B.nLayers) return false;
+            auto& ev = B.layerEv[(size_t) r.layer];
+            const double L = B.layerBeats[(size_t) r.layer] > 0.0 ? B.layerBeats[(size_t) r.layer] : B.loopBeats;
+            std::vector<std::array<int, 2>> pr; pairLoopNotes (ev, pr);
+            int idx = -1;
+            for (size_t i = 0; i < pr.size(); ++i)
+            {
+                const auto& on = ev[(size_t) pr[i][0]];
+                if (on.note == r.note && std::abs (on.phase - r.start) < 1.0e-6) { idx = (int) i; break; }
+            }
+            if (idx < 0) return false;
+            const int iOn = pr[(size_t) idx][0], iOff = pr[(size_t) idx][1];
+            if (! del && dSemi != 0 && (ev[(size_t) iOn].note + dSemi < 0 || ev[(size_t) iOn].note + dSemi > 127)) return false;
+
+            // αναίρεση: αντίγραφο όλων των layers πριν την αλλαγή
+            auto& hist = editHist[(size_t) b];
+            EditSnap snap; snap.n = B.nLayers;
+            for (int l = 0; l < B.nLayers; ++l) snap.layers.push_back (B.layerEv[(size_t) l]);
+            hist.push_back (std::move (snap));
+            if (hist.size() > 24) hist.erase (hist.begin());
+
+            cutLoopNotes (B);   // να μη μείνει κολλημένη η νότα που παίζει αυτή τη στιγμή
+            auto wrap = [L] (double x) { x = std::fmod (x, L); if (x < 0.0) x += L; return x; };
+            if (del)
+            {
+                if (iOff >= 0) { ev.erase (ev.begin() + juce::jmax (iOn, iOff)); ev.erase (ev.begin() + juce::jmin (iOn, iOff)); }
+                else ev.erase (ev.begin() + iOn);
+                if (newRef) *newRef = r;
+                ++changeCount;
+                return true;
+            }
+            ev[(size_t) iOn].phase = wrap (ev[(size_t) iOn].phase + dBeats);
+            ev[(size_t) iOn].note += dSemi;
+            if (iOff >= 0) { ev[(size_t) iOff].phase = wrap (ev[(size_t) iOff].phase + dBeats); ev[(size_t) iOff].note += dSemi; }
+            if (newRef) { *newRef = r; newRef->start = ev[(size_t) iOn].phase; newRef->note = ev[(size_t) iOn].note; }
+            ++changeCount;
+            return true;
+        }
+
+        bool undoLoopEdit (int b)
+        {
+            if (b < 0 || b >= numBlocks) return false;
+            const juce::ScopedLock sl (lock);
+            auto& B = blocks[(size_t) b];
+            auto& hist = editHist[(size_t) b];
+            if (hist.empty()) return false;
+            EditSnap snap = std::move (hist.back()); hist.pop_back();
+            if (snap.n != B.nLayers) { hist.clear(); return false; }   // η λούπα άλλαξε από αλλού (νέο layer κ.λπ.): το παλιό ιστορικό δεν ισχύει
+            cutLoopNotes (B);
+            for (int l = 0; l < snap.n; ++l) B.layerEv[(size_t) l] = std::move (snap.layers[(size_t) l]);
+            ++changeCount;
+            return true;
+        }
+        void clearLoopEditHist (int b) { if (b >= 0 && b < numBlocks) { const juce::ScopedLock sl (lock); editHist[(size_t) b].clear(); } }
+        bool canUndoLoopEdit (int b) { const juce::ScopedLock sl (lock); return b >= 0 && b < numBlocks && ! editHist[(size_t) b].empty(); }
 
         // ---- σκηνές: το UI ζητά αλλαγή με sceneRequestSwap· στο επόμενο μέτρο το thread ήχου κάνει swap των ρυθμίσεων και των λούπων.
         // Μετά την αλλαγή το SceneData περιέχει την προηγούμενη κατάσταση (το UI την κρατά για τη σκηνή που φεύγει).
