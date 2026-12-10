@@ -1,0 +1,296 @@
+// Headless λογικά tests του Engine (Linux, χωρίς ήχο / plugins). Δεν μπαίνουν στο build της εφαρμογής.
+#include "../Source/Engine.h"
+#include <cstdio>
+#include <mutex>
+#include <set>
+
+using namespace flow;
+static int fails = 0, checks = 0;
+#define CHECK(c) do { ++checks; if (!(c)) { ++fails; std::printf("  FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+// ψεύτικο instrument: καταγράφει τα MIDI που δέχεται
+struct Fake : public juce::AudioPluginInstance
+{
+    struct Ev { int note; bool on; };
+    std::vector<Ev> ev;
+    std::vector<int> ccs;
+    Fake() : juce::AudioPluginInstance (BusesProperties().withOutput ("Out", juce::AudioChannelSet::stereo(), true)) {}
+    void fillInPluginDescription (juce::PluginDescription& d) const override { d.name = "Fake"; }
+    const juce::String getName() const override { return "Fake"; }
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer& m) override
+    {
+        b.clear();
+        for (auto md : m) { auto x = md.getMessage();
+            if (x.isNoteOn()) ev.push_back ({ x.getNoteNumber(), true });
+            else if (x.isNoteOff()) ev.push_back ({ x.getNoteNumber(), false });
+            else if (x.isController()) ccs.push_back (x.getControllerNumber()); }
+    }
+    double getTailLengthSeconds() const override { return 0; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+    int ons (int n) const { int c = 0; for (auto& e : ev) if (e.note == n && e.on) ++c; return c; }
+    int offs (int n) const { int c = 0; for (auto& e : ev) if (e.note == n && ! e.on) ++c; return c; }
+};
+
+
+struct FakeDev : public juce::AudioIODevice
+{
+    FakeDev() : juce::AudioIODevice ("fake", "fake") {}
+    juce::StringArray getOutputChannelNames() override { return { "L", "R" }; }
+    juce::StringArray getInputChannelNames() override { return {}; }
+    juce::Array<double> getAvailableSampleRates() override { return { 48000.0 }; }
+    juce::Array<int> getAvailableBufferSizes() override { return { 256 }; }
+    int getDefaultBufferSize() override { return 256; }
+    juce::String open (const juce::BigInteger&, const juce::BigInteger&, double, int) override { return {}; }
+    void close() override {}
+    bool isOpen() override { return true; }
+    void start (juce::AudioIODeviceCallback*) override {}
+    void stop() override {}
+    bool isPlaying() override { return false; }
+    juce::String getLastError() override { return {}; }
+    int getCurrentBufferSizeSamples() override { return 256; }
+    double getCurrentSampleRate() override { return 48000.0; }
+    int getCurrentBitDepth() override { return 24; }
+    juce::BigInteger getActiveOutputChannels() const override { juce::BigInteger b; b.setRange (0, 2, true); return b; }
+    juce::BigInteger getActiveInputChannels() const override { return {}; }
+    int getOutputLatencyInSamples() override { return 0; }
+    int getInputLatencyInSamples() override { return 0; }
+};
+
+struct Rig
+{
+    Engine e;
+    FakeDev dev;
+    Fake* fk[numBlocks] {};
+    float L[256], R[256];
+    float* outp[2] { L, R };
+    Rig()
+    {
+        e.audioDeviceAboutToStart (&dev);
+        e.tempo = 120.0;
+    }
+    // block b: ψεύτικο plugin με ζώνη [lo,hi]
+    void add (int b, int lo, int hi)
+    {
+        auto f = std::make_unique<Fake>();
+        fk[b] = f.get();
+        e.swapPlugin (b, std::move (f), false);
+        e.lo[(size_t) b] = lo; e.hi[(size_t) b] = hi;
+        e.zoneSeq[(size_t) b] = b + 1;
+    }
+    void run (const juce::MidiMessage& m)
+    {
+        e.incoming.addMessageToQueue (m);
+        step();
+    }
+    void step (int n = 3)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            std::fill (L, L + 256, 0.0f); std::fill (R, R + 256, 0.0f);
+            e.audioDeviceIOCallbackWithContext (nullptr, 0, outp, 2, 256, {});
+        }
+    }
+    void on (int n)  { run (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100)); }
+    void off (int n) { run (juce::MidiMessage::noteOff (1, n)); }
+    void sus (bool d) { run (juce::MidiMessage::controllerEvent (1, 64, d ? 127 : 0)); }
+    void cc (int c, int v) { run (juce::MidiMessage::controllerEvent (1, c, v)); }
+};
+
+static void t_sets_routing()
+{
+    std::printf("sets: δρομολόγηση νότας ανά set\n");
+    Rig r;
+    r.add (0, 36, 59); r.add (1, 60, 83);       // set 1
+    r.add (6, 36, 59);                          // set 2 (ίδια ζώνη με το block 0)
+    CHECK (r.e.activeSet.load() == 0);
+    CHECK (r.e.blockForNote (40) == 0);
+    CHECK (r.e.blockForNote (70) == 1);
+    CHECK (r.e.blockForNote (100) == -1);
+    r.on (40); r.off (40);
+    CHECK (r.fk[0]->ons (40) == 1 && r.fk[6]->ons (40) == 0);
+    r.sus (true); r.sus (false);
+    CHECK (r.e.activeSet.load() == 1);
+    CHECK (r.e.blockForNote (40) == 6);
+    CHECK (r.e.blockForNote (70) == -1);        // το block 1 είναι στο set 1, όχι ενεργό
+    r.on (40); r.off (40);
+    CHECK (r.fk[6]->ons (40) == 1 && r.fk[0]->ons (40) == 1);
+    r.sus (true); r.sus (false);
+    CHECK (r.e.activeSet.load() == 0);
+    CHECK (r.e.blockForNote (40) == 0);
+}
+
+static void t_sustain_toggle()
+{
+    std::printf("sustain: toggle στο πάτημα, καμία διέλευση στα plugins\n");
+    Rig r;
+    r.add (0, 36, 59); r.add (6, 36, 59);
+    const int c0 = r.e.setChangeCount.load();
+    r.sus (true);
+    CHECK (r.e.activeSet.load() == 1);
+    r.sus (true);                                // συνεχόμενο «πατημένο» δεν ξανα-αλλάζει
+    CHECK (r.e.activeSet.load() == 1);
+    r.sus (false);
+    CHECK (r.e.activeSet.load() == 1);
+    r.sus (true);
+    CHECK (r.e.activeSet.load() == 0);
+    r.sus (false);
+    CHECK (r.e.setChangeCount.load() == c0 + 2);
+    for (int f : { 0, 6 }) for (int c : r.fk[f]->ccs) { if (c == 64) { CHECK (false && "CC64 έφτασε σε plugin"); } }
+    std::printf("  (CC που είδαν τα plugins:"); for (int c : r.fk[0]->ccs) std::printf(" %d", c); std::printf(")\n");
+}
+
+static void t_held_notes_no_stuck()
+{
+    std::printf("νότες που κρατιούνται στην αλλαγή set: note-off πηγαίνει στο σωστό block\n");
+    Rig r;
+    r.add (0, 36, 59); r.add (6, 36, 59);
+    r.on (40);                                   // πάει στο block 0
+    r.sus (true); r.sus (false);                 // set 2
+    r.off (40);                                  // το off πρέπει να πάει στο block 0 (όχι 6)
+    CHECK (r.fk[0]->ons (40) == 1);
+    CHECK (r.fk[0]->offs (40) == 1);
+    CHECK (r.fk[6]->offs (40) == 0 && r.fk[6]->ons (40) == 0);
+    // ανάποδα
+    r.on (41);                                   // set 2 → block 6
+    r.sus (true); r.sus (false);                 // πίσω set 1
+    r.off (41);
+    CHECK (r.fk[6]->ons (41) == 1 && r.fk[6]->offs (41) == 1);
+    CHECK (r.fk[0]->ons (41) == 0);
+}
+
+static void t_pedals()
+{
+    std::printf("πετάλια: πετάλι i → block activeSet*6+i\n");
+    Rig r;
+    for (int b : { 0, 1, 6, 7 }) r.add (b, 36 + b, 36 + b);
+    r.e.volPos[0] = r.e.volPos[1] = r.e.volPos[6] = r.e.volPos[7] = 1.0f;
+    r.cc (20, 0);                                // πετάλι 0, set 1
+    CHECK (r.e.volPos[0].load() == 0.0f);
+    CHECK (r.e.volPos[6].load() == 1.0f);
+    r.cc (21, 64);
+    CHECK (std::abs (r.e.volPos[1].load() - 64.0f / 127.0f) < 1e-4f);
+    r.sus (true); r.sus (false);                 // set 2
+    r.cc (20, 127);
+    CHECK (r.e.volPos[6].load() == 1.0f && r.e.volPos[0].load() == 0.0f);
+    r.cc (21, 0);
+    CHECK (r.e.volPos[7].load() == 0.0f);
+    CHECK (std::abs (r.e.volPos[1].load() - 64.0f / 127.0f) < 1e-4f);   // το 1 δεν άλλαξε
+}
+
+static void t_zone_priority()
+{
+    std::printf("επικαλυπτόμενες ζώνες: κερδίζει το νεότερο (zoneSeq) μέσα στο ίδιο set\n");
+    Rig r;
+    r.add (0, 36, 72); r.add (1, 48, 60);
+    r.e.zoneSeq[0] = 1; r.e.zoneSeq[1] = 2;
+    CHECK (r.e.blockForNote (50) == 1);
+    CHECK (r.e.blockForNote (40) == 0);
+    CHECK (r.e.blockForNote (70) == 0);
+}
+
+
+// τα ίδια helpers με Views.h (αντιγραφή 3 γραμμών· ο έλεγχος είναι ότι η αριθμητική κρατά 0..11 και αντιστρέφεται)
+static int trOctaves (int t) { return t >= 0 ? t / 12 : -((-t + 11) / 12); }
+static int trSemis (int t) { return t - 12 * trOctaves (t); }
+
+static void t_transpose()
+{
+    std::printf("transpose: ημιτόνια στο Engine + αριθμητική οκτάβας/ημιτονίου\n");
+    Rig r;
+    r.add (0, 36, 59);
+    r.e.transpose[0] = 1;
+    r.on (40); r.off (40);
+    CHECK (r.fk[0]->ons (41) == 1 && r.fk[0]->offs (41) == 1 && r.fk[0]->ons (40) == 0);
+    r.e.transpose[0] = -14;                       // 2 οκτάβες κάτω και 2 ημιτόνια
+    r.on (50); r.off (50);
+    CHECK (r.fk[0]->ons (36) == 1);
+    r.e.transpose[0] = 5;
+    r.on (42);                                    // αλλαγή transpose ενώ κρατιέται: το off πρέπει να σβήσει την ίδια νότα
+    r.e.transpose[0] = 0;
+    r.off (42);
+    CHECK (r.fk[0]->ons (47) == 1 && r.fk[0]->offs (47) == 1);
+    for (int t = -59; t <= 59; ++t)
+    {
+        CHECK (trSemis (t) >= 0 && trSemis (t) <= 11);
+        CHECK (trOctaves (t) * 12 + trSemis (t) == t);
+    }
+    // κύκλος +1 στα ημιτόνια, οκτάβα μένει
+    int t = 12 * 2 + 11; int oct = trOctaves (t);
+    t = oct * 12 + (trSemis (t) + 1) % 12;
+    CHECK (t == 24 && trOctaves (t) == 2);
+    t = -12 + 0; oct = trOctaves (t); CHECK (oct == -1 && trSemis (t) == 0);
+}
+
+static void t_control_keys()
+{
+    std::printf("πλήκτρα ελέγχου (A0..B0, C8) δεν παίζουν ήχο\n");
+    Rig r;
+    r.add (0, 21, 108);
+    r.on (21); r.off (21); r.on (22); r.off (22); r.on (23); r.off (23); r.on (108); r.off (108);
+    CHECK (r.fk[0]->ev.empty());
+    r.on (24); r.off (24);
+    CHECK (r.fk[0]->ons (24) == 1);
+}
+
+static void t_empty_set()
+{
+    std::printf("άδειο set: οι νότες δεν σκάνε, κανένα block δεν τις παίρνει\n");
+    Rig r;
+    r.add (0, 36, 59);
+    r.sus (true); r.sus (false);                  // set 2 άδειο
+    CHECK (r.e.blockForNote (40) == -1);
+    r.on (40); r.off (40);
+    CHECK (r.fk[0]->ons (40) == 0);
+    r.sus (true); r.sus (false);
+    r.on (40); r.off (40);
+    CHECK (r.fk[0]->ons (40) == 1 && r.fk[0]->offs (40) == 1);
+}
+
+static void t_many_switches()
+{
+    std::printf("πολλές εναλλαγές με κρατημένες νότες: καμία κολλημένη (ons == offs)\n");
+    Rig r;
+    r.add (0, 36, 72); r.add (6, 36, 72); r.add (1, 73, 90); r.add (7, 73, 90);
+    unsigned seed = 12345;
+    auto rnd = [&seed] (int n) { seed = seed * 1664525u + 1013904223u; return (int) ((seed >> 8) % (unsigned) n); };
+    std::set<int> held;
+    for (int i = 0; i < 400; ++i)
+    {
+        const int act = rnd (4);
+        if (act == 0) { r.sus (true); r.sus (false); }
+        else if (act == 1 || act == 2) { const int n = 36 + rnd (55); if (! held.count (n)) { held.insert (n); r.on (n); } }
+        else if (! held.empty()) { auto it = held.begin(); std::advance (it, rnd ((int) held.size())); r.off (*it); held.erase (it); }
+    }
+    for (int n : held) r.off (n);
+    int on = 0, off = 0;
+    for (int b : { 0, 6, 1, 7 }) for (auto& e : r.fk[b]->ev) (e.on ? on : off)++;
+    std::printf("  (%d note-on, %d note-off)\n", on, off);
+    CHECK (on == off && on > 50);
+    for (int b : { 0, 6, 1, 7 })
+    {
+        std::map<int,int> bal;
+        for (auto& e : r.fk[b]->ev) bal[e.note] += e.on ? 1 : -1;
+        for (auto& kv : bal) CHECK (kv.second == 0);
+    }
+}
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    t_sets_routing(); t_sustain_toggle(); t_held_notes_no_stuck(); t_pedals(); t_zone_priority();
+    t_transpose(); t_control_keys(); t_empty_set(); t_many_switches();
+    std::printf("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
+    return fails ? 1 : 0;
+}
