@@ -1,5 +1,21 @@
 // Headless λογικά tests του Engine (Linux, χωρίς ήχο / plugins). Δεν μπαίνουν στο build της εφαρμογής.
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <sstream>
+#include <map>
+#include <set>
+#include <memory>
+#include <mutex>
+#include <vector>
+#include <atomic>
+#include <array>
+#include <functional>
+#include <string>
+#include <algorithm>
+#include <bitset>
+#include <cmath>
+#define private public
 #include "../Source/Engine.h"
+#undef private
 #include <cstdio>
 #include <mutex>
 #include <set>
@@ -286,11 +302,45 @@ static void t_many_switches()
     }
 }
 
+
+// Προσομοίωση: Phrase (autoLoop=2) με tempo που ΔΕΝ το όρισε ο χρήστης. Παρακολουθεί το ppq που βλέπουν τα plugins.
+static void t_clock_phrase (bool userTempo)
+{
+    std::printf("ρολόι: Phrase με tempo %s — άλματα στο ppq των plugins\n", userTempo ? "ορισμένο από τον χρήστη" : "ΜΗ ορισμένο (adopt)");
+    Rig r;
+    r.add (0, 36, 72); r.add (6, 36, 72);
+    if (userTempo) r.e.setTempo (100.0);
+    r.e.autoLoop = 2;
+    double prev = -1; int jumps = 0; double maxJump = 0; double jumpAt = 0;
+    const double sr = 48000.0; int64_t t = 0;
+    const int notes[4] = { 40, 44, 47, 44 };
+    // 6 επαναλήψεις μιας φράσης 4 νοτών, 0.5 s η μία (1 μέτρο = 2 s στα 120 bpm)
+    int64_t nextNote = (int64_t) (0.7 * sr); int ni = 0; int64_t offAt = -1; int cur = -1;
+    const int64_t total = (int64_t) (sr * 30);
+    while (t < total)
+    {
+        if (offAt >= 0 && t >= offAt) { r.e.incoming.addMessageToQueue (juce::MidiMessage::noteOff (1, cur)); offAt = -1; }
+        if (t >= nextNote) { cur = notes[ni++ % 4]; r.e.incoming.addMessageToQueue (juce::MidiMessage::noteOn (1, cur, (juce::uint8) 100)); offAt = t + 6000; nextNote += (int64_t) (0.43 * sr); }
+        r.step (1); t += 256;
+        const double ppq = r.e.head.ppq;
+        if (prev >= 0)
+        {
+            const double expect = r.e.head.bpm * 256.0 / (60.0 * sr);
+            const double d = ppq - prev - expect;
+            if (std::abs (d) > 0.02) { ++jumps; if (std::abs (d) > std::abs (maxJump)) { maxJump = d; jumpAt = (double) t / sr; } }
+        }
+        prev = ppq;
+    }
+    std::printf("  άλματα ρολογιού: %d, μεγαλύτερο: %.3f beats στο %.1f s, loops: %d, tempo=%.1f adopted=%d\n", jumps, maxJump, jumpAt, (int) (r.e.loopStateOut[0].load() != loopOff), r.e.tempo.load(), (int) r.e.tempoAdopted);
+    if (userTempo) CHECK (jumps == 0);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
     t_sets_routing(); t_sustain_toggle(); t_held_notes_no_stuck(); t_pedals(); t_zone_priority();
     t_transpose(); t_control_keys(); t_empty_set(); t_many_switches();
+    t_clock_phrase (false); t_clock_phrase (true);
     std::printf("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }
