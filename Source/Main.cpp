@@ -261,11 +261,12 @@ public:
         for (int i = 0; i < flow::Engine::numPedals; ++i)
             engine.pedalCc[(size_t) i] = settings->getIntValue ("pedalcc" + String (i), 20 + i);
         for (int b = 0; b < flow::numBlocks; ++b)
-            for (int c = 0; c < 4; ++c) { orbPos[(size_t) b][(size_t) c] = orbDefault (c); orbAutoPat[(size_t) b][(size_t) c] = -1; orbAutoSpd[(size_t) b][(size_t) c] = orbshapes::defaultSpeed; }
+            for (int c = 0; c < 4; ++c) { orbPos[(size_t) b][(size_t) c] = orbDefault (c); orbAutoPat[(size_t) b][(size_t) c] = -1; orbAutoSpd[(size_t) b][(size_t) c] = orbshapes::defaultSpeed; orbAutoDep[(size_t) b][(size_t) c] = 0; }
         loopsView.onOrbAssign = [this] (int slot) { startKnobLearn (slot); };
         loopsView.onOrbRing = [this] (int c) { orbSelectRing (c); };
         loopsView.onOrbShape = [this] (int c, int d) { orbShapeStep (c, d); };
         loopsView.onOrbSpeed = [this] (int c, int d) { orbSpeedStep (c, d); };
+        loopsView.onOrbDepth = [this] (int c, int d) { orbDepthStep (c, d); };
         loopsView.onOrbClear = [this] (int slot) { clearKnobSlot (slot); };
         loopsView.onOrbMove = [this] (int corner, Point<float> p) { orbMoved (corner, p); };
         loopsView.onOrbTouch = [this] (int corner, bool down) { orbTouch (corner, down); };
@@ -1182,6 +1183,7 @@ private:
             {
                 case 1:   // πάτημα encoder: ring χωρίς ανάθεση → μαθαίνει παράμετρο (άγγιξέ την στο plugin)· με ανάθεση δεν κάνει τίποτα (το ring αλλάζει με κλίση αριστερά/δεξιά)
                     if (isActive (selected) && orbTarget (selected, s88Ring * 4) == nullptr) startKnobLearn (s88Ring * 4);
+                    else orbDepthStep (s88Ring, 1);   // με ανάθεση: επόμενο ποσοστό (100 → 75 → 50 → 35 → 20 → 10 → 100)
                     return;
                 case 2: orbSpeedStep (s88Ring, 1); return;    // κλίση πάνω = ταχύτερο
                 case 3: orbSpeedStep (s88Ring, -1); return;   // κλίση κάτω = πιο αργό
@@ -2322,7 +2324,7 @@ private:
         {
             if (auto* p = knobTarget (r * 4)) s += p->getName (24) + String (roundToInt (jlimit (0.0f, 1.0f, p->getValue()) * 100.0f)) + "|";
             else s += "-|";
-            if (ok) s += String (orbAutoPat[(size_t) selected][(size_t) r]) + "/" + String (orbAutoSpd[(size_t) selected][(size_t) r]) + "/" + String (roundToInt (orbPos[(size_t) selected][(size_t) r].x * 24.0f)) + "/" + String (roundToInt (orbPos[(size_t) selected][(size_t) r].y * 24.0f)) + ";";
+            if (ok) s += String (orbAutoPat[(size_t) selected][(size_t) r]) + "/" + String (orbAutoSpd[(size_t) selected][(size_t) r]) + "d" + String (orbAutoDep[(size_t) selected][(size_t) r]) + "/" + String (roundToInt (orbPos[(size_t) selected][(size_t) r].x * 24.0f)) + "/" + String (roundToInt (orbPos[(size_t) selected][(size_t) r].y * 24.0f)) + ";";
         }
         s += String ((int) (std::fmod (jmax (0.0, engine.beatPosOut.load()), 64.0) / 64.0 * 240.0));
         return s;
@@ -2363,6 +2365,12 @@ private:
                     orbshapes::drawSymbol (g, sh, { cx, cy }, cr * 0.62f, Colour (0xfff2eee8), hobby::makeFont (typeface, 20.0f));
                     const auto dp = orbPos[(size_t) selected][(size_t) r];
                     g.setColour (rc[r]); g.fillEllipse (cx + dp.x * cr * 0.62f - 5.0f, cy + dp.y * cr * 0.62f - 5.0f, 10.0f, 10.0f);
+                }
+                if (p != nullptr)
+                {
+                    const int dpi = ok ? orbAutoDep[(size_t) selected][(size_t) r] : 0;
+                    g.setColour (dpi > 0 ? white : Colour (0xff827e78)); g.setFont (hobby::makeFont (typeface, 17.0f).boldened());
+                    g.drawText (String (orbshapes::depthPercent (dpi)) + "%", Rectangle<float> (cx - 60.0f, cy + cr + 4.0f, 120.0f, 22.0f), Justification::centred, false);
                 }
                 for (int d = 0; d < orbshapes::speedSteps; ++d)   // πάνω = ταχύτερο
                 {
@@ -3093,6 +3101,7 @@ private:
 
     // σχέδια κίνησης (OrbShapes.h): ένα ring = μία ανάθεση. -1 = κανένα, 0..15 = αυτόματα, 16 = U (η κίνηση που έγραψε ο χρήστης)
     std::array<std::array<int, 4>, (size_t) flow::numBlocks> orbAutoPat;          // [block][ring]
+    std::array<std::array<int, 4>, (size_t) flow::numBlocks> orbAutoDep {};       // ποσοστό ανάθεσης: δείκτης 0..5 (100/75/50/35/20/10 %)
     std::array<std::array<int, 4>, (size_t) flow::numBlocks> orbAutoSpd {};       // 0..4 (16/8/4/2/1 δλ ανά κύκλο)
     std::array<std::array<double, 4>, (size_t) flow::numBlocks> orbAutoU {};      // φάση 0..1 (συσσωρεύεται, ώστε η αλλαγή ταχύτητας να μη δίνει άλμα)
     std::array<std::array<std::array<float, 4>, 4>, (size_t) flow::numBlocks> orbAutoPh {};
@@ -3147,15 +3156,27 @@ private:
         syncOrbAuto();
     }
 
+    void orbDepthStep (int c, int d)   // d > 0: επόμενο (μικρότερο) ποσοστό, κυκλικά
+    {
+        if (selected < 0 || selected >= flow::numBlocks || c < 0 || c > 3) return;
+        if (orbTarget (selected, c * 4) == nullptr) return;
+        auto& dp = orbAutoDep[(size_t) selected][(size_t) c];
+        dp = ((dp + (d > 0 ? 1 : -1)) % orbshapes::depthSteps + orbshapes::depthSteps) % orbshapes::depthSteps;
+        orbApply (selected, c, orbPos[(size_t) selected][(size_t) c]);   // αμέσως, και χωρίς κίνηση
+        setMessage (gr ("Ring ") + String (c + 1) + gr (": ") + String (orbshapes::depthPercent (dp)) + "%");
+        flow::flowLog ("orb: block " + String (selected + 1) + " ring " + String (c + 1) + " depth " + String (orbshapes::depthPercent (dp)) + "%");
+        syncOrbAuto(); saveNow();
+    }
+
     void orbSelectRing (int c) { orbSelRing = jlimit (0, 3, c); syncOrbAuto(); }
 
     void syncOrbAuto()
     {
         const bool ok = selected >= 0 && selected < flow::numBlocks;
         const size_t b = (size_t) (ok ? selected : 0);
-        std::array<int, 4> sh, sp;
-        for (size_t c = 0; c < 4; ++c) { sh[c] = ok ? orbAutoPat[b][c] : -1; sp[c] = ok ? orbAutoSpd[b][c] : orbshapes::defaultSpeed; }
-        loopsView.setOrbShapes (sh, sp, orbSelRing);
+        std::array<int, 4> sh, sp, dp;
+        for (size_t c = 0; c < 4; ++c) { sh[c] = ok ? orbAutoPat[b][c] : -1; sp[c] = ok ? orbAutoSpd[b][c] : orbshapes::defaultSpeed; dp[c] = ok ? orbAutoDep[b][c] : 0; }
+        loopsView.setOrbShapes (sh, sp, orbSelRing, dp);
     }
 
     static Point<float> orbClamp (int, Point<float> p)   // ελεύθερη κίνηση σε όλον τον orb (όριο: ο κύκλος)
@@ -3185,7 +3206,8 @@ private:
     // Μία ανάθεση ανά ring (θέση c*4): η τιμή είναι η κατακόρυφη θέση της τελείας (κέντρο = 50%, πάνω = 100%)
     void orbApply (int block, int corner, Point<float> p)
     {
-        const float v = jlimit (0.0f, 1.0f, 0.5f - 0.5f * p.y);
+        const float dep = (float) orbshapes::depthPercent (orbAutoDep[(size_t) block][(size_t) corner]) * 0.01f;   // η κίνηση του orb μένει πλήρης· το ποσοστό ορίζει πόσο περνά στην παράμετρο
+        const float v = jlimit (0.0f, 1.0f, 0.5f - 0.5f * p.y * dep);
         if (auto* prm = orbTarget (block, corner * 4))
             if (std::abs (prm->getValue() - v) > 0.002f) prm->setValueNotifyingHost (v);
     }
@@ -4796,6 +4818,12 @@ private:
                     auto* se = oe->createNewChildElement ("Shape");
                     se->setAttribute ("c", c); se->setAttribute ("p", pat); se->setAttribute ("s", orbAutoSpd[(size_t) b][(size_t) c]);
                 }
+                for (int c = 0; c < 4; ++c)   // ποσοστό ανάθεσης (μόνο αν δεν είναι 100%)
+                    if (orbAutoDep[(size_t) b][(size_t) c] > 0)
+                    {
+                        auto* de = oe->createNewChildElement ("Depth");
+                        de->setAttribute ("c", c); de->setAttribute ("d", orbAutoDep[(size_t) b][(size_t) c]);
+                    }
                 // Rec motion: 1024 δείγματα ανά κύκλο, x και y ως int16 (±1 → ±32767), base64
                 for (int c = 0; c < 4; ++c)
                 {
@@ -4965,7 +4993,7 @@ private:
         for (int b = 0; b < flow::numBlocks; ++b)
         {
             blockKnobs[(size_t) b].fill (KnobAssign());
-            for (int c = 0; c < 4; ++c) { orbAutoPat[(size_t) b][(size_t) c] = -1; orbAutoSpd[(size_t) b][(size_t) c] = orbshapes::defaultSpeed; orbSettle[(size_t) b][(size_t) c] = false; orbPos[(size_t) b][(size_t) c] = orbDefault (c); }
+            for (int c = 0; c < 4; ++c) { orbAutoPat[(size_t) b][(size_t) c] = -1; orbAutoSpd[(size_t) b][(size_t) c] = orbshapes::defaultSpeed; orbAutoDep[(size_t) b][(size_t) c] = 0; orbSettle[(size_t) b][(size_t) c] = false; orbPos[(size_t) b][(size_t) c] = orbDefault (c); }
             for (auto& l : orbLane[(size_t) b]) l = OrbLane();
         }
         syncKnobView(); syncOrbAuto();
@@ -5125,7 +5153,7 @@ private:
                     auto& a = blockKnobs[(size_t) slot][(size_t) k];
                     if (a.idx >= 0 && (k % 4 != 0 || (ke->getIntAttribute ("v", 1) < 2 && a.name.toLowerCase().contains ("macro")))) a = KnobAssign();
                 }
-                for (size_t oc = 0; oc < 4; ++oc) { orbAutoPat[(size_t) slot][oc] = -1; orbAutoSpd[(size_t) slot][oc] = orbshapes::defaultSpeed; }
+                for (size_t oc = 0; oc < 4; ++oc) { orbAutoPat[(size_t) slot][oc] = -1; orbAutoSpd[(size_t) slot][oc] = orbshapes::defaultSpeed; orbAutoDep[(size_t) slot][oc] = 0; }
                 for (auto* me : ke->getChildWithTagNameIterator ("Motion"))
                 {
                     const int c = me->getIntAttribute ("c", -1);
@@ -5139,6 +5167,11 @@ private:
                     for (int i = 0; i < orbN; ++i) l.s[(size_t) i] = { (float) q[2 * i] / 32767.0f, (float) q[2 * i + 1] / 32767.0f };
                     l.has = true; l.recording = false;
                     orbAutoPat[(size_t) slot][(size_t) c] = orbshapes::userShape;
+                }
+                for (auto* de : ke->getChildWithTagNameIterator ("Depth"))
+                {
+                    const int c = de->getIntAttribute ("c", -1);
+                    if (c >= 0 && c <= 3) orbAutoDep[(size_t) slot][(size_t) c] = jlimit (0, orbshapes::depthSteps - 1, de->getIntAttribute ("d", 0));
                 }
                 for (auto* se : ke->getChildWithTagNameIterator ("Shape"))
                 {
@@ -5980,7 +6013,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.54"; }
+    const String getApplicationVersion() override { return "0.90.55"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

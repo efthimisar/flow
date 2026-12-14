@@ -524,9 +524,10 @@ public:
     std::function<void (int)> onOrbRing;                    // πάτημα δαχτυλιδιού: τυχαία κίνηση της τελείας
     std::array<int, 4> orbShape { { -1, -1, -1, -1 } }, orbSpeed { { 1, 1, 1, 1 } };   // σχέδιο (-1 κανένα, 16 = U) και ταχύτητα ανά ring
     int orbSel = 0;
-    std::function<void (int, int)> onOrbShape, onOrbSpeed;   // ring, ±1
-    void setOrbShapes (const std::array<int, 4>& sh, const std::array<int, 4>& sp, int sel)
-    { if (sh != orbShape || sp != orbSpeed || sel != orbSel) { orbShape = sh; orbSpeed = sp; orbSel = sel; repaint (orbRect()); } }
+    std::array<int, 4> orbDepth { { 0, 0, 0, 0 } };   // ποσοστό ανάθεσης (δείκτης 0 = 100%)
+    std::function<void (int, int)> onOrbShape, onOrbSpeed, onOrbDepth;   // ring, ±1
+    void setOrbShapes (const std::array<int, 4>& sh, const std::array<int, 4>& sp, int sel, const std::array<int, 4>& dp)
+    { if (sh != orbShape || sp != orbSpeed || sel != orbSel || dp != orbDepth) { orbShape = sh; orbSpeed = sp; orbSel = sel; orbDepth = dp; repaint (orbRect()); } }
     int orbRingAt (Point<float> p) const
     {
         for (int c = 0; c < 4; ++c) if (orbRingCentre (c).getDistanceFrom (p) <= 20.0f * homeGeom().s + 8.0f) return c;
@@ -594,7 +595,8 @@ public:
             if (c >= 0)
             {
                 const int d = wd.deltaY > 0 ? 1 : -1;
-                if (e.mods.isShiftDown()) { if (onOrbSpeed) onOrbSpeed (c, d); }
+                if (e.mods.isAltDown()) { if (onOrbDepth) onOrbDepth (c, d); }   // Option + τροχός = ποσοστό ανάθεσης
+                else if (e.mods.isShiftDown()) { if (onOrbSpeed) onOrbSpeed (c, d); }
                 else if (onOrbShape) onOrbShape (c, d);
                 return;
             }
@@ -1414,6 +1416,11 @@ public:
                 g.setColour (rc); g.strokePath (ring, PathStrokeType (jmax (2.0f, 3.0f * s)));
                 const int sh = orbShape[(size_t) c];
                 if (sh >= 0) orbshapes::drawSymbol (g, sh, pc, rr * 0.62f, Colour (0xfff2eee8), hobby::makeFont (typeface, 12.0f));
+                if (any && orbDepth[(size_t) c] > 0)   // ποσοστό ανάθεσης κάτω από το ring (μόνο όταν δεν είναι 100%)
+                {
+                    g.setColour (Colour (0xffc9c3ba)); g.setFont (hobby::makeFont (typeface, 11.0f * s));
+                    g.drawText (String (orbshapes::depthPercent (orbDepth[(size_t) c])) + "%", Rectangle<float> (pc.x - rr, pc.y + rr + 1.0f * s, 2.0f * rr, 14.0f * s), Justification::centred, false);
+                }
                 if (sh >= 0)   // τελεία στην τρέχουσα θέση, με το χρώμα της
                 {
                     const auto dp = orbPos[(size_t) c];
