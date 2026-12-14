@@ -6,8 +6,9 @@
 // Το ίδιο σημείο χρησιμοποιείται και για τη ζωγραφική του συμβόλου στο ring (οθόνη Flow και S88).
 namespace orbshapes
 {
-    constexpr int count = 17;       // 0..15 αυτόματα σχέδια, 16 = U (user: η κίνηση που έγραψε ο χρήστης με Rec motion)
+    constexpr int count = 26;       // 0..15 και 17..25 αυτόματα σχέδια, 16 = U (user: η κίνηση που έγραψε ο χρήστης με Rec motion· ο αριθμός 16 μένει για τα παλιά αρχεία)
     constexpr int userShape = 16;
+    constexpr int extraFirst = 17;  // τα νεότερα σχέδια: 17..count-1
     constexpr int speedSteps = 5;   // 0 = αργότερο ... 4 = ταχύτερο
     inline double periodSeconds (int speed)   // δευτερόλεπτα ανά κύκλο
     {
@@ -47,6 +48,17 @@ namespace orbshapes
             case 14: { const float s1 = std::max (0.0f, std::sin (2.0f * T)), s2 = std::max (0.0f, std::sin (2.0f * T - 1.2f));
                        return { 0.0f, -(0.8f * s1 * s1 + 0.45f * s2 * s2) }; }                                         // καρδιά
             case 15: { const float f = u * 2.0f - std::floor (u * 2.0f); return { 0.0f, -0.9f * std::exp (-5.0f * f) }; }   // σταγόνα
+            case 17: { const Point<float> v[4] { { -0.75f, -0.75f }, { 0.75f, -0.75f }, { 0.75f, 0.75f }, { -0.75f, 0.75f } };   // τετράγωνο
+                       const float s = u * 4.0f; const int i = (int) s % 4, j = (i + 1) % 4; const float f = s - std::floor (s);
+                       return { v[i].x * (1.0f - f) + v[j].x * f, v[i].y * (1.0f - f) + v[j].y * f }; }
+            case 18: { const float x = tri (u); return { 0.85f * x, -0.6f * std::sin (pi * (x + 1.0f)) }; }                  // ημίτονο (1 κύκλος, πάνω-κάτω)
+            case 19: { const float x = tri (u); return { 0.85f * x, -0.6f * std::sin (3.0f * pi * (x + 1.0f)) }; }           // γρήγορο ημίτονο (3 κύκλοι)
+            case 20: return { 0.85f * std::sin (T), 0.5f * std::sin (2.0f * T) };                                      // οκτώ (οριζόντιο)
+            case 21: return { 0.85f * std::sin (3.0f * T + 0.5f * pi), 0.85f * std::sin (4.0f * T) };                  // Lissajous 3:4
+            case 22: { const float r = 0.85f * std::cos (2.0f * T); return { r * std::cos (T), r * std::sin (T) }; }  // λουλούδι 4 πετάλων
+            case 23: { const float r = 0.25f + 0.6f * std::cos (T); return { r * std::cos (T) - 0.1f, r * std::sin (T) }; }   // limaçon (βρόχος μέσα στον βρόχο)
+            case 24: { const float r = 0.5f + 0.35f * std::cos (6.0f * T); return { r * std::cos (T + a), r * std::sin (T + a) }; }   // λουλούδι 6 λοβών
+            case 25: { const float r = 0.85f * std::cos (4.0f * T); return { r * std::cos (T), r * std::sin (T) }; }  // αστέρι 8 πετάλων
             default: return { 0.0f, 0.0f };
         }
     }

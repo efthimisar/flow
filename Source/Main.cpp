@@ -3098,7 +3098,7 @@ private:
     std::array<std::array<std::array<float, 4>, 4>, (size_t) flow::numBlocks> orbAutoPh {};
     std::array<std::array<std::array<Point<float>, 4>, 4>, (size_t) flow::numBlocks> orbAutoTg {};
     int orbSelRing = 0;
-    static bool orbIsAuto (int pat) { return pat >= 0 && pat < orbshapes::userShape; }
+    static bool orbIsAuto (int pat) { return pat >= 0 && pat < orbshapes::count && pat != orbshapes::userShape; }
 
     void orbRandomise (size_t b, size_t c)
     {
@@ -3125,13 +3125,17 @@ private:
         syncOrbAuto();
     }
 
-    void orbShapeStep (int c, int d)   // κύκλος: κανένα, 1..16, U (μόνο αν υπάρχει γραμμένη κίνηση)
+    void orbShapeStep (int c, int d)   // κύκλος: κανένα, 0..15, 17..25, U (μόνο αν υπάρχει γραμμένη κίνηση)
     {
         if (selected < 0 || selected >= flow::numBlocks || c < 0 || c > 3) return;
         const bool hasU = orbLane[(size_t) selected][(size_t) c].has;
-        const int n = orbshapes::userShape + 1 + (hasU ? 1 : 0);   // θέση 0 = κανένα
-        const int cur = orbAutoPat[(size_t) selected][(size_t) c] + 1;
-        orbSetShape (c, ((cur + (d > 0 ? 1 : -1)) % n + n) % n - 1);
+        std::vector<int> seq { -1 };
+        for (int i = 0; i < orbshapes::count; ++i) if (i != orbshapes::userShape) seq.push_back (i);
+        if (hasU) seq.push_back (orbshapes::userShape);
+        const int n = (int) seq.size();
+        int cur = 0;
+        for (int i = 0; i < n; ++i) if (seq[(size_t) i] == orbAutoPat[(size_t) selected][(size_t) c]) cur = i;
+        orbSetShape (c, seq[(size_t) (((cur + (d > 0 ? 1 : -1)) % n + n) % n)]);
     }
 
     void orbSpeedStep (int c, int d)
@@ -5976,7 +5980,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.52"; }
+    const String getApplicationVersion() override { return "0.90.54"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
