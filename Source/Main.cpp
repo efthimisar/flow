@@ -4938,7 +4938,7 @@ private:
                     if (orbAutoDep[(size_t) b][(size_t) c] > 0)
                     {
                         auto* de = oe->createNewChildElement ("Depth");
-                        de->setAttribute ("c", c); de->setAttribute ("d", orbAutoDep[(size_t) b][(size_t) c]);
+                        de->setAttribute ("c", c); de->setAttribute ("pct", orbshapes::depthPercent (orbAutoDep[(size_t) b][(size_t) c]));
                     }
                 // Rec motion: 1024 δείγματα ανά κύκλο, x και y ως int16 (±1 → ±32767), base64
                 for (int c = 0; c < 4; ++c)
@@ -5325,7 +5325,14 @@ private:
                 for (auto* de : ke->getChildWithTagNameIterator ("Depth"))
                 {
                     const int c = de->getIntAttribute ("c", -1);
-                    if (c >= 0 && c <= 3) orbAutoDep[(size_t) slot][(size_t) c] = jlimit (0, orbshapes::depthSteps - 1, de->getIntAttribute ("d", 0));
+                    if (c >= 0 && c <= 3)
+                    {
+                        static const int oldPct[6] { 100, 75, 50, 35, 20, 10 };   // αρχεία 0.90.55: αποθηκευμένος δείκτης
+                        const int pct = de->hasAttribute ("pct") ? de->getIntAttribute ("pct", 100) : oldPct[jlimit (0, 5, de->getIntAttribute ("d", 0))];
+                        int best = 0;
+                        for (int k = 1; k < orbshapes::depthSteps; ++k) if (std::abs (orbshapes::depthPercent (k) - pct) < std::abs (orbshapes::depthPercent (best) - pct)) best = k;
+                        orbAutoDep[(size_t) slot][(size_t) c] = best;
+                    }
                 }
                 for (auto* se : ke->getChildWithTagNameIterator ("Shape"))
                 {
@@ -6140,7 +6147,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.58"; }
+    const String getApplicationVersion() override { return "0.90.59"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
