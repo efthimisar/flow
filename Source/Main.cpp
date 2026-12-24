@@ -4,6 +4,7 @@
 #include "Views.h"
 #include "KeyLights.h"
 #include "JamProbe.h"
+#include "ParamAuto.h"
 #include "KeyScreens.h"
 #include "WadaPalettes.h"
 #include "FlowLogo.h"
@@ -328,7 +329,7 @@ public:
         loadKnownPlugins();
         dockTimer.f = [this] { updateDock(); };
         dockTimer.startTimerHz (60);
-        orbTimer.f = [this] { orbPhysics(); };
+        orbTimer.f = [this] { orbPhysics(); autoTick(); };
         orbTimer.startTimerHz (60);
     }
 
@@ -1171,6 +1172,11 @@ private:
             }   // μενού block: περιστροφή = επόμενο κυκλάκι   // Orb Rings: περιστροφή = άλλο ring, από την πρώτη θέση
             return;
         }
+        if (ctl == 40 && ! listOpen && (s88ParamsOpen || s88AutoBtnDown != 0))   // Params ανοιχτό: το κουμπί ηχογραφεί / σταματά την αυτοματοποίηση (η οθόνη κλείνει με άλλο κουμπί)
+        {
+            if (v != 0 && s88ParamsOpen) { s88AutoButton (true); return; }
+            if (v == 0) { s88AutoButton (false); return; }
+        }
         if (ctl == 42 && ! s88EditOn) { s88AudioLoopButton (v != 0); return; }   // 8ο κουμπί (δίπλα στο Scene): Rec Audio-In loop· στην επεξεργασία νοτών μένει η αναίρεση
         if (v == 0) return;   // μόνο πάτημα
         if ((ctl == 28 || ctl == 29) && s88EditOn) { s88EditExit(); return; }   // στην επεξεργασία νοτών τα 28/29 απλά βγάζουν από αυτήν
@@ -1502,6 +1508,75 @@ private:
         if (k < 0 || (size_t) k >= pg.idx.size() || pg.idx[(size_t) k] >= pl->getParameters().size()) return nullptr;
         return pl->getParameters()[pg.idx[(size_t) k]];
     }
+    // ---- Αυτοματοποίηση παραμέτρων από τα knobs του S88 (οθόνη Params) ----
+    // 2ο πάτημα του κουμπιού Params = αρχή / τέλος ηχογράφησης (αμέσως, χωρίς αναμονή μέτρου, ελεύθερο μήκος από την πρώτη κίνηση)· κρατημένο 1 δλ = σβήσιμο. Παίζει σε επανάληψη μόνο του.
+    std::array<flow::ParamAutoLoop, (size_t) flow::numBlocks> paramAuto;
+    int autoRecBlock = -1;
+    double autoRecT0 = 0.0;
+    std::vector<flow::ParamAutoLoop::Ev> autoRecEv;
+    uint32 s88AutoBtnDown = 0;
+    static double autoNow() { return Time::getMillisecondCounterHiRes() * 0.001; }
+
+    void autoRecStart()
+    {
+        if (! isActive (selected)) return;
+        autoRecBlock = selected;
+        autoRecT0 = autoNow();
+        autoRecEv.clear();
+        paramAuto[(size_t) selected] = flow::ParamAutoLoop();   // νέα ηχογράφηση αντικαθιστά την προηγούμενη του block
+        setMessage (gr ("Params: recording"));
+        flow::flowLog ("param automation: record start, block " + String (selected + 1));
+    }
+    void autoRecStop()
+    {
+        const int b = autoRecBlock;
+        autoRecBlock = -1;
+        if (b < 0) return;
+        auto p = flow::ParamAutoLoop::fromRecording (std::move (autoRecEv), autoNow() - autoRecT0, autoNow());
+        autoRecEv.clear();
+        if (! p.has) { setMessage (gr ("Params: nothing recorded")); flow::flowLog ("param automation: nothing recorded"); return; }
+        flow::flowLog ("param automation: block " + String (b + 1) + ", " + String ((int) p.ev.size()) + " events, " + String (p.len, 2) + " s");
+        paramAuto[(size_t) b] = std::move (p);
+        setMessage (gr ("Params: playing the recording"));
+        saveNow();
+    }
+    void autoClear (int b)
+    {
+        if (b < 0 || b >= flow::numBlocks) return;
+        if (autoRecBlock == b) { autoRecBlock = -1; autoRecEv.clear(); }
+        paramAuto[(size_t) b] = flow::ParamAutoLoop();
+    }
+    void s88AutoButton (bool down)   // κουμπί Params όταν η οθόνη Params είναι ανοιχτή: ενεργεί στην απελευθέρωση
+    {
+        const uint32 now = Time::getMillisecondCounter();
+        if (down) { s88AutoBtnDown = now; return; }
+        if (s88AutoBtnDown == 0) return;
+        const uint32 held = now - s88AutoBtnDown;
+        s88AutoBtnDown = 0;
+        if (held >= 1000)
+        {
+            autoClear (selected);
+            setMessage (gr ("Params: recording removed"));
+            flow::flowLog ("param automation: cleared, block " + String (selected + 1));
+            saveNow();
+        }
+        else if (autoRecBlock >= 0) autoRecStop();
+        else autoRecStart();
+    }
+    void autoTick()
+    {
+        const double now = autoNow();
+        for (int b = 0; b < flow::numBlocks; ++b)
+        {
+            auto& pa = paramAuto[(size_t) b];
+            if (! pa.has || b == autoRecBlock) continue;
+            auto* pl = engine.getPlugin (b);
+            if (pl == nullptr) continue;
+            const auto& prms = pl->getParameters();
+            pa.tick (now, [&prms] (int idx, float v) { if (idx >= 0 && idx < prms.size()) prms[idx]->setValueNotifyingHost (v); });
+        }
+    }
+
     void s88ParamTurn (int k, int d)
     {
         if (! isActive (selected)) return;
@@ -1520,6 +1595,7 @@ private:
         }
         else v = jlimit (0.0f, 1.0f, v + (float) d / 512.0f);   // 1024 μονάδες = μια πλήρης περιστροφή: μισή περιστροφή = όλη η διαδρομή
         prm->setValueNotifyingHost (v);
+        if (autoRecBlock == selected && autoRecEv.size() < 40000) autoRecEv.push_back ({ autoNow() - autoRecT0, prm->getParameterIndex(), v });
     }
     void s88FavToggleLearn()
     {
@@ -1628,7 +1704,7 @@ private:
         g.setFont (hobby::makeFont (typeface, 22.0f).boldened());
         for (int i = 0; i < 4; ++i)
         {
-            g.setColour (screen * 4 + i == 4 && s88Blink ? hobby::kRed : Colour (0xffe8e4e0));   // Rec motion οπλισμένο: η λέξη Orb Rings αναβοσβήνει κόκκινη
+            g.setColour (((screen * 4 + i == 4 && orbRecArmed) || (screen * 4 + i == 5 && autoRecBlock >= 0)) && s88Blink ? hobby::kRed : Colour (0xffe8e4e0));   // Rec motion οπλισμένο: η λέξη Orb Rings αναβοσβήνει κόκκινη
             g.drawText (words[screen * 4 + i], Rectangle<int> (i * 120 + s88WordShift, 0, 120, s88StripH), Justification::centred, false);
             if ((screen * 4 + i == 6 && s88ScenesOpen) || (screen * 4 + i == 5 && s88ParamsOpen))   // οθόνη Scene ή Params ενεργή: πλαίσιο γύρω από τη λέξη
             {
@@ -2547,7 +2623,7 @@ private:
         auto& list = loopsView.getList();
         const bool open = list.isVisible();
         list.alwaysShowSel = true;
-        s88Blink = orbRecArmed && ((Time::getMillisecondCounter() / 400) & 1) != 0;
+        s88Blink = (orbRecArmed || autoRecBlock >= 0) && ((Time::getMillisecondCounter() / 400) & 1) != 0;
         {   // όταν αλλάζει το επιλεγμένο block (π.χ. παίζοντας) ή φορτώνεται plugin, η οθόνη του block εμφανίζεται για λίγο
             const int selKey = selected * 2 + (isActive (selected) ? 1 : 0);
             if (selKey != s88LastSelKey) { s88LastSelKey = selKey; if (isActive (selected)) s88BlockTouch(); }
@@ -3920,6 +3996,7 @@ private:
         const int slot = selected;
         pickPlugin (gr ("New instrument for block ") + String (slot + 1), 0, [this, slot] (const PluginDescription& d)
         {
+            autoClear (slot);   // άλλο plugin: οι αριθμοί των παραμέτρων δεν ισχύουν
             loadPlugin (slot, d, MemoryBlock(), false, false, nullptr);
         });
     }
@@ -4189,6 +4266,7 @@ private:
         }
         if (! isActive (block)) return;
         sceneForgetBlock (block);
+        autoClear (block);
 
         closeEditor();
         stopKnobLearn();
@@ -5012,6 +5090,12 @@ private:
             e->setAttribute ("vmap", engine.volMap[(size_t) b].load());
             e->setAttribute ("tr", engine.transpose[(size_t) b].load());
 
+            if (paramAuto[(size_t) b].has)
+            {
+                auto* ae = e->createNewChildElement ("ParamAuto");
+                ae->setAttribute ("len", paramAuto[(size_t) b].len);
+                ae->addTextElement (String (paramAuto[(size_t) b].toText()));
+            }
             pluginElement (*e, "Instrument", engine.getPlugin (b), fresh);
             if (auto* m = engine.getMidiFx (b)) pluginElement (*e, "MidiFx", m, fresh);
             for (int k = 0; k < engine.numFx (b); ++k) pluginElement (*e, "Fx", engine.getFx (b, k), fresh);
@@ -5367,6 +5451,9 @@ private:
                 return;
             }
 
+            paramAuto[(size_t) slot] = flow::ParamAutoLoop();
+            if (auto* pe = e->getChildByName ("ParamAuto"))
+                paramAuto[(size_t) slot].fromText (pe->getDoubleAttribute ("len", 0.0), pe->getAllSubText().toStdString(), autoNow());
             if (auto* ke = e->getChildByName ("Orb"))
             {
                 readKnobs (*ke, blockKnobs[(size_t) slot]);
@@ -6215,7 +6302,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.63"; }
+    const String getApplicationVersion() override { return "0.90.64"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
