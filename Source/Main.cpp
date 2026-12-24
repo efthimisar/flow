@@ -1762,7 +1762,7 @@ private:
             case 10: { const int rm = engine.repeatMode[(size_t) b].load(); return "Repeat " + String::fromUTF8 ("\xc2\xb7 ") + (rm == 0 ? "loop" : rm == 1 ? "once" : "hold at end") + "  (tilt up / down)"; }
             case 11: return engine.isAs (b) ? "Assistant " + String::fromUTF8 ("\xc2\xb7 ") + String ("style ") + String::fromUTF8 ("\xc2\xb7 ") + String (engine.asPct[(size_t) b].load()) + "%" + (s88AsEdit ? "  (rotate: amount, press: done)" : "  (tilt: off / style, press: amount)  key " + noteName (engine.lo[(size_t) b].load())) : String ("Assistant ") + String::fromUTF8 ("\xc2\xb7 ") + "off  (tilt up: style)";
             case 12: return "Set the zone again";
-            case 14: return "Move block " + String (b + 1) + (s88MoveTarget >= 0 ? String::fromUTF8 (" \xe2\x86\x92 ") + String (s88MoveTarget + 1) + "  (press = now)" : String ("  (tilt up / down)"));
+            case 14: return "Move block " + String (b + 1) + (s88ShownNumber (b) != b + 1 ? String::fromUTF8 (" \xe2\x86\x92 ") + String (s88ShownNumber (b)) : String()) + (s88PendCount() > 0 ? "  (press = apply " + String (s88PendCount()) + ")" : String ("  (tilt up / down)"));
             default: return armed ? "Press again to delete" : "Delete block";
         }
     }
@@ -1866,59 +1866,85 @@ private:
         }
     }
 
-    // ---- Αλλαγή σειράς των blocks (ίδιο set): κλίση πάνω/κάτω αλλάζει τον αριθμό, και μετά από λίγο γίνεται η μετακίνηση ----
-    int s88MoveTarget = -1;      // θέση που δείχνει τώρα ο κύκλος (-1 = καμία αλλαγή σε εξέλιξη)
+    // ---- Αλλαγή σειράς των blocks (ίδιο set) ----
+    // Σε κάθε block δίνεις με κλίση πάνω/κάτω τον νέο αριθμό του. Ο αριθμός κρατιέται (δεν μετακινείται τίποτα) μέχρι να πατήσεις τον encoder στον κύκλο •••:
+    // τότε γίνονται όλες οι αλλαγές μαζί. Αν ο αριθμός που διάλεξες τον έχει άλλο block, τον παίρνει εκείνο ο δικός σου (αντιμετάθεση, δεν σπρώχνονται τα ενδιάμεσα).
+    std::array<int, (size_t) flow::numBlocks> s88Pend = [] { std::array<int, (size_t) flow::numBlocks> a {}; for (int i = 0; i < flow::numBlocks; ++i) a[(size_t) i] = i; return a; }();   // s88Pend[b] = νέα θέση του block που είναι τώρα στη θέση b
+    int s88MoveTarget = -1;      // ο αριθμός που πληκτρολογείς τώρα (-1 = κανένας)
     uint32 s88MoveAt = 0;
+
+    void s88PendReset() { for (int i = 0; i < flow::numBlocks; ++i) s88Pend[(size_t) i] = i; s88MoveTarget = -1; }
+    int s88PendCount() const { int n = 0; for (int i = 0; i < flow::numBlocks; ++i) if (s88Pend[(size_t) i] != i) ++n; return n; }
+    int s88ShownNumber (int b) const { return (s88MoveTarget >= 0 ? s88MoveTarget : s88Pend[(size_t) b]) + 1; }
 
     void s88MoveStep (int dir)
     {
         if (! isActive (selected) || pendingLoads > 0) return;   // όσο φορτώνουν τα blocks δεν αλλάζει η σειρά
         const int setLo = flow::setOfBlock (selected) * flow::setSize, setHi = setLo + flow::setSize - 1;
-        const int base = s88MoveTarget >= 0 ? s88MoveTarget : selected;
-        const int n = jlimit (setLo, setHi, base + dir);
-        s88MoveTarget = n == selected ? -1 : n;
-        s88MoveAt = Time::getMillisecondCounter() + 900;
-        if (n == base) setMessage (gr ("This is the end of the set"));
+        const int base = s88MoveTarget >= 0 ? s88MoveTarget : s88Pend[(size_t) selected];
+        s88MoveTarget = jlimit (setLo, setHi, base + dir);
+        s88MoveAt = Time::getMillisecondCounter() + 700;
     }
 
+    // ο αριθμός που διάλεξες κρατιέται για το επιλεγμένο block· όποιο block τον είχε παίρνει τον δικό του
+    void s88MoveSettle()
+    {
+        if (s88MoveTarget < 0) return;
+        const int b = selected, want = s88MoveTarget;
+        s88MoveTarget = -1;
+        if (want == s88Pend[(size_t) b]) return;
+        const int setLo = flow::setOfBlock (b) * flow::setSize;
+        for (int c = setLo; c < setLo + flow::setSize; ++c)
+            if (c != b && s88Pend[(size_t) c] == want) { std::swap (s88Pend[(size_t) b], s88Pend[(size_t) c]); break; }
+        flow::flowLog ("reorder: block " + String (b + 1) + " will go to " + String (want + 1) + " (" + String (s88PendCount()) + " blocks changed)");
+        setMessage (gr ("Block ") + String (b + 1) + String::fromUTF8 (" \xe2\x86\x92 ") + String (want + 1) + gr (". Press to apply all changes"));
+    }
+
+    // πάτημα στον κύκλο •••: εφαρμόζονται όλες οι αλλαγές που περιμένουν
     void s88MoveCommit()
     {
-        const int from = selected, to = s88MoveTarget;
-        s88MoveTarget = -1;
-        if (to >= 0 && to != from) reorderBlocks (from, to);
+        s88MoveSettle();
+        if (s88PendCount() == 0) return;
+        std::array<int, (size_t) flow::numBlocks> dest = s88Pend;
+        reorderBlocks (dest);
     }
 
-    // Το block `from` πάει στη θέση `to` και τα ενδιάμεσα μετακινούνται κατά μία (σαν σειρά σε λίστα). Φορτώνονται ξανά μόνο τα blocks του διαστήματος.
-    void reorderBlocks (int from, int to)
+    // dest[i] = η νέα θέση του block που είναι τώρα στη θέση i (μετάθεση μέσα στο ίδιο set). Φορτώνονται ξανά μόνο τα blocks που αλλάζουν θέση.
+    void reorderBlocks (const std::array<int, (size_t) flow::numBlocks>& dest)
     {
-        if (from == to || from < 0 || to < 0 || from >= flow::numBlocks || to >= flow::numBlocks) return;
-        if (flow::setOfBlock (from) != flow::setOfBlock (to)) return;
         if (pendingLoads > 0 || sceneTarget >= 0 || engine.pendingBlock() >= 0) { setMessage (gr ("Wait for loading to finish")); return; }
-        const int lo = jmin (from, to), hi = jmax (from, to);
-        auto newSlot = [from, to] (int i) { if (i == from) return to; if (from < to && i > from && i <= to) return i - 1; if (from > to && i >= to && i < from) return i + 1; return i; };
+        std::vector<int> ids;
+        for (int i = 0; i < flow::numBlocks; ++i)
+        {
+            if (dest[(size_t) i] == i) continue;
+            if (dest[(size_t) i] < 0 || dest[(size_t) i] >= flow::numBlocks || flow::setOfBlock (dest[(size_t) i]) != flow::setOfBlock (i)) { s88PendReset(); return; }
+            ids.push_back (i);
+        }
+        if (ids.empty()) return;
+        const int movedSelected = dest[(size_t) selected];
 
-        flow::flowLog ("reorder: block " + String (from + 1) + " -> " + String (to + 1));
+        flow::flowLog ("reorder: applying " + String ((int) ids.size()) + " moves, selected " + String (selected + 1) + " -> " + String (movedSelected + 1));
         auto xml = createSetXml (false, true);
         std::map<int, XmlElement*> elems;
         for (auto* e : xml->getChildWithTagNameIterator ("Block")) elems[e->getIntAttribute ("slot", -1)] = e;
 
         struct Zn { bool on = false; int lo = 0, hi = 0, seq = 0; };
         std::array<Zn, (size_t) flow::numBlocks> zones;
-        for (int i = lo; i <= hi; ++i)
+        for (int i : ids)
             if (! isActive (i) && isEmptyZone (i)) zones[(size_t) i] = { true, engine.lo[(size_t) i].load(), engine.hi[(size_t) i].load(), engine.zoneSeq[(size_t) i].load() };
 
         std::vector<std::array<flow::SceneBlockData, (size_t) flow::numBlocks>> sceneCopy;
         for (auto& sc : scenes) sceneCopy.push_back (sc.b);
 
         const int keepScene = currentScene;
-        for (int i = lo; i <= hi; ++i) removeBlock (i, false);
+        for (int i : ids) removeBlock (i, false);
 
-        for (int i = lo; i <= hi; ++i)
+        for (int i : ids)
         {
-            const int ni = newSlot (i);
+            const int ni = dest[(size_t) i];
             for (size_t k = 0; k < scenes.size(); ++k) scenes[k].b[(size_t) ni] = sceneCopy[k][(size_t) i];
             auto it = elems.find (i);
-            if (it != elems.end() && isActive (i) == false)
+            if (it != elems.end())
             {
                 it->second->setAttribute ("slot", ni);
                 loadBlockElement (it->second, ni, ni, {});
@@ -1930,8 +1956,9 @@ private:
             }
         }
         currentScene = keepScene;
-        pendingSelect = to;
-        if (! isActive (selected)) { selected = to; engine.selectedBlock = to; }
+        s88PendReset();
+        pendingSelect = movedSelected;
+        if (! isActive (selected)) { selected = movedSelected; engine.selectedBlock = movedSelected; }
         s88MenuSel = 14;
         updateEditor(); refreshAll(); saveNow();
     }
@@ -1944,7 +1971,7 @@ private:
         String s = "B" + String (b) + "," + String (s88MenuSel) + "," + String (engine.lo[(size_t) b].load()) + "," + String (engine.hi[(size_t) b].load()) + ","
                    + String ((int) (engine.volPos[(size_t) b].load() * 200.0f)) + "," + pn + "," + String ((int) hasSnap) + ",";
         for (int i = 0; i < 15; ++i) s += s88MenuLabel (i, b) + "|";
-        s += String (s88MoveTarget);
+        s += String (s88MoveTarget) + "/" + String (s88Pend[(size_t) b]) + "/" + String (s88PendCount());
         s += String (engine.asPct[(size_t) b].load()) + (engine.isAs (b) ? "A" : "a") + (s88AsEdit ? "e" : "");
         return s;
     }
@@ -2232,7 +2259,7 @@ private:
         }
         gl.setColour (bcol); gl.fillEllipse (26.0f, 54.0f, 44.0f, 44.0f);
         gl.setColour (Colour (0xff1c1a19)); gl.setFont (hobby::makeFont (typeface, 26.0f).boldened());
-        gl.drawText (String ((s88MoveTarget >= 0 ? s88MoveTarget : b) + 1), Rectangle<float> (26.0f, 54.0f, 44.0f, 44.0f), Justification::centred, false);
+        gl.drawText (String (s88ShownNumber (b)), Rectangle<float> (26.0f, 54.0f, 44.0f, 44.0f), Justification::centred, false);
         const int lo = engine.lo[(size_t) b].load(), hi = engine.hi[(size_t) b].load();
         gl.setColour (white); gl.setFont (hobby::makeFont (typeface, 26.0f).boldened());
         if (engine.isAs (b))
@@ -2326,7 +2353,7 @@ private:
                     break;
                 case 12: gRt.drawText (String::fromUTF8 ("\xe2\x9f\xb2"), r, Justification::centred, false); break;
                 case 14:   // αλλαγή σειράς: τρεις τελείες· όσο αλλάζει ο αριθμός, δείχνει τη νέα θέση
-                    if (s88MoveTarget >= 0) gRt.drawText (String (s88MoveTarget + 1), r, Justification::centred, false);
+                    if (s88ShownNumber (b) != b + 1) gRt.drawText (String (s88ShownNumber (b)), r, Justification::centred, false);
                     else for (int dd = -1; dd <= 1; ++dd) gRt.fillEllipse (cx + D * 0.5f + (float) dd * 12.0f - 3.5f, cy + D * 0.5f - 3.5f, 7.0f, 7.0f);
                     break;
                 default:
@@ -5069,6 +5096,7 @@ private:
             removeBlock (b, false);
         clearFx (-1);
         clearFx (-2);
+        s88PendReset();
         panelMode = panelInstrument;
         panelIndex = 0;
     }
@@ -5869,8 +5897,7 @@ private:
     {
         if (s88MoveTarget >= 0)   // αλλαγή σειράς block: ακυρώνεται αν φύγεις από τον κύκλο, αλλιώς γίνεται όταν σταματήσεις να κινείς
         {
-            if (s88MenuSel != 14) s88MoveTarget = -1;
-            else if (Time::getMillisecondCounter() >= s88MoveAt) s88MoveCommit();
+            if (s88MenuSel != 14 || Time::getMillisecondCounter() >= s88MoveAt) s88MoveSettle();
         }
         if (++paintInfoTick >= 30) { paintInfoTick = 0; pushPaintInfo(); }
         {   // μπλε κουμπί: τι αποφάσισε το thread ήχου (για έλεγχο στο Flow-log)
