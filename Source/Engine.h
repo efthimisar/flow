@@ -253,6 +253,15 @@ namespace flow
         // σύγκριση (συσχέτιση Pearson) με τα 24 προφίλ Krumhansl–Kessler (Krumhansl–Schmuckler) και υστέρηση. Μόνο major / minor.
         // [ΧΡΕΙΑΖΕΤΑΙ ΠΗΓΗ] Οι τιμές των προφίλ είναι από δευτερογενή σελίδα· να ελεγχθούν με Krumhansl (1990).
         std::atomic<int> followAuto { 1 };                               // 1 = η κλίμακα βρίσκεται αυτόματα, 0 = χειροκίνητη
+        std::atomic<int> scaleAssist { 0 };                              // βοήθεια κλίμακας (κουμπί SCALE του S88): 1 = οι νότες έξω από την κλίμακα δεν παίζουν και τα πλήκτρα τους σβήνουν
+        bool noteInScale (int n) const
+        {
+            static const int major = 0xAB5, minor = 0x5AD;   // bits = βαθμίδες 0,2,4,5,7,9,11 / 0,2,3,5,7,8,10
+            const int rel = ((n - followRoot.load()) % 12 + 12) % 12;
+            return (((followType.load() == 0 ? major : minor) >> rel) & 1) != 0;
+        }
+        // ισχύει μόνο όταν η κλίμακα είναι γνωστή: χειροκίνητη, ή αυτόματη που έχει ήδη βρεθεί από το παίξιμο
+        bool scaleAssistActive() const { return scaleAssist.load() != 0 && (followAuto.load() == 0 || followAutoFound.load() != 0); }
         std::atomic<int> followAutoFound { 0 };                          // 1 = έχει βρεθεί κλίμακα αυτόματα
         std::array<float, 12> keyHist {};
         double keyHistT = 0.0;
@@ -2244,6 +2253,7 @@ private:
                     }
                     if (isControlKey (n)) continue;   // A#0: σιωπηλό
                     const int cb = captureTarget();
+                    if (cb < 0 && scaleAssistActive() && ! noteInScale (n)) continue;   // βοήθεια κλίμακας: η νότα έξω από την κλίμακα δεν παίζει (το note-off της αγνοείται: δεν έχει ιδιοκτήτη)
 
                     if (cb >= 0)    // ορισμός ζώνης: το πρώτο και το δεύτερο πλήκτρο (ίδιο πλήκτρο δύο φορές = ζώνη μίας νότας)
                     {

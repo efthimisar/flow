@@ -1185,6 +1185,17 @@ private:
             if (sceneTarget < 0) requestScene ((currentScene + (ctl == 29 ? 1 : kScenes - 1)) % kScenes);
             return;
         }
+        if (ctl == 13 && ! listOpen)   // κουμπί SCALE του S88 (13): βοήθεια κλίμακας on/off
+        {
+            engine.scaleAssist = engine.scaleAssist.load() != 0 ? 0 : 1;
+            const bool on = engine.scaleAssist.load() != 0;
+            const bool known = engine.followAuto.load() == 0 || engine.followAutoFound.load() != 0;
+            setMessage (! on ? gr ("Scale assist: off") : known ? gr ("Scale assist: on") : gr ("Scale assist: on, play a few notes so the scale is found"));
+            flow::flowLog (String ("scale assist: ") + (on ? "on" : "off") + ", scale " + String (engine.followRoot.load()) + (engine.followType.load() == 0 ? " major" : " minor") + (known ? "" : " (not found yet)"));
+            lastLights.fill (0xff);   // να ξαναστείλει τα φώτα
+            updateLights (true);
+            return;
+        }
         if (ctl == 10) { keyScreens.reclaim(); return; }   // κουμπί MIDI του S88: ξαναπαίρνει τις οθόνες αν τις έχει πάρει το Komplete Kontrol
         if (listOpen)
         {
@@ -2858,6 +2869,13 @@ private:
                     const int idx = n - first;
                     if (idx >= 0 && idx < count && idx < 88) buf[(size_t) idx] = (uint8_t) (17 * 4 + 3);   // άσπρο
                 }
+
+        if (engine.scaleAssistActive())   // βοήθεια κλίμακας: σβήνουν τα πλήκτρα που είναι έξω από την κλίμακα
+            for (int n = flow::lowestNote; n <= flow::highestNote; ++n)
+            {
+                const int idx = n - first;
+                if (idx >= 0 && idx < count && idx < 88 && ! engine.noteInScale (n)) buf[(size_t) idx] = 0;
+            }
 
         for (int n : { flow::tapKeyNote, flow::recAudioKeyNote, flow::followKeyNote, flow::phraseKeyNote })   // πλήκτρα ελέγχου (tap tempo, Rec Audio, Follow): άσπρα και στο hardware
         {
@@ -6322,7 +6340,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.66"; }
+    const String getApplicationVersion() override { return "0.90.67"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
