@@ -885,6 +885,49 @@ namespace flow
             return true;
         }
 
+        // quantize: κάθε νότα της λούπας πέφτει στο πλησιέστερο σημείο του πλέγματος (grid σε beats, π.χ. 0.25 = 1/16)· η διάρκεια μένει. Επιστρέφει πόσες νότες μετακινήθηκαν (-1 = δεν υπάρχει λούπα). Αναιρείται με undoLoopEdit.
+        int quantizeLoop (int b, double grid)
+        {
+            if (b < 0 || b >= numBlocks || grid <= 0.0) return -1;
+            const juce::ScopedLock sl (lock);
+            auto& B = blocks[(size_t) b];
+            if (B.nLayers == 0 || B.loopBeats <= 0.0) return -1;
+            struct Mv { int l, on, off; double delta; };
+            std::vector<Mv> moves;
+            for (int l = 0; l < B.nLayers; ++l)
+            {
+                const double L = B.layerBeats[(size_t) l] > 0.0 ? B.layerBeats[(size_t) l] : B.loopBeats;
+                const auto& ev = B.layerEv[(size_t) l];
+                std::vector<std::array<int, 2>> pr; pairLoopNotes (ev, pr);
+                for (const auto& p : pr)
+                {
+                    const double ph = ev[(size_t) p[0]].phase;
+                    double q = std::round (ph / grid) * grid;
+                    if (q >= L - 1.0e-9) q -= L;   // πέφτει στο τέλος του κύκλου = στην αρχή
+                    if (std::abs (q - ph) > 1.0e-6) moves.push_back ({ l, p[0], p[1], q - ph });
+                }
+            }
+            if (moves.empty()) return 0;
+
+            auto& hist = editHist[(size_t) b];
+            EditSnap snap; snap.n = B.nLayers;
+            for (int l = 0; l < B.nLayers; ++l) snap.layers.push_back (B.layerEv[(size_t) l]);
+            hist.push_back (std::move (snap));
+            if (hist.size() > 24) hist.erase (hist.begin());
+
+            cutLoopNotes (B);
+            for (const auto& m : moves)
+            {
+                const double L = B.layerBeats[(size_t) m.l] > 0.0 ? B.layerBeats[(size_t) m.l] : B.loopBeats;
+                auto wrap = [L] (double x) { x = std::fmod (x, L); if (x < 0.0) x += L; return x; };
+                auto& ev = B.layerEv[(size_t) m.l];
+                ev[(size_t) m.on].phase = wrap (ev[(size_t) m.on].phase + m.delta);
+                if (m.off >= 0) ev[(size_t) m.off].phase = wrap (ev[(size_t) m.off].phase + m.delta);
+            }
+            ++changeCount;
+            return (int) moves.size();
+        }
+
         bool undoLoopEdit (int b)
         {
             if (b < 0 || b >= numBlocks) return false;

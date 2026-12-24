@@ -1172,6 +1172,7 @@ private:
             }   // μενού block: περιστροφή = επόμενο κυκλάκι   // Orb Rings: περιστροφή = άλλο ring, από την πρώτη θέση
             return;
         }
+        if (ctl == 16 && ! listOpen && ! s88EditOn) { s88QuantizeButton (v != 0); return; }   // κουμπί QUANTIZE του S88 (16)
         if (ctl == 17 && ! listOpen) { s88AutoButton (v != 0); return; }   // κουμπί AUTO του S88 (17): αυτοματοποίηση παραμέτρων
         if (ctl == 42 && ! s88EditOn) { s88AudioLoopButton (v != 0); return; }   // 8ο κουμπί (δίπλα στο Scene): Rec Audio-In loop· στην επεξεργασία νοτών μένει η αναίρεση
         if (v == 0) return;   // μόνο πάτημα
@@ -1542,6 +1543,29 @@ private:
         if (autoRecBlock == b) { autoRecBlock = -1; autoRecEv.clear(); }
         paramAuto[(size_t) b] = flow::ParamAutoLoop();
     }
+    // κουμπί QUANTIZE (16): πάτημα = οι νότες της λούπας του επιλεγμένου block πέφτουν στο πλέγμα 1/16, κρατημένο 1 δλ = αναίρεση. Ενεργεί στην απελευθέρωση
+    uint32 s88QuantBtnDown = 0;
+    void s88QuantizeButton (bool down)
+    {
+        const uint32 now = Time::getMillisecondCounter();
+        if (down) { s88QuantBtnDown = now; return; }
+        if (s88QuantBtnDown == 0) return;
+        const uint32 held = now - s88QuantBtnDown;
+        s88QuantBtnDown = 0;
+        if (! isActive (selected)) return;
+        if (held >= 1000)
+        {
+            const bool ok = engine.undoLoopEdit (selected);
+            setMessage (ok ? gr ("Quantize undone") : gr ("Nothing to undo"));
+            flow::flowLog ("quantize: undo, block " + String (selected + 1) + (ok ? " ok" : " (empty)"));
+            return;
+        }
+        const int n = engine.quantizeLoop (selected, 0.25);
+        flow::flowLog ("quantize: block " + String (selected + 1) + " grid 1/16, moved " + String (n) + " notes");
+        setMessage (n < 0 ? gr ("This block has no loop") : n == 0 ? gr ("Already on the grid") : gr ("Quantized to 1/16"));
+        refreshAll();
+    }
+
     void s88AutoButton (bool down)   // κουμπί AUTO (17) του S88: πάτημα = αρχή / τέλος ηχογράφησης, κρατημένο 1 δλ = σβήσιμο· ενεργεί στην απελευθέρωση
     {
         const uint32 now = Time::getMillisecondCounter();
@@ -6298,7 +6322,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.65"; }
+    const String getApplicationVersion() override { return "0.90.66"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
