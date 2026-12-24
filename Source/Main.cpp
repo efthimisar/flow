@@ -1172,11 +1172,7 @@ private:
             }   // μενού block: περιστροφή = επόμενο κυκλάκι   // Orb Rings: περιστροφή = άλλο ring, από την πρώτη θέση
             return;
         }
-        if (ctl == 40 && ! listOpen && (s88ParamsOpen || s88AutoBtnDown != 0))   // Params ανοιχτό: το κουμπί ηχογραφεί / σταματά την αυτοματοποίηση (η οθόνη κλείνει με άλλο κουμπί)
-        {
-            if (v != 0 && s88ParamsOpen) { s88AutoButton (true); return; }
-            if (v == 0) { s88AutoButton (false); return; }
-        }
+        if (ctl == 17 && ! listOpen) { s88AutoButton (v != 0); return; }   // κουμπί AUTO του S88 (17): αυτοματοποίηση παραμέτρων
         if (ctl == 42 && ! s88EditOn) { s88AudioLoopButton (v != 0); return; }   // 8ο κουμπί (δίπλα στο Scene): Rec Audio-In loop· στην επεξεργασία νοτών μένει η αναίρεση
         if (v == 0) return;   // μόνο πάτημα
         if ((ctl == 28 || ctl == 29) && s88EditOn) { s88EditExit(); return; }   // στην επεξεργασία νοτών τα 28/29 απλά βγάζουν από αυτήν
@@ -1509,7 +1505,7 @@ private:
         return pl->getParameters()[pg.idx[(size_t) k]];
     }
     // ---- Αυτοματοποίηση παραμέτρων από τα knobs του S88 (οθόνη Params) ----
-    // 2ο πάτημα του κουμπιού Params = αρχή / τέλος ηχογράφησης (αμέσως, χωρίς αναμονή μέτρου, ελεύθερο μήκος από την πρώτη κίνηση)· κρατημένο 1 δλ = σβήσιμο. Παίζει σε επανάληψη μόνο του.
+    // κουμπί AUTO (17) = αρχή / τέλος ηχογράφησης (αμέσως, χωρίς αναμονή μέτρου, ελεύθερο μήκος από την πρώτη κίνηση)· κρατημένο 1 δλ = σβήσιμο. Παίζει σε επανάληψη μόνο του.
     std::array<flow::ParamAutoLoop, (size_t) flow::numBlocks> paramAuto;
     int autoRecBlock = -1;
     double autoRecT0 = 0.0;
@@ -1546,7 +1542,7 @@ private:
         if (autoRecBlock == b) { autoRecBlock = -1; autoRecEv.clear(); }
         paramAuto[(size_t) b] = flow::ParamAutoLoop();
     }
-    void s88AutoButton (bool down)   // κουμπί Params όταν η οθόνη Params είναι ανοιχτή: ενεργεί στην απελευθέρωση
+    void s88AutoButton (bool down)   // κουμπί AUTO (17) του S88: πάτημα = αρχή / τέλος ηχογράφησης, κρατημένο 1 δλ = σβήσιμο· ενεργεί στην απελευθέρωση
     {
         const uint32 now = Time::getMillisecondCounter();
         if (down) { s88AutoBtnDown = now; return; }
@@ -6302,7 +6298,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.64"; }
+    const String getApplicationVersion() override { return "0.90.65"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
