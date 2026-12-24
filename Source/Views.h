@@ -62,6 +62,15 @@ static inline String noteName (int n) { return MidiMessage::getMidiNoteName (n, 
 // transpose σε ημιτόνια: οκτάβες (floor) και ημιτόνια 0..11· το όνομα της νότας (χωρίς οκτάβα) με δίεση ♯
 static inline int trOctaves (int t) { return t >= 0 ? t / 12 : -((-t + 11) / 12); }
 static inline int trSemis (int t) { return t - 12 * trOctaves (t); }
+// νέο transpose μετά από βήμα οκτάβας: dir ±1 = μία οκτάβα, σταματά στα -4/+4· dir 2 = +1 κυκλικά (-4 … +4 και ξανά -4)· dir 0 = οκτάβα 0. Τα ημιτόνια μένουν.
+static inline int trStepOctave (int cur, int dir)
+{
+    int o = trOctaves (cur);
+    if (dir == 0) o = 0;
+    else if (dir == 2) o = o >= 4 ? -4 : o + 1;
+    else o = o + dir < -4 ? -4 : (o + dir > 4 ? 4 : o + dir);
+    return o * 12 + trSemis (cur);
+}
 static inline String pcName (int n)
 {
     static const char* const nm[12] = { "C", "C\xe2\x99\xaf", "D", "D\xe2\x99\xaf", "E", "F", "F\xe2\x99\xaf", "G", "G\xe2\x99\xaf", "A", "A\xe2\x99\xaf", "B" };

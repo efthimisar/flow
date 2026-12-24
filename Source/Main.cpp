@@ -198,7 +198,8 @@ public:
         {
             auto& t = engine.transpose[(size_t) b];
             const int cur = t.load(), semi = trSemis (cur);
-            t = trOctaves (dir == 0 ? 0 : jlimit (-4, 4, trOctaves (cur) + dir)) * 12 + semi;   // ανά οκτάβα, ±4· τα ημιτόνια μένουν
+            t = trStepOctave (cur, dir);   // ανά οκτάβα, -4 … +4· τα ημιτόνια μένουν
+            flow::flowLog ("transpose: block " + String (b + 1) + " octave step " + String (dir) + ": " + String (cur) + " -> " + String (t.load()) + " (octave " + String (trOctaves (t.load())) + ", semitones " + String (trSemis (t.load())) + ")");
             saveNow();
             refreshAll();
         };
@@ -6013,7 +6014,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.55"; }
+    const String getApplicationVersion() override { return "0.90.56"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
