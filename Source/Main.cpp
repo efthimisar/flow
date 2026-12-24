@@ -3,6 +3,7 @@
 
 #include "Views.h"
 #include "KeyLights.h"
+#include "JamProbe.h"
 #include "KeyScreens.h"
 #include "WadaPalettes.h"
 #include "FlowLogo.h"
@@ -1095,6 +1096,7 @@ private:
     // ◎ φωτάκι: πετάλι. 1ο πάτημα = ανάθεση (πράσινο): πάτα ένα κουμπί της εφαρμογής και μετά το πετάλι. 2ο = διαγραφή ανάθεσης (κόκκινο). 3ο = κλείνει.
     // ---- φώτα πλήκτρων Komplete Kontrol MK2: κάθε block παίρνει το χρώμα του, το ειδικό block ανάβει άσπρο στο πρώτο και στο τελευταίο πλήκτρο
     KeyLights keyLights;
+    JamProbe jamProbe;   // Maschine Jam: μόνο καταγραφή στο Flow-log (πρώτο βήμα για τον έλεγχο λουπών/σκηνών από το Jam)
     KeyScreens keyScreens;
     // Το Komplete Kontrol plugin γράφει κι αυτό φώτα. Γρήγορο ρολόι (200 Hz) ξαναστέλνει τα δικά μας μόλις έρθει νότα και για ~1 s μετά.
     CriticalSection lightsLock;
@@ -2662,6 +2664,12 @@ private:
         if (on)
         {
             keyLights.setInputLogger ([] (const String& s) { flow::flowLog (s); });
+            if (! jamProbe.isOn())
+            {
+                jamProbe.setLogger ([] (const String& s) { flow::flowLog (s); });
+                jamProbe.start();
+                flow::flowLog ("Jam probe: " + jamProbe.getStatus());
+            }
             keyLights.onControl = [this] (int ctl, int v) { handleS88Control (ctl, v); };
             bool ok;
             { const ScopedLock sl (lightsLock); ok = keyLights.start(); }
@@ -2684,6 +2692,7 @@ private:
         else
         {
             lightsRetryAt = 0;
+            jamProbe.stop();
             lightsPump.stopTimer();
             { const ScopedLock sl (lightsLock); keyLights.stop(); }
             if (keyScreens.isOn()) submitS88Logo();   // το Flow κλείνει: μένει το λογότυπο στις οθόνες
@@ -6152,7 +6161,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.61"; }
+    const String getApplicationVersion() override { return "0.90.62"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
