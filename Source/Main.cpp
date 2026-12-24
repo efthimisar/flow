@@ -1129,6 +1129,20 @@ private:
 
     // Χειριστήρια του S88 MK2 (καταγραφή HID). 35–42 = τα 8 κουμπιά πάνω από την οθόνη → τα κουμπιά του Flow (5 αριστερά + 3 δεξιά).
     // Encoder στη λίστα plugins: περιστροφή = γραμμή, κλίση πάνω/κάτω = instruments/favorites, αριστερά/δεξιά = στήλη, πάτημα = επιλογή.
+    // 8ο κουμπί του S88 = Rec Audio-In loop (όχι το Rec Audio): πάτημα = ηχογράφηση / κλείσιμο / overdub, κρατημένο 1 δλ = αναίρεση στρώσης, 3 δλ = σβήσιμο όλων. Ενεργεί όταν το αφήσεις
+    uint32 s88LoopBtnDown = 0;
+    void s88AudioLoopButton (bool down)
+    {
+        const uint32 now = Time::getMillisecondCounter();
+        if (down) { s88LoopBtnDown = now; return; }
+        if (s88LoopBtnDown == 0) return;
+        const uint32 held = now - s88LoopBtnDown;
+        s88LoopBtnDown = 0;
+        if (held >= 3000) { engine.audioLoop.clear(); setMessage (gr ("Audio-In loop cleared")); flow::flowLog ("audio-in loop: clear (S88 button 42 held)"); }
+        else if (held >= 1000) { engine.audioLoop.undo(); setMessage (gr ("Audio-In loop: last layer removed")); flow::flowLog ("audio-in loop: undo (S88 button 42 held)"); }
+        else { engine.audioLoop.press(); flow::flowLog ("audio-in loop: press (S88 button 42), state " + String (engine.audioLoop.getState()) + ", layers " + String (engine.audioLoop.getLayers())); }
+    }
+
     void handleS88Control (int ctl, int v)
     {
         if (ctl >= 35 && ctl <= 42 && v != 0) flow::flowLog ("S88 button " + String (ctl) + " pressed (pending block " + String (engine.pendingBlock()) + ", selected " + String (selected) + ")");
@@ -1157,6 +1171,7 @@ private:
             }   // μενού block: περιστροφή = επόμενο κυκλάκι   // Orb Rings: περιστροφή = άλλο ring, από την πρώτη θέση
             return;
         }
+        if (ctl == 42 && ! s88EditOn) { s88AudioLoopButton (v != 0); return; }   // 8ο κουμπί (δίπλα στο Scene): Rec Audio-In loop· στην επεξεργασία νοτών μένει η αναίρεση
         if (v == 0) return;   // μόνο πάτημα
         if ((ctl == 28 || ctl == 29) && s88EditOn) { s88EditExit(); return; }   // στην επεξεργασία νοτών τα 28/29 απλά βγάζουν από αυτήν
         if (ctl == 28 || ctl == 29)   // 28 = προηγούμενη σκηνή, 29 = επόμενη (κύκλος 1-2-3)· δείχνει και τις οθόνες Scene με την αντίστροφη μέτρηση
@@ -5084,6 +5099,21 @@ private:
             for (int k = 0; k < engine.numFx (-2); ++k)
                 pluginElement (*ain, "Fx", engine.getFx (-2, k), fresh);
         }
+        if (withLoops)   // Rec Audio-In loop: στρώσεις 16-bit μέσα στο set (μόνο στο αρχείο set, όπως οι MIDI λούπες)
+        {
+            int alen = 0; std::vector<std::vector<float>> alay;
+            if (engine.audioLoop.snapshot (alen, alay))
+            {
+                auto* ae = root->createNewChildElement ("AudioLoop");
+                ae->setAttribute ("len", alen);
+                for (auto& v : alay)
+                {
+                    std::vector<int16> q (v.size());
+                    for (size_t i = 0; i < v.size(); ++i) q[i] = (int16) std::lround (jlimit (-1.0f, 1.0f, v[i]) * 32767.0f);
+                    ae->createNewChildElement ("Layer")->addTextElement (Base64::toBase64 (q.data(), q.size() * sizeof (int16)));
+                }
+            }
+        }
 
         return root;
     }
@@ -5110,6 +5140,7 @@ private:
             removeBlock (b, false);
         clearFx (-1);
         clearFx (-2);
+        engine.audioLoop.clear();
         s88PendReset();
         panelMode = panelInstrument;
         panelIndex = 0;
@@ -5284,6 +5315,29 @@ private:
                 if (pe.ok && ! crashed.contains ("f-1_" + String ((int) items->size()))) items->push_back (std::move (pe));
             }
             loadFxSequence (-1, items, 0);
+        }
+        if (auto* al = root.getChildByName ("AudioLoop"))   // η εντολή clear του clearEverything εκτελείται στο επόμενο block ήχου: η φόρτωση γίνεται λίγο μετά
+        {
+            auto copy = std::make_shared<XmlElement> (*al);
+            SafePointer<MainComponent> safe (this);
+            Timer::callAfterDelay (300, [safe, copy]
+            {
+                if (safe == nullptr) return;
+                const int len = copy->getIntAttribute ("len", 0);
+                std::vector<std::vector<float>> lay;
+                for (auto* le : copy->getChildWithTagNameIterator ("Layer"))
+                {
+                    MemoryOutputStream mo;
+                    if (! Base64::convertFromBase64 (mo, le->getAllSubText().trim()) || mo.getDataSize() != (size_t) len * 2 * sizeof (int16)) { lay.clear(); break; }
+                    const auto* q = static_cast<const int16*> (mo.getData());
+                    std::vector<float> v ((size_t) len * 2);
+                    for (size_t i = 0; i < v.size(); ++i) v[i] = (float) q[i] / 32767.0f;
+                    lay.push_back (std::move (v));
+                }
+                const bool ok = ! lay.empty() && safe->engine.audioLoop.restore (len, lay);
+                flow::flowLog (String ("audio-in loop: restore ") + (ok ? "ok" : "failed") + ", layers " + String ((int) lay.size()) + ", length " + String (len));
+                if (ok) safe->setMessage (gr ("Audio-In loop loaded (press play)"));
+            });
         }
         if (auto* m = root.getChildByName ("AudioIn"))
         {
@@ -6161,7 +6215,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.62"; }
+    const String getApplicationVersion() override { return "0.90.63"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

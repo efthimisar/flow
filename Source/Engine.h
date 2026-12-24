@@ -8,6 +8,7 @@
 #include "SmartCore.h"
 #include "RecorderEngine.h"
 #include "LinkBridge.h"
+#include "AudioLoop.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -235,6 +236,7 @@ namespace flow
         // master: ένταση (θέση 0..1, κέρδος = θέση²), ασφαλιστικός limiter, CC για ένταση
         std::atomic<float> masterPos { 1.0f };
         std::atomic<int> audioInOn { 0 }, audioInPair { 0 };
+        AudioLoop audioLoop;   // Rec Audio-In loop: looper της εισόδου ήχου (πριν τα FX της εισόδου)
         juce::AudioBuffer<float> audioInBuf;   // η είσοδος ήχου περνά από την αλυσίδα FX inputFx (b = -2) και μετά μπαίνει στο master   // είσοδος ήχου της κάρτας: μπαίνει στο master (πριν τα master FX)
         std::atomic<float> audioInLevel { 0.75f }, audioInPk { 0.0f };
         std::atomic<int> limiterOn { 0 }, masterCc { 0 }, masterLearn { 0 }, masterLearned { 0 };
@@ -1036,6 +1038,7 @@ namespace flow
             outLatency = (double) device->getOutputLatencyInSamples() / juce::jmax (1.0, sampleRate.load());
             incoming.reset (sampleRate.load());
             recorder.prepare (sampleRate.load());
+            audioLoop.prepare (sampleRate.load());
 
             const juce::ScopedLock sl (lock);
             const int cap = juce::jmax (blockSize, 4096);
@@ -1204,6 +1207,12 @@ namespace flow
                     inReady = true;
                 }
             }
+            if (! inReady && audioLoop.wantsAudio() && audioInBuf.getNumSamples() >= numSamples)   // είσοδος εκτός: το loop παίζει κανονικά (και γράφει σιωπή)
+            {
+                audioInBuf.clear();
+                inReady = true;
+            }
+            if (inReady) audioLoop.process (audioInBuf.getWritePointer (0), audioInBuf.getWritePointer (1), numSamples, blkBeat0, blkBps, beatsPerBar);
 
             for (int b = 0; b < numBlocks; ++b)
             {

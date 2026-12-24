@@ -1475,6 +1475,49 @@ public:
                 g.setColour (dimC);
                 g.drawText (String::fromUTF8 ("\xe2\x9c\x95 motion"), orbBottomRect(), Justification::centred, false);
             }
+            if (engine.audioInOn.load() != 0 || engine.audioLoop.getState() != flow::AudioLoop::Idle)
+            {   // Rec Audio-In loop (όχι το Rec Audio): ● γράφει / overdub · ▶ ■ παίζει / σταματά · ↶ αναίρεση στρώσης · ✕ σβήσιμο όλων
+                using AL = flow::AudioLoop;
+                const int als = engine.audioLoop.getState(), nl = engine.audioLoop.getLayers();
+                const float br = 11.0f * s, step = 34.0f * s, ay = ty + 12.0f * s + br;
+                const bool blink = (Time::getMillisecondCounter() / 350) % 2 == 0;
+                const bool recording = als == AL::Rec || als == AL::Closing || als == AL::Over;
+                const bool armed = als == AL::Armed || als == AL::ArmOver || als == AL::ArmPlay;
+                const Colour idleC (0xff8a847c);
+                for (int k = 0; k < 4; ++k)
+                {
+                    const float ax = hg.ocx + ((float) k - 1.5f) * step;
+                    const Rectangle<float> r (ax - br, ay - br, 2.0f * br, 2.0f * br);
+                    Colour cc = idleC;
+                    if (k == 0) cc = recording ? (als == AL::Over ? hobby::kPeach : hobby::kRed) : (armed && blink ? hobby::kRed : idleC);
+                    g.setColour (cc); g.drawEllipse (r, jmax (1.5f, 2.0f * s));
+                    if (k == 0) g.fillEllipse (ax - 4.5f * s, ay - 4.5f * s, 9.0f * s, 9.0f * s);
+                    else if (k == 1)
+                    {
+                        const bool playing = als == AL::Play || als == AL::Over || als == AL::ArmOver;
+                        g.setColour (nl > 0 ? Colour (0xfff2eee8) : idleC);
+                        if (playing) g.fillRect (ax - 4.0f * s, ay - 4.0f * s, 8.0f * s, 8.0f * s);
+                        else { Path tri; tri.addTriangle (ax - 3.5f * s, ay - 5.0f * s, ax - 3.5f * s, ay + 5.0f * s, ax + 5.0f * s, ay); g.fillPath (tri); }
+                    }
+                    else
+                    {
+                        g.setColour (nl > 0 ? Colour (0xfff2eee8) : idleC); g.setFont (hobby::makeFont (typeface, 15.0f * s).boldened());
+                        g.drawText (String::fromUTF8 (k == 2 ? "\xe2\x86\xb6" : "\xe2\x9c\x95"), r, Justification::centred, false);
+                    }
+                    if (k == 0) hot.push_back ({ r.expanded (3.0f), [this] { engine.audioLoop.press(); } });
+                    else if (k == 1) hot.push_back ({ r.expanded (3.0f), [this] { engine.audioLoop.togglePlay(); } });
+                    else if (k == 2) hot.push_back ({ r.expanded (3.0f), [this] { engine.audioLoop.undo(); } });
+                    else hot.push_back ({ r.expanded (3.0f), [this] { engine.audioLoop.clear(); } });
+                }
+                const float bw = 4.0f * step - 8.0f * s, bx = hg.ocx - bw * 0.5f, by = ay + br + 6.0f * s, bh = jmax (3.0f, 4.0f * s);
+                g.setColour (Colour (0xff3a3430)); g.fillRoundedRectangle (bx, by, bw, bh, bh * 0.5f);
+                if (als != AL::Idle) { g.setColour (recording ? hobby::kRed : Colour (0xffc9c3ba)); g.fillRoundedRectangle (bx, by, jmax (bh, bw * engine.audioLoop.getPosition()), bh, bh * 0.5f); }
+                for (int l = 0; l < AL::maxLayers; ++l)   // στρώσεις: γεμάτη τελεία = υπάρχει
+                {
+                    g.setColour (l < nl ? Colour (0xfff2eee8) : Colour (0xff4a443f));
+                    g.fillEllipse (hg.ocx + ((float) l - 1.5f) * 12.0f * s - 3.0f * s, by + bh + 5.0f * s, 6.0f * s, 6.0f * s);
+                }
+            }
         }
 
         // ---- δεξιός κύκλος: Smart master (δαχτυλίδια Low / Mid / High + κύκλος stereo) και Follow
