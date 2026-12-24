@@ -1150,7 +1150,7 @@ private:
                 if (s88AsEdit) { engine.setAsPct (selected, jlimit (0, 100, engine.asPct[(size_t) selected].load() + (v > 0 ? 5 : -5))); saveNow(); refreshAll(); }
                 else if (s88MenuSel == 13 && v > 0 && s88SelectAdjacent (1)) {}
                 else if (s88MenuSel == 0 && v < 0 && s88SelectAdjacent (-1)) {}
-                else s88MenuSel = jlimit (0, 13, s88MenuSel + (v > 0 ? 1 : -1));
+                else s88MenuSel = s88MenuStep (s88MenuSel, v > 0 ? 1 : -1);
                 s88BlockTouch();
             }   // μενού block: περιστροφή = επόμενο κυκλάκι   // Orb Rings: περιστροφή = άλλο ring, από την πρώτη θέση
             return;
@@ -1221,8 +1221,8 @@ private:
                     case 1: s88MenuActivate(); s88BlockTouch(); return;
                     case 2: if (s88MenuSel == 1) s88StepCurve (selected, 1); else if (s88MenuSel == 8) s88StepFollow (selected, 1); else if (s88MenuSel == 9) s88StepScale (1, false); else if (s88MenuSel == 10) s88StepRepeat (selected, 1, false); else if (s88MenuSel == 11) s88StepAs (selected, 1); else if (s88MenuSel == 3 && keyboardView.onSemitone) keyboardView.onSemitone (selected, 1); else if (s88MenuSel == 2 && keyboardView.onTranspose) keyboardView.onTranspose (selected, 1); s88BlockTouch(); return;    // transpose επιλεγμένο: κλίση πάνω = +1 οκτάβα
                     case 3: if (s88MenuSel == 1) s88StepCurve (selected, -1); else if (s88MenuSel == 8) s88StepFollow (selected, -1); else if (s88MenuSel == 9) s88StepScale (-1, false); else if (s88MenuSel == 10) s88StepRepeat (selected, -1, false); else if (s88MenuSel == 11) s88StepAs (selected, -1); else if (s88MenuSel == 3 && keyboardView.onSemitone) keyboardView.onSemitone (selected, -1); else if (s88MenuSel == 2 && keyboardView.onTranspose) keyboardView.onTranspose (selected, -1); s88BlockTouch(); return;   // κλίση κάτω = −1 οκτάβα
-                    case 4: s88AsEdit = false; if (s88MenuSel == 0 && s88SelectAdjacent (-1)) { s88BlockTouch(); return; } s88MenuSel = jmax (0, s88MenuSel - 1); s88BlockTouch(); return;
-                    case 5: s88AsEdit = false; if (s88MenuSel == 13 && s88SelectAdjacent (1)) { s88BlockTouch(); return; } s88MenuSel = jmin (13, s88MenuSel + 1); s88BlockTouch(); return;
+                    case 4: s88AsEdit = false; if (s88MenuSel == 0 && s88SelectAdjacent (-1)) { s88BlockTouch(); return; } s88MenuSel = s88MenuStep (s88MenuSel, -1); s88BlockTouch(); return;
+                    case 5: s88AsEdit = false; if (s88MenuSel == 13 && s88SelectAdjacent (1)) { s88BlockTouch(); return; } s88MenuSel = s88MenuStep (s88MenuSel, 1); s88BlockTouch(); return;
                     default: break;
                 }
             }
@@ -1728,6 +1728,15 @@ private:
 
     // ---- Οθόνη του block (S88): αριστερά αριθμός/range/volume/πλήκτρα, δεξιά το μενού του block με 10 κυκλάκια ----
     int s88MenuSel = 0, s88LastSelKey = -2;
+    // Special block: δεν υπάρχει πια στο S88 (τα set το αντικατέστησαν)· μένει μόνο με ποντίκι στο Flow. Ο κύκλος 6 του μενού παραλείπεται.
+    static constexpr int s88MenuHidden = 6;
+    static int s88MenuStep (int sel, int dir)
+    {
+        if (sel == s88MenuHidden) sel = s88MenuHidden - 1;
+        int n = jlimit (0, 13, sel + dir);
+        if (n == s88MenuHidden) n = jlimit (0, 13, n + dir);
+        return n;
+    }
     bool s88AsEdit = false;   // AS: πατημένο encoder → η περιστροφή αλλάζει το ποσοστό ±5%
     uint32 s88BlockUntil = 0, s88RemoveArmUntil = 0;
     bool s88BlockVisible() const { return Time::getMillisecondCounter() < s88BlockUntil && isActive (selected); }
@@ -2171,7 +2180,9 @@ private:
         const float D = 54.0f, gap = 8.0f, gx = 14.0f + (452.0f - (7.0f * D + 6.0f * gap)) * 0.5f;
         for (int i = 0; i < 14; ++i)
         {
-            const float cx = gx + (float) (i < 7 ? i : i - 7) * (D + gap), cy = 62.0f + (float) (i < 7 ? 0 : 1) * (D + 12.0f);
+            if (i == s88MenuHidden) continue;   // Special block: όχι στο S88
+            const int k = i < s88MenuHidden ? i : i - 1;   // θέση στο πλέγμα χωρίς τον κρυμμένο κύκλο
+            const float cx = gx + (float) (k < 7 ? k : k - 7) * (D + gap), cy = 62.0f + (float) (k < 7 ? 0 : 1) * (D + 12.0f);
             gRt.setColour (Colours::black); gRt.fillEllipse (cx, cy, D, D);
             if (s88MenuOn (i, b)) { gRt.setColour (bcol); gRt.drawEllipse (cx + 1.5f, cy + 1.5f, D - 3.0f, D - 3.0f, 3.0f); }
             if (i == s88MenuSel) { gRt.setColour (white); gRt.drawEllipse (cx - 3.0f, cy - 3.0f, D + 6.0f, D + 6.0f, 3.0f); }
@@ -6014,7 +6025,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.56"; }
+    const String getApplicationVersion() override { return "0.90.57"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
