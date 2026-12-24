@@ -2482,11 +2482,17 @@ private:
                     const auto dp = orbPos[(size_t) selected][(size_t) r];
                     g.setColour (rc[r]); g.fillEllipse (cx + dp.x * cr * 0.62f - 5.0f, cy + dp.y * cr * 0.62f - 5.0f, 10.0f, 10.0f);
                 }
-                if (p != nullptr)
+                if (p != nullptr)   // ποσοστό ανάθεσης: τόξο γύρω από τον κύκλο, από την κορυφή δεξιόστροφα (0% = μόνο η αχνή γραμμή, 100% = ολόκληρος κύκλος)
                 {
                     const int dpi = ok ? orbAutoDep[(size_t) selected][(size_t) r] : 0;
-                    g.setColour (dpi > 0 ? white : Colour (0xff827e78)); g.setFont (hobby::makeFont (typeface, 17.0f).boldened());
-                    g.drawText (String (orbshapes::depthPercent (dpi)) + "%", Rectangle<float> (cx - 60.0f, cy + cr + 4.0f, 120.0f, 22.0f), Justification::centred, false);
+                    const float fr = (float) orbshapes::depthPercent (dpi) * 0.01f, ra = cr + 8.0f;
+                    Path track; track.addCentredArc (cx, cy, ra, ra, 0.0f, 0.0f, MathConstants<float>::twoPi, true);
+                    g.setColour (Colour (0xff3a3430)); g.strokePath (track, PathStrokeType (3.0f));
+                    if (fr > 0.0f)
+                    {
+                        Path ar; ar.addCentredArc (cx, cy, ra, ra, 0.0f, 0.0f, MathConstants<float>::twoPi * jmin (0.9999f, fr), true);
+                        g.setColour (Colour (0xffe8b94a)); g.strokePath (ar, PathStrokeType (5.0f));
+                    }
                 }
                 for (int d = 0; d < orbshapes::speedSteps; ++d)   // πάνω = ταχύτερο
                 {
@@ -3279,7 +3285,6 @@ private:
         auto& dp = orbAutoDep[(size_t) selected][(size_t) c];
         dp = ((dp + (d > 0 ? 1 : -1)) % orbshapes::depthSteps + orbshapes::depthSteps) % orbshapes::depthSteps;
         orbApply (selected, c, orbPos[(size_t) selected][(size_t) c]);   // αμέσως, και χωρίς κίνηση
-        setMessage (gr ("Ring ") + String (c + 1) + gr (": ") + String (orbshapes::depthPercent (dp)) + "%");
         flow::flowLog ("orb: block " + String (selected + 1) + " ring " + String (c + 1) + " depth " + String (orbshapes::depthPercent (dp)) + "%");
         syncOrbAuto(); saveNow();
     }
@@ -6147,7 +6152,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.59"; }
+    const String getApplicationVersion() override { return "0.90.60"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

@@ -15,8 +15,8 @@ namespace orbshapes
         static const double p[speedSteps] { 16.0, 8.0, 4.0, 2.0, 1.0 };
         return p[juce::jlimit (0, speedSteps - 1, speed)];
     }
-    constexpr int depthSteps = 10;   // ποσοστό ανάθεσης: πόσο μεταφέρεται η κίνηση στην παράμετρο (γύρω από το 50%)
-    inline int depthPercent (int i) { static const int d[depthSteps] { 100, 90, 80, 70, 60, 50, 40, 30, 20, 10 }; return d[juce::jlimit (0, depthSteps - 1, i)]; }
+    constexpr int depthSteps = 11;   // ποσοστό ανάθεσης: πόσο μεταφέρεται η κίνηση στην παράμετρο (γύρω από το 50%)
+    inline int depthPercent (int i) { static const int d[depthSteps] { 100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 0 }; return d[juce::jlimit (0, depthSteps - 1, i)]; }
     constexpr int defaultSpeed = 1;   // 8 δλ, όπως πριν
 
     inline float tri (float x) { x -= std::floor (x); return 4.0f * std::abs (x - 0.5f) - 1.0f; }   // τριγωνικό κύμα -1..1

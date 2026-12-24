@@ -1425,10 +1425,16 @@ public:
                 g.setColour (rc); g.strokePath (ring, PathStrokeType (jmax (2.0f, 3.0f * s)));
                 const int sh = orbShape[(size_t) c];
                 if (sh >= 0) orbshapes::drawSymbol (g, sh, pc, rr * 0.62f, Colour (0xfff2eee8), hobby::makeFont (typeface, 12.0f));
-                if (any && orbDepth[(size_t) c] > 0)   // ποσοστό ανάθεσης κάτω από το ring (μόνο όταν δεν είναι 100%)
+                if (any && orbDepth[(size_t) c] > 0)   // ποσοστό ανάθεσης: τόξο έξω από το ring, από την κορυφή δεξιόστροφα (μόνο όταν δεν είναι 100%, χωρίς αριθμό)
                 {
-                    g.setColour (Colour (0xffc9c3ba)); g.setFont (hobby::makeFont (typeface, 11.0f * s));
-                    g.drawText (String (orbshapes::depthPercent (orbDepth[(size_t) c])) + "%", Rectangle<float> (pc.x - rr, pc.y + rr + 1.0f * s, 2.0f * rr, 14.0f * s), Justification::centred, false);
+                    const float fr = (float) orbshapes::depthPercent (orbDepth[(size_t) c]) * 0.01f, ra = rr + 5.0f * s;
+                    g.setColour (Colour (0xffe8b94a));
+                    if (fr <= 0.0f) g.fillEllipse (pc.x - 2.0f * s, pc.y - ra - 2.0f * s, 4.0f * s, 4.0f * s);   // 0%: μόνο μια τελεία στην κορυφή
+                    else
+                    {
+                        Path ar; ar.addCentredArc (pc.x, pc.y, ra, ra, 0.0f, 0.0f, MathConstants<float>::twoPi * jmin (0.9999f, fr), true);
+                        g.strokePath (ar, PathStrokeType (jmax (2.0f, 2.5f * s)));
+                    }
                 }
                 if (sh >= 0)   // τελεία στην τρέχουσα θέση, με το χρώμα της
                 {
