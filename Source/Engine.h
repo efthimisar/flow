@@ -226,6 +226,7 @@ namespace flow
         // 6 πετάλια έντασης (standard): πετάλι N ελέγχει πάντα το block N. Αριθμός CC (οποιοδήποτε κανάλι)· -1 = δεν έχει οριστεί. Προεπιλογή CC 20..25.
         static constexpr int numPedals = 6;
         std::array<std::atomic<int>, numPedals> pedalCc {};
+        std::array<int, numPedals> pedalLastRaw { -1, -1, -1, -1, -1, -1 };   // τελευταία τιμή που πέρασε (νεκρή ζώνη ±1 για τον θόρυβο του ποτενσιομέτρου)
         std::atomic<int> pedalLearn { -1 }, pedalLearnedCount { 0 }, pedalLearnedSlot { -1 }, pedalLearnedNum { 0 };
         // 8 φυσικά ποτενσιόμετρα (CC): κωδικός ανά θέση (0 = καμία ανάθεση), τιμή που περιμένει το UI (-1 = τίποτα), learn
         std::array<std::atomic<int>, 8> knobCc {};
@@ -2357,9 +2358,12 @@ private:
                     if (pedalCc[(size_t) i].load() == num)
                     {
                         const int pb = activeSet.load() * setSize + i;   // πετάλι i = block i του ενεργού set
-                        if (pb < numBlocks && active[(size_t) pb].load() != 0)
+                        const int raw = msg.getControllerValue();
+                        const bool jitter = std::abs (raw - pedalLastRaw[(size_t) i]) < 2 && raw != 0 && raw != 127;   // αλλαγή κατά 1 = θόρυβος· τα άκρα 0 και 127 περνούν πάντα
+                        if (pb < numBlocks && active[(size_t) pb].load() != 0 && ! jitter)
                         {
-                            volPos[(size_t) pb] = (float) msg.getControllerValue() / 127.0f;
+                            pedalLastRaw[(size_t) i] = raw;
+                            volPos[(size_t) pb] = (float) raw / 127.0f;
                             lastVolMoveMs = juce::Time::getMillisecondCounter();
                             volMoveDirty = 1;
                         }
