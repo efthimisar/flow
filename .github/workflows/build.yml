@@ -70,7 +70,7 @@ jobs:
           path: dist/Flow-macOS.zip
 
       - name: Release
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/build75'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -79,7 +79,7 @@ jobs:
             --notes "Apple Silicon (arm64). Self-signed app: right-click, Open the first time. Commit ${{ github.sha }}"
 
       - name: Keep only the latest 3 releases
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/build75'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
