@@ -74,7 +74,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" dist/Flow-macOS.zip \
+          gh release create "build-${{ github.run_number }}" --target "$GITHUB_SHA" dist/Flow-macOS.zip \
             --title "Flow build ${{ github.run_number }}" \
             --notes "Apple Silicon (arm64). Self-signed app: right-click, Open the first time. Commit ${{ github.sha }}"
 
