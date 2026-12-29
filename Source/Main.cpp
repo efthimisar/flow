@@ -1570,7 +1570,7 @@ private:
         {
             const int pg = first + screen * 4 + i;
             if (pg >= (int) s88Pages.size()) continue;
-            const auto cell = Rectangle<float> ((float) (i * 120 + s88WordShift + 8), 5.0f, 104.0f, (float) s88StripH - 10.0f);
+            const auto cell = Rectangle<float> ((float) (i * 120 + 3), 5.0f, 84.0f, (float) s88StripH - 10.0f);
             const bool on = pg == s88ParamsPage;
             g.setColour (on ? bcol : Colour (0xff1f2127));
             g.fillRoundedRectangle (cell, 9.0f);
