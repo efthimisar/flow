@@ -5,6 +5,7 @@
 #include "KeyLights.h"
 #include "JamProbe.h"
 #include "ParamAuto.h"
+#include "S88Art.h"
 #include "KeyScreens.h"
 #include "WadaPalettes.h"
 #include "FlowLogo.h"
@@ -1479,12 +1480,34 @@ private:
         if (auto* us = properties.getUserSettings()) { us->setValue (k, a.joinIntoString (";")); us->saveIfNeeded(); }
         ++s88PagesVer;
     }
+    flow::S88Art s88PlugArt;
+    bool s88HasArt = false;
+    bool s88LoadArt (int block)
+    {
+        s88HasArt = false;
+        if (auto* inst = dynamic_cast<AudioPluginInstance*> (engine.getPlugin (block)))
+        {
+            const auto d = inst->getPluginDescription();
+            if (d.pluginFormatName == "VST3" && File::isAbsolutePath (d.fileOrIdentifier)) s88HasArt = s88PlugArt.load (File (d.fileOrIdentifier));
+        }
+        return s88HasArt;
+    }
     std::vector<S88ParamPage> s88BuildPages (int block)
     {
         std::vector<S88ParamPage> pages;
         auto* p = engine.getPlugin (block);
         if (p == nullptr) return pages;
         auto& params = p->getParameters();
+        if (s88LoadArt (block))   // το plugin έχει δικές του σελίδες: ίδια σειρά και ομάδες με το panel του
+        {
+            for (const auto& a : s88PlugArt.pages)
+            {
+                S88ParamPage pg; pg.fav = false;
+                for (int i = 0; i < a.params.size() && a.first + i < params.size(); ++i) pg.idx.push_back (a.first + i);
+                pages.push_back (std::move (pg));
+            }
+            return pages;
+        }
         std::vector<char> isFav ((size_t) params.size(), 0);
         std::vector<int> favs, rest;
         for (const auto& nm : favNames (block))
@@ -1592,7 +1615,8 @@ private:
             g.setColour (on ? bcol : Colour (0xff1f2127));
             g.fillRoundedRectangle (cell, 9.0f);
             g.setColour (on ? Colour (0xff111319) : Colour (0xffe8e4e0));
-            g.drawText (String (pg + 1), cell.toNearestInt(), Justification::centred, false);
+            const String tab = s88HasArt && pg < (int) s88PlugArt.pages.size() ? s88PlugArt.pages[(size_t) pg].name : String (pg + 1);
+            g.drawFittedText (tab, cell.toNearestInt().reduced (2, 0), Justification::centred, 1, 0.7f);
             if (s88Pages[(size_t) pg].fav)
             {
                 Path star; star.addStar (Point<float> (cell.getX() + 16.0f, cell.getCentreY()), 5, 3.5f, 8.0f, 0.0f);
@@ -1725,6 +1749,8 @@ private:
     void s88FavToggleLearn()
     {
         if (knobStage != 0 && knobSlot >= 100) { stopKnobLearn(); return; }
+        updatePagesCache (selected);
+        if (s88HasArt) return;   // οι σελίδες του plugin είναι σταθερές, χωρίς αγαπημένα
         if (isActive (selected)) startKnobLearn (100);   // κούνα μια παράμετρο στο παράθυρο του plugin: μπαίνει/βγαίνει από τα αγαπημένα
     }
     void s88FavToggle (int block, const String& name)
@@ -1746,6 +1772,15 @@ private:
     {
         const int b = jlimit (0, flow::numBlocks - 1, selected);
         updatePagesCache (b);
+        if (s88HasArt)
+            if (auto* pl = engine.getPlugin (b))
+            {
+                gl.fillAll (Colour (0xff111319)); gRt.fillAll (Colour (0xff111319));
+                const Font f = hobby::makeFont (typeface, 17.0f).boldened();
+                s88PlugArt.draw (gl, 0, s88ParamsPage, pl->getParameters(), f);
+                s88PlugArt.draw (gRt, 1, s88ParamsPage, pl->getParameters(), f);
+                return;
+            }
         const Colour bcol = blockLight (b), white (0xfff3f4f6), dim (0xff3b3e47), grey (0xffb7bbc6);
         gl.fillAll (Colour (0xff111319)); gRt.fillAll (Colour (0xff111319));
         const int nPages = (int) s88Pages.size();
