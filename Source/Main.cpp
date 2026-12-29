@@ -1149,6 +1149,12 @@ private:
         if (ctl >= 35 && ctl <= 42 && v != 0) flow::flowLog ("S88 button " + String (ctl) + " pressed (pending block " + String (engine.pendingBlock()) + ", selected " + String (selected) + ")");
         auto& list = loopsView.getList();
         const bool listOpen = list.isVisible();
+        if (ctl == 7) { s88PlugButton (v != 0, listOpen); return; }   // κουμπί PLUG-IN του S88 (7): δίνει τα 8 πάνω κουμπιά στο plugin
+        if (ctl >= 35 && ctl <= 42 && ! listOpen && s88PlugLayer())   // στρώση plugin: τα 8 πάνω κουμπιά διαλέγουν σελίδα του plugin
+        {
+            if (v != 0) { s88PlugUsed = true; s88PlugPage (ctl - 35); }
+            return;
+        }
         if (ctl >= 200 && ctl < 208 && s88ParamsOpen && ! listOpen) { s88ParamTurn (ctl - 200, v); return; }   // οθόνη Params: τα 8 knobs οδηγούν τις παραμέτρους
         if (ctl >= 200 && ctl < 308) return;   // ποτενσιόμετρα και touch του S88: αλλού δεν χρησιμοποιούνται
         if (s88ParamsOpen && ! listOpen)
@@ -1265,7 +1271,7 @@ private:
             if (knobStage != 0) stopKnobLearn();
         }
         if (s88ScenesOpen && ctl >= 35 && ctl <= 40) s88ScenesOpen = false;  // άλλο κουμπί κλείνει την οθόνη Scene
-        if (s88ParamsOpen && ctl >= 35 && ctl <= 41 && ctl != 40) { s88ParamsOpen = false; if (knobStage != 0 && knobSlot >= 100) stopKnobLearn(); }   // άλλο κουμπί κλείνει την οθόνη Params
+        if (s88ParamsOpen && ctl >= 35 && ctl <= 41 && ctl != 40) { s88ParamsOpen = false; s88PlugLock = false; if (knobStage != 0 && knobSlot >= 100) stopKnobLearn(); }   // άλλο κουμπί κλείνει την οθόνη Params
         switch (ctl)
         {
             case 35: blockTile.triggerClick(); break;
@@ -1275,6 +1281,7 @@ private:
             case 39: if (! s88RingsOpen) { s88RingsOpen = true; s88Ring = 0; s88Slot = 0; } else motionTile.triggerClick(); break;   // 1ο πάτημα: οθόνη Orb Rings· 2ο: Rec motion (η οθόνη μένει)
             case 40:   // Params: τα 8 knobs οδηγούν τις παραμέτρους του plugin του επιλεγμένου block· δεύτερο πάτημα κλείνει
                 s88ParamsOpen = ! s88ParamsOpen;
+                s88PlugLock = false;
                 if (s88ParamsOpen)
                 {
                     s88RingsOpen = false; s88ScenesOpen = false;
@@ -1507,6 +1514,76 @@ private:
         s88ParamsPage = (s88ParamsPage + d + n) % n;
         for (auto& a : s88ParamAcc) a = 0.0f;
     }
+    // ---- Κουμπί PLUG-IN του S88 (7): στρώση plugin ----
+    // κρατημένο = τα 8 πάνω κουμπιά ανήκουν στο plugin όσο το κρατάς· σύντομο πάτημα = κλειδώνει, δεύτερο = πίσω στο Flow
+    bool s88PlugLock = false, s88PlugHeld = false, s88PlugUsed = false, s88PlugOpened = false;
+    uint32 s88PlugDown = 0;
+    bool s88PlugLayer() { return s88ParamsOpen && (s88PlugHeld || s88PlugLock) && isActive (selected); }
+    void s88PlugButton (bool down, bool listOpen)
+    {
+        const uint32 now = Time::getMillisecondCounter();
+        if (down)
+        {
+            if (listOpen) return;
+            if (! isActive (selected)) { setMessage (gr ("This block has no plugin")); return; }
+            s88PlugHeld = true; s88PlugUsed = false; s88PlugDown = now;
+            s88PlugOpened = ! s88ParamsOpen;
+            if (! s88ParamsOpen)
+            {
+                if (knobStage != 0) stopKnobLearn();
+                if (s88EditOn) s88EditExit();
+                s88ParamsOpen = true; s88RingsOpen = false; s88ScenesOpen = false;
+                for (auto& a : s88ParamAcc) a = 0.0f;
+                s88ParamsLog();
+            }
+            flow::flowLog ("plug-in button: down, block " + String (selected + 1));
+            return;
+        }
+        if (! s88PlugHeld) return;
+        s88PlugHeld = false;
+        const bool shortPress = now - s88PlugDown < 400 && ! s88PlugUsed;
+        if (shortPress) s88PlugLock = ! s88PlugLock;
+        else if (s88PlugOpened && ! s88PlugLock)   // κράτημα: αφήνοντας, γυρνάς εκεί που ήσουν
+        {
+            s88ParamsOpen = false;
+            if (knobStage != 0 && knobSlot >= 100) stopKnobLearn();
+        }
+        flow::flowLog (String ("plug-in button: up, ") + (s88PlugLock ? "locked on plugin" : "Flow"));
+    }
+    void s88PlugPage (int i)   // οι σελίδες ανά οκτάδες: κουμπί i = σελίδα i της τρέχουσας οκτάδας
+    {
+        updatePagesCache (selected);
+        const int target = (s88ParamsPage / 8) * 8 + i;
+        if (target < 0 || target >= (int) s88Pages.size()) return;
+        s88ParamsPage = target;
+        for (auto& a : s88ParamAcc) a = 0.0f;
+    }
+    void drawS88PlugTabs (Graphics& g, int screen)
+    {
+        updatePagesCache (selected);
+        const Colour bcol = blockLight (selected);
+        g.setColour (Colour (0xff111319));
+        g.fillRect (0, 0, KeyScreens::width, s88StripH);
+        const int first = (s88ParamsPage / 8) * 8;
+        g.setFont (hobby::makeFont (typeface, 20.0f).boldened());
+        for (int i = 0; i < 4; ++i)
+        {
+            const int pg = first + screen * 4 + i;
+            if (pg >= (int) s88Pages.size()) continue;
+            const auto cell = Rectangle<float> ((float) (i * 120 + s88WordShift + 8), 5.0f, 104.0f, (float) s88StripH - 10.0f);
+            const bool on = pg == s88ParamsPage;
+            g.setColour (on ? bcol : Colour (0xff1f2127));
+            g.fillRoundedRectangle (cell, 9.0f);
+            g.setColour (on ? Colour (0xff111319) : Colour (0xffe8e4e0));
+            g.drawText (String (pg + 1), cell.toNearestInt(), Justification::centred, false);
+            if (s88Pages[(size_t) pg].fav)
+            {
+                Path star; star.addStar (Point<float> (cell.getX() + 16.0f, cell.getCentreY()), 5, 3.5f, 8.0f, 0.0f);
+                g.setColour (on ? Colour (0xff111319) : Colour (0xffe8b94a));
+                g.fillPath (star);
+            }
+        }
+    }
     AudioProcessorParameter* s88PageParam (int k)
     {
         updatePagesCache (selected);
@@ -1643,7 +1720,7 @@ private:
     String s88ParamsSig()
     {
         updatePagesCache (selected);
-        String s = "PRM" + String (selected) + "/" + String (s88ParamsPage) + "/" + String ((int) s88Pages.size()) + "/" + String (s88PagesVer) + "/" + String ((knobStage != 0 && knobSlot >= 100) ? 1 + (int) s88Blink : 0);
+        String s = "PRM" + String (selected) + (s88PlugLayer() ? "P/" : "/") + String (s88ParamsPage) + "/" + String ((int) s88Pages.size()) + "/" + String (s88PagesVer) + "/" + String ((knobStage != 0 && knobSlot >= 100) ? 1 + (int) s88Blink : 0);
         for (int k = 0; k < 8; ++k)
             if (auto* prm = s88PageParam (k)) s += "," + String (roundToInt (prm->getValue() * 1000.0f));
         return s;
@@ -1652,7 +1729,8 @@ private:
     {
         const int b = jlimit (0, flow::numBlocks - 1, selected);
         updatePagesCache (b);
-        const Colour bcol = blockLight (b), white (0xfff3f4f6), dim (0xff3a3430), grey (0xffb7bbc6);
+        const Colour bcol = blockLight (b), white (0xfff3f4f6), dim (0xff3b3e47), grey (0xffb7bbc6);
+        gl.fillAll (Colour (0xff111319)); gRt.fillAll (Colour (0xff111319));
         const int nPages = (int) s88Pages.size();
         const bool favPage = nPages > 0 && s88ParamsPage < nPages && s88Pages[(size_t) s88ParamsPage].fav;
         const bool learning = knobStage != 0 && knobSlot >= 100;
@@ -1663,6 +1741,8 @@ private:
             auto* prm = s88PageParam (k);
             if (prm == nullptr) continue;
             const float cx = (float) i * 120.0f + 60.0f, cy = 146.0f, r = 34.0f;
+            g.setColour (Colour (0xff1f2127));   // κάθε παράμετρος σε δική της κάρτα
+            g.fillRoundedRectangle ((float) i * 120.0f + 4.0f, 46.0f, 112.0f, 184.0f, 14.0f);
             g.setColour (white); g.setFont (hobby::makeFont (typeface, 15.0f).boldened());
             g.drawFittedText (prm->getName (32), Rectangle<int> (i * 120 + 4, 48, 112, 40), Justification::centred, 2, 0.8f);
             const float a0 = MathConstants<float>::pi * 1.25f, sweep = MathConstants<float>::pi * 1.5f;
@@ -2750,7 +2830,8 @@ private:
                     drawS88ListRight (gRt, jlimit (0, flow::numBlocks - 1, selected), vis, items, selK, list.getShowAll());
                 }
             }
-            drawS88Strip (gl, 0); drawS88Strip (gRt, 1);
+            if (! open && s88Sig.startsWith ("PRM") && s88PlugLayer()) { drawS88PlugTabs (gl, 0); drawS88PlugTabs (gRt, 1); }
+            else { drawS88Strip (gl, 0); drawS88Strip (gRt, 1); }
         }
         std::vector<uint8_t> buf;
         toBgr565 (L, buf); keyScreens.submit (0, buf.data());
@@ -6340,7 +6421,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.67"; }
+    const String getApplicationVersion() override { return "0.90.68"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
