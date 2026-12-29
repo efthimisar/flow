@@ -1745,10 +1745,11 @@ private:
         if (prm == nullptr) return;
         float v = prm->getValue();
         const int steps = prm->getNumSteps();
-        if (prm->isDiscrete() && steps > 1 && steps < 1000)   // βηματική παράμετρος: ένα βήμα ανά ~24 μονάδες περιστροφής
+        if (prm->isDiscrete() && steps > 1 && steps < 1000)   // βηματική παράμετρος: όσο λιγότερες θέσεις, τόσο περισσότερη περιστροφή ανά βήμα
         {
+            const float thr = steps <= 4 ? 128.0f : steps <= 12 ? 72.0f : 32.0f;   // μονάδες encoder (1024 = μια περιστροφή)
+            if ((float) d * s88ParamAcc[k] < 0.0f) s88ParamAcc[k] = 0.0f;   // αλλαγή φοράς: ξεκινάει από την αρχή
             s88ParamAcc[k] += (float) d;
-            const float thr = 24.0f;
             if (std::abs (s88ParamAcc[k]) < thr) return;
             const int n = (int) (s88ParamAcc[k] / thr);
             s88ParamAcc[k] -= (float) n * thr;
