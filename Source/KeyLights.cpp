@@ -123,6 +123,8 @@ void KeyLights::stop()
         std::vector<uint8_t> off ((size_t) keyCount + 1, 0);
         off[0] = 0x81;
         IOHIDDeviceSetReport (impl->device, kIOHIDReportTypeOutput, off[0], off.data(), (CFIndex) off.size());
+        const uint8_t noButtons[80] = { 0x80 };   // σβήνουν και τα φωτάκια των κουμπιών
+        IOHIDDeviceSetReport (impl->device, kIOHIDReportTypeOutput, noButtons[0], noButtons, (CFIndex) sizeof (noButtons));
         IOHIDDeviceClose (impl->device, kIOHIDOptionsTypeNone);
         CFRelease (impl->device);
         impl->device = nullptr;
@@ -135,6 +137,19 @@ void KeyLights::stop()
     }
 #endif
     active = false;
+}
+
+bool KeyLights::sendButtons (const uint8_t* leds, int count)
+{
+#if JUCE_MAC
+    if (impl->device == nullptr) return false;
+    uint8_t data[80] = { 0x80 };
+    for (int i = 0; i < 79 && i < count; ++i) data[i + 1] = leds[i];
+    return IOHIDDeviceSetReport (impl->device, kIOHIDReportTypeOutput, data[0], data, (CFIndex) sizeof (data)) == kIOReturnSuccess;
+#else
+    juce::ignoreUnused (leds, count);
+    return false;
+#endif
 }
 
 bool KeyLights::sendKeys (const uint8_t* keys, int count)

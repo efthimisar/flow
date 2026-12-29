@@ -20,6 +20,8 @@ public:
     void stop();
     // keys[0] = A0 (νότα 21)
     bool sendKeys (const uint8_t* keys, int count);
+    // Φώτα των κουμπιών του MK2: report [0x80, 79 bytes]· ένα byte ανά φωτάκι (ίδια παλέτα με τα πλήκτρα, 0 = σβηστό)
+    bool sendButtons (const uint8_t* leds, int count);
     int getKeyCount() const { return keyCount; }
     int getFirstNote() const { return offset; }
     // Διαγνωστικό: καταγράφει (μόνο ανάγνωση) τα HID reports που στέλνει το πληκτρολόγιο (κουμπιά, 4D encoder, joystick). Καλείται στο κύριο νήμα.

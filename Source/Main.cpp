@@ -1109,8 +1109,25 @@ private:
     } lightsPump;
     int pumpMc = 0;
     uint32 pumpBurstUntil = 0, pumpLast = 0;
+    // Φώτα κουμπιών του S88: αναμμένα χαμηλά όσα δουλεύουν στο Flow· το PLUG-IN δυνατά όσο τα 8 πάνω κουμπιά ανήκουν στο plugin
+    std::array<uint8_t, 79> s88BtnLast {};
+    uint32 s88BtnSentMs = 0;
+    void s88ButtonLights()
+    {
+        std::array<uint8_t, 79> led {};
+        const uint8_t low = 17 * 4, high = 17 * 4 + 3;   // άσπρο
+        for (int i = 2; i <= 9; ++i) led[(size_t) i] = low;                                   // τα 8 πάνω από τις οθόνες
+        for (int i : { 10, 11, 12, 13, 15, 19, 20, 32, 33, 36, 39 }) led[(size_t) i] = low;   // encoder, SCALE, QUANTIZE, AUTO, σελίδες, PLUG-IN, MIDI
+        if (s88PlugLayer()) led[36] = high;
+        const uint32 now = Time::getMillisecondCounter();
+        if (led == s88BtnLast && now - s88BtnSentMs < 1000) return;   // ξαναστέλνονται κάθε 1 δλ, όπως η λειτουργία των φώτων των πλήκτρων
+        s88BtnLast = led; s88BtnSentMs = now;
+        const ScopedLock sl (lightsLock);
+        if (keyLights.isOn()) keyLights.sendButtons (led.data(), (int) led.size());
+    }
     void pumpLights()
     {
+        s88ButtonLights();
         const int mc = engine.midiCount.load() + engine.loopEvtCount.load();
         const uint32 now = Time::getMillisecondCounter();
         if (mc != pumpMc) { pumpMc = mc; pumpBurstUntil = now + 1200; }
@@ -6421,7 +6438,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.68"; }
+    const String getApplicationVersion() override { return "0.90.69"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
