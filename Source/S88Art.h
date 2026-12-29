@@ -18,6 +18,7 @@ struct S88Art
     juce::StringArray noText;   // κλειδιά χωρίς τιμή κάτω από την εικόνα ("noText" στο s88.json)
     std::map<juce::String, juce::Image> images;
     bool byName = false;
+    int valueY = 218;           // κέντρο της τιμής, σε συντεταγμένες φόντου ("valueY" στο s88.json)
 
     static juce::File bundleFolder (const juce::File& plugin)
     {
@@ -36,6 +37,7 @@ struct S88Art
         const auto json = juce::JSON::parse (folder.getChildFile ("s88.json"));
         if ((int) json.getProperty ("format", 0) != 1) return false;
         byName = json.getProperty ("match", {}).toString() == "name";
+        valueY = (int) json.getProperty ("valueY", 218);
         if (auto* skip = json.getProperty ("noText", {}).getArray())
             for (const auto& k : *skip) noText.add (k.toString());
         int first = 0;
@@ -107,7 +109,7 @@ struct S88Art
             g.setColour (juce::Colour (0xfff4efdc));
             auto text = prm->getText (v, 12);
             if (text.containsChar ('.') && text.containsOnly ("-0123456789.")) text = juce::String (text.getDoubleValue(), 2);
-            g.drawFittedText (text, juce::Rectangle<int> (x - 58, top + 208, 116, 20), juce::Justification::centred, 1, 0.7f);
+            g.drawFittedText (text, juce::Rectangle<int> (x - 58, top + valueY - 10, 116, 20), juce::Justification::centred, 1, 0.7f);
         }
     }
 };
