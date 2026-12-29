@@ -1488,7 +1488,19 @@ private:
         if (auto* inst = dynamic_cast<AudioPluginInstance*> (engine.getPlugin (block)))
         {
             const auto d = inst->getPluginDescription();
-            if (d.pluginFormatName == "VST3" && File::isAbsolutePath (d.fileOrIdentifier)) s88HasArt = s88PlugArt.load (File (d.fileOrIdentifier));
+            auto dir = flow::S88Art::userFolder (inst->getName());
+            if (! dir.getChildFile ("s88.json").existsAsFile())
+                dir = d.pluginFormatName == "VST3" && File::isAbsolutePath (d.fileOrIdentifier) ? flow::S88Art::bundleFolder (File (d.fileOrIdentifier)) : File();
+            if (dir != File() && dir.getChildFile ("s88.json").existsAsFile())
+            {
+                s88HasArt = s88PlugArt.load (dir);
+                if (s88HasArt)
+                {
+                    const auto missing = s88PlugArt.resolve (inst->getParameters());
+                    flow::flowLog ("s88 pages: " + dir.getFullPathName() + (missing.isEmpty() ? String() : ", not found: " + missing.joinIntoString (", ")));
+                }
+                else flow::flowLog ("s88 pages: cannot read " + dir.getChildFile ("s88.json").getFullPathName());
+            }
         }
         return s88HasArt;
     }
@@ -1503,7 +1515,7 @@ private:
             for (const auto& a : s88PlugArt.pages)
             {
                 S88ParamPage pg; pg.fav = false;
-                for (int i = 0; i < a.params.size() && a.first + i < params.size(); ++i) pg.idx.push_back (a.first + i);
+                pg.idx = a.idx;
                 pages.push_back (std::move (pg));
             }
             return pages;
