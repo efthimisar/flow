@@ -491,6 +491,9 @@ namespace flow
         int seenTape = 0, tapeTaps = 0; juce::uint32 tapeLastMs = 0;
         std::atomic<int> playAllGen { 0 };
         std::atomic<int> loopsStopped { 0 };
+        // Play/Stop για όλα: ό,τι βλέπουν τα plugins ως «παίζει» ο host. Αλλάζει μόνο με το Play/Stop όλων και με τη γραμμή ▶ του Loop view·
+        // ένα πλακίδιο που ξεκινά μόνο του δεν ξεκινά και τα sequencers. Παίρνουν μέρος όσα plugins έχουν πατημένο το δικό τους Play
+        std::atomic<int> pluginsRun { 1 };
         std::atomic<int> tapeDbgGen { 0 }, tapeDbgTaps { 0 }, tapeDbgBranch { 0 }, tapeDbgLoops { 0 };   // για το Flow-log: τι αποφάσισε το μπλε κουμπί
         std::atomic<double> tapeDbgBeat { 0.0 }, tapeDbgCyc { 0.0 }, tapeDbgAnc { 0.0 };
         std::atomic<double> stopAllAt { -1.0 };   // beat όπου θα σταματήσουν όλες οι λούπες (-1 = κανένα Stop σε αναμονή)
@@ -729,7 +732,7 @@ namespace flow
                          + " buses in/out=" + juce::String (fresh->getBusCount (true)) + "/" + juce::String (fresh->getBusCount (false)));
                 prepare (*fresh);
                 flowLog ("setMidiFx: prepare done, in=" + juce::String (fresh->getTotalNumInputChannels()) + " out=" + juce::String (fresh->getTotalNumOutputChannels()));
-                fresh->setPlayHead (&head);
+                fresh->setPlayHead (midiFxHead (*fresh));
                 warmUp (*fresh, fresh->getName());
             }
             const juce::ScopedLock sl (lock);
@@ -1015,7 +1018,7 @@ namespace flow
         // καλείται με το lock κρατημένο, από το thread ήχου
         void sceneSwapLocked (SceneData& s, int row, double at)
         {
-            if (scenePlay.exchange (0) != 0) { loopsStopped = 0; stopAllAt = -1.0; }
+            if (scenePlay.exchange (0) != 0) { loopsStopped = 0; stopAllAt = -1.0; pluginsRun = 1; }
             for (int b = 0; b < numBlocks; ++b)
             {
                 auto& x = s.b[(size_t) b];
@@ -1362,8 +1365,8 @@ namespace flow
                     { anyLoop = true; if (B.userStopped) anyUserStopped = true; }
                 stopAllAt = -1.0;
                 int branch = 0;
-                if (stopped || (taps == 1 && anyUserStopped && ! pend)) { branch = 1; loopsStopped = 0; ++playAllGen; }   // Play όλων
-                else if (taps == 1 || ! anyLoop) { branch = taps == 1 ? 2 : 5; loopsStopped = 1; }                // Stop αμέσως
+                if (stopped || (taps == 1 && anyUserStopped && ! pend)) { branch = 1; loopsStopped = 0; ++playAllGen; pluginsRun = 1; }   // Play όλων
+                else if (taps == 1 || ! anyLoop) { branch = taps == 1 ? 2 : 5; loopsStopped = 1; pluginsRun = 0; }                // Stop αμέσως
                 else if (! pend)                                                                                 // Stop στο τέλος της μεγαλύτερης λούπας
                 {
                     const double cyc = playCycle(), anc = playCycleAnchor();
@@ -1375,7 +1378,36 @@ namespace flow
                 ++changeCount;
             }
             const double at = stopAllAt.load();
-            if (at >= 0.0 && at < beat1) { loopsStopped = 1; stopAllAt = -1.0; ++changeCount; }
+            if (at >= 0.0 && at < beat1) { loopsStopped = 1; stopAllAt = -1.0; pluginsRun = 0; ++changeCount; }
+            transportProcess();
+        }
+
+        // το Play/Stop όλων φτάνει στα plugins και στο Rec Audio-In loop. Μια ηχογράφηση δεν κόβεται ποτέ: το Stop περιμένει να κλείσει η στρώση που γράφεται
+        int seenRun = 1;
+        bool audioStopWaits = false, audioHeld = false;
+        void transportProcess()
+        {
+            const int run = pluginsRun.load();
+            head.playing = run != 0;
+            if (run != seenRun)
+            {
+                seenRun = run;
+                if (run == 0) audioStopWaits = audioLoop.getState() != AudioLoop::Idle && audioLoop.getState() != AudioLoop::Stopped;
+                else
+                {
+                    if (audioHeld && audioLoop.getState() == AudioLoop::Stopped) audioLoop.togglePlay();   // ξαναμπαίνει στο επόμενο μέτρο
+                    audioStopWaits = audioHeld = false;
+                }
+            }
+            if (audioStopWaits && (audioLoop.getState() == AudioLoop::Play || audioLoop.getState() == AudioLoop::ArmPlay)) { audioLoop.togglePlay(); audioStopWaits = false; audioHeld = true; }
+            else if (audioStopWaits && (audioLoop.getState() == AudioLoop::Idle || audioLoop.getState() == AudioLoop::Stopped)) audioStopWaits = false;
+        }
+
+        // Τα MIDI FX τρίτων (arpeggiators) βλέπουν πάντα «παίζει», για να δουλεύουν και όταν παίζεις μόνος μετά το Stop. Τα δικά μας ξέρουν τι σημαίνει το Stop
+        juce::AudioPlayHead* midiFxHead (const juce::AudioPluginInstance& p)
+        {
+            const auto maker = p.getPluginDescription().manufacturerName;
+            return maker == "Prisma Audio" || maker == "HobbyAudio" ? &head : &headAlways;
         }
 
         // στο τέλος κάθε block ήχου: αν πέρασε το όριο της φράσης, γίνεται η αλλαγή σκηνής
@@ -1538,7 +1570,7 @@ namespace flow
             blkBps = bpm / (60.0 * sr);
             blkBeat0 = beatPos;
             linear.begin (blkBeat0, recorder.getState() == RecorderEngine::State::Recording, recorder.isAuto() ? 0.3 * sr * blkBps : 0.0, recorder.isAuto());
-            head.bpm = bpm; head.ppq = beatPos; head.samples = gs;
+            for (auto* h : { &head, &headAlways }) { h->bpm = bpm; h->ppq = beatPos; h->samples = gs; }
 
             // ---- tap από το κουμπί
             for (int tr = tapRequest.load(); seenTap != tr; )
@@ -1888,6 +1920,7 @@ namespace flow
         {
             double bpm = 120.0, ppq = 0.0;
             int64_t samples = 0;
+            bool playing = true;
             juce::Optional<PositionInfo> getPosition() const override
             {
                 PositionInfo info;
@@ -1896,7 +1929,7 @@ namespace flow
                 info.setPpqPosition (ppq);
                 info.setPpqPositionOfLastBarStart (std::floor (ppq / 4.0) * 4.0);
                 info.setTimeInSamples (samples);
-                info.setIsPlaying (true);
+                info.setIsPlaying (playing);
                 info.setIsRecording (false);
                 info.setIsLooping (false);
                 return info;
@@ -2113,7 +2146,7 @@ namespace flow
         std::vector<PluginPtr> masterFx, inputFx;
         float masterGainPrev = 1.0f, limEnv = 1.0f, musicEnv = 0.0f, metroAutoLevel = 0.25f;
         juce::MidiBuffer chordTmp;
-        Head head;
+        Head head, headAlways;
         std::array<int, 128> owner;
         std::array<int, 128> ownerSp;   // ειδικό block: δεύτερος ιδιοκτήτης του πλήκτρου (παίζει μαζί με το κανονικό block)
         std::array<std::vector<Action>, numBlocks> inActions;

@@ -414,13 +414,60 @@ static void t_live_note()
     CHECK (r.e.liveNote[0].load() == 0);                                         // και δεν αλλάζει τον ήχο
 }
 
+struct HeadFake : public Fake   // βλέπει ό,τι λέει ο host
+{
+    juce::String maker; bool playing = false; double ppq = 0.0;
+    explicit HeadFake (juce::String m = {}) : maker (m) {}
+    void fillInPluginDescription (juce::PluginDescription& d) const override { d.name = "Fake"; d.manufacturerName = maker; }
+    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer& m) override
+    {
+        if (auto* h = getPlayHead()) if (auto p = h->getPosition()) { playing = p->getIsPlaying(); ppq = *p->getPpqPosition(); }
+        Fake::processBlock (b, m);
+    }
+};
+
+static void t_play_stop_all()
+{
+    std::printf ("Play/Stop για όλα: λούπες, plugins, Rec Audio-In loop\n");
+    Rig r; auto& e = r.e;
+    e.tapMs = 300;
+    auto* inst = new HeadFake(); e.swapPlugin (0, std::unique_ptr<juce::AudioPluginInstance> (inst), false); e.lo[0] = 36; e.hi[0] = 60;
+    auto* arp = new HeadFake ("Other"); e.setMidiFx (0, std::unique_ptr<juce::AudioPluginInstance> (arp));
+    r.add (1, 61, 80);
+    auto* own = new HeadFake ("Prisma Audio"); e.setMidiFx (1, std::unique_ptr<juce::AudioPluginInstance> (own));
+    auto tape = [&] { ++e.tapeCmd; r.step (2); juce::Thread::sleep (320); r.step (3); };
+    r.step (3);
+    CHECK (inst->playing && arp->playing && own->playing);
+    std::vector<std::vector<float>> lay (1, std::vector<float> (96000 * 2, 0.1f));
+    CHECK (e.audioLoop.restore (96000, lay)); e.audioLoop.togglePlay(); r.step (500);
+    CHECK (e.audioLoop.getState() == AudioLoop::Play);
+    const double before = inst->ppq;
+    tape();                                                                     // Stop
+    CHECK (e.loopsStopped.load() == 1 && ! inst->playing && ! own->playing);
+    CHECK (arp->playing);                                                       // τα arpeggiators συνεχίζουν
+    CHECK (e.audioLoop.getState() == AudioLoop::Stopped);
+    r.step (10); CHECK (inst->ppq > before);                                    // το μέτρο δεν χάνεται: το Play μπαίνει στη φάση του
+    tape();                                                                     // Play
+    CHECK (e.loopsStopped.load() == 0 && inst->playing && own->playing);
+    r.step (500); CHECK (e.audioLoop.getState() == AudioLoop::Play);
+    e.audioLoop.press(); while (e.audioLoop.getState() != AudioLoop::Over) r.step (1);
+    tape();                                                                     // Stop μέσα σε overdub: η στρώση δεν χάνεται
+    CHECK (! inst->playing && e.audioLoop.getState() == AudioLoop::Over);
+    r.step (500);
+    CHECK (e.audioLoop.getLayers() == 2 && e.audioLoop.getState() == AudioLoop::Stopped);
+    tape(); r.step (500); CHECK (e.audioLoop.getState() == AudioLoop::Play);
+    e.audioLoop.togglePlay(); r.step (2); CHECK (e.audioLoop.getState() == AudioLoop::Stopped);
+    tape(); tape(); r.step (500);
+    CHECK (e.audioLoop.getState() == AudioLoop::Stopped);                       // το είχες σταματήσει εσύ: το Play όλων δεν το ξεκινά
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
     t_sets_routing(); t_sustain_toggle(); t_held_notes_no_stuck(); t_pedals(); t_zone_priority();
     t_transpose(); t_control_keys(); t_empty_set(); t_many_switches();
     t_clock_phrase (false); t_clock_phrase (true);
-    t_loop_edit(); t_live_note();
+    t_loop_edit(); t_live_note(); t_play_stop_all();
     std::printf("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }
