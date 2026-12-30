@@ -28,7 +28,7 @@ jobs:
           ! grep -q "άγνωστη ώρα" first.txt
           test -x "$HOME/Desktop/Ενημέρωση.command"
           codesign --verify --deep --strict /Applications/Flow.app
-          for p in "Prisma Synth" "Nektar" "Wave Drum" "Tape Recorder" "MIDI Looper" "MIDI Looper Inst"; do
+          for p in "Prisma Synth" "Sample Synth" "Nektar" "Wave Drum" "Tape Recorder" "MIDI Looper" "MIDI Looper Inst"; do
             codesign --verify --deep --strict "$VST/$p.vst3"
             lipo -archs "$VST/$p.vst3/Contents/MacOS/$p" | grep arm64
           done
