@@ -385,6 +385,7 @@ namespace flow
         int smartEffType (int b) const { const int t = smartType[(size_t) b].load(); return t != 0 ? t : smartAutoT[(size_t) b].load(); }
         std::atomic<int> sceneRequest { -1 };   // από πετάλι: -2 = προηγούμενη, -3 = επόμενη (το διαβάζει το UI)
         std::atomic<int> selectedBlock { 0 };   // το block στο οποίο δρουν Hold και looper
+        std::array<std::atomic<int>, numBlocks> liveNote {};   // τελευταία νότα που ΠΑΙΧΤΗΚΕ στα πλήκτρα (όχι από λούπα) όπως φτάνει στο plugin του block, +1· 0 = καμία νέα. Τη μηδενίζει το UI
         std::atomic<uint32_t> playSeq { 0 };   // αυξάνεται σε κάθε νότα που παίζεις σε block: το focus ξανακολουθεί το παίξιμο και όταν το lastPlayed δεν άλλαξε
         std::atomic<int> lastPlayed { -1 };     // το block που έπαιξες τελευταίο: εκεί γράφει το Rec MIDI loop από πετάλι
         std::atomic<int> pedalMute { 0 }, pedalDel { 0 };       // πατήματα πεταλιού (mute / σβήσιμο): ο αριθμός πατημάτων = αριθμός block
@@ -2176,6 +2177,13 @@ private:
             }
         }
 
+        void noteLive (int b, int n)   // ίδια μετατροπή με το emitNote (Follow, transpose)
+        {
+            const auto& B = blocks[(size_t) b];
+            const int fn = B.loopState == loopPlay && B.nLayers > 0 ? n : followMapNote (b, n);
+            liveNote[(size_t) b] = 1 + juce::jlimit (0, 127, fn + transpose[(size_t) b].load());
+        }
+
         void dispatchIncoming (int numSamples, int64_t gs, double sr)
         {
             for (int b = 0; b < numBlocks; ++b)
@@ -2281,6 +2289,7 @@ private:
                     if (sp >= 0)
                     {
                         ownerSp[(size_t) n] = sp;
+                        noteLive (sp, n);
                         Action a;
                         a.pos = pos; a.order = 1; a.kind = Kind::Live; a.note = n; a.vel = msg.getVelocity(); a.on = true;
                         inActions[(size_t) sp].push_back (a);
@@ -2290,6 +2299,7 @@ private:
                     {
                         owner[(size_t) n] = b;
                         lastPlayed = b; ++playSeq;
+                        noteLive (b, n);
                         Action a;
                         a.pos = pos; a.order = 1; a.kind = Kind::Live; a.note = n; a.vel = msg.getVelocity(); a.on = true;
                         inActions[(size_t) b].push_back (a);

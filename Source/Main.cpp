@@ -1113,13 +1113,38 @@ private:
     // Φώτα κουμπιών του S88: αναμμένα χαμηλά όσα δουλεύουν στο Flow· το PLUG-IN δυνατά όσο τα 8 πάνω κουμπιά ανήκουν στο plugin
     std::array<uint8_t, 79> s88BtnLast {};
     uint32 s88BtnSentMs = 0;
+    // Τα 8 πάνω κουμπιά για plugin με "live", στο χρώμα του ήχου (αν τα φωτάκια παίρνουν χρώμα: δεν έχει δοκιμαστεί). -1 = όπως τα άλλα.
+    // Τα γράφει το κύριο νήμα (s88LiveLamps)· το s88ButtonLights τρέχει στο νήμα του lightsPump και δεν αγγίζει plugin ή σελίδες
+    std::array<std::atomic<int>, 8> s88TopLamps { -1, -1, -1, -1, -1, -1, -1, -1 };
+    void s88LiveLamps()
+    {
+        AudioProcessor* pl = nullptr;
+        if (s88PlugLayer()) { updatePagesCache (selected); pl = s88LivePlugin(); }
+        if (pl == nullptr) { for (auto& l : s88TopLamps) l = -1; return; }
+        const auto& prms = pl->getParameters();
+        const auto c = s88PlugArt.colour (prms);
+        const int per = s88PlugArt.pagesPerBank();
+        for (int i = 0; i < 8; ++i)
+        {
+            int l = 0;
+            if (const auto* b = s88PlugArt.buttonAt (i))
+                l = b->toggle.isNotEmpty() ? lightByte (0, s88PlugArt.lit (*b, s88ParamsPage, prms) ? 3 : 0)   // κόκκινο
+                  : b->step != 0 ? lightFor (c, 1) : 17 * 4;
+            else if (s88ParamsPage / per * per + i < (int) s88Pages.size()) l = lightFor (c, i == s88ParamsPage % per ? 3 : 0);
+            s88TopLamps[(size_t) i] = l;
+        }
+    }
     void s88ButtonLights()
     {
         std::array<uint8_t, 79> led {};
         const uint8_t low = 17 * 4, high = 17 * 4 + 3;   // άσπρο
         for (int i = 2; i <= 9; ++i) led[(size_t) i] = low;                                   // τα 8 πάνω από τις οθόνες
         for (int i : { 10, 11, 12, 13, 15, 19, 20, 32, 33, 36, 39 }) led[(size_t) i] = low;   // encoder, SCALE, QUANTIZE, AUTO, σελίδες, PLUG-IN, MIDI
-        if (s88PlugLayer()) led[36] = high;
+        if (s88PlugLayer())
+        {
+            led[36] = high;
+            for (int i = 0; i < 8; ++i) if (const int l = s88TopLamps[(size_t) i].load(); l >= 0) led[(size_t) i + 2] = (uint8_t) l;
+        }
         const uint32 now = Time::getMillisecondCounter();
         if (led == s88BtnLast && now - s88BtnSentMs < 1000) return;   // ξαναστέλνονται κάθε 1 δλ, όπως η λειτουργία των φώτων των πλήκτρων
         s88BtnLast = led; s88BtnSentMs = now;
@@ -1170,8 +1195,17 @@ private:
         if (ctl == 7) { s88PlugButton (v != 0, listOpen); return; }   // κουμπί PLUG-IN του S88 (7): δίνει τα 8 πάνω κουμπιά στο plugin
         if (ctl >= 35 && ctl <= 42 && ! listOpen && s88PlugLayer())   // στρώση plugin: τα 8 πάνω κουμπιά διαλέγουν σελίδα του plugin
         {
-            if (v != 0) { s88PlugUsed = true; s88PlugPage (ctl - 35); }
+            if (v != 0) { s88PlugUsed = true; s88PlugKey (ctl - 35); }
             return;
+        }
+        if ((ctl == 100 || ctl == 1) && ! listOpen && s88PlugLayer())   // encoder σε plugin με "live": διαλέγει ήχο (περιστροφή = πίσω / μπροστά, πάτημα = επόμενος)
+        {
+            updatePagesCache (selected);
+            if (auto* pl = s88LivePlugin())
+            {
+                if (v != 0) { s88PlugUsed = true; s88PlugArt.stepSound (pl->getParameters(), ctl == 100 && v < 0 ? -1 : 1); }
+                return;
+            }
         }
         if (ctl >= 200 && ctl < 208 && s88ParamsOpen && ! listOpen) { s88ParamTurn (ctl - 200, v); return; }   // οθόνη Params: τα 8 knobs οδηγούν τις παραμέτρους
         if (ctl >= 200 && ctl < 308) return;   // ποτενσιόμετρα και touch του S88: αλλού δεν χρησιμοποιούνται
@@ -1482,16 +1516,19 @@ private:
     }
     flow::S88Art s88PlugArt;
     bool s88HasArt = false;
+    static File s88ArtFolder (AudioPluginInstance& inst)   // File() = το plugin δεν έχει δικές του σελίδες
+    {
+        const auto d = inst.getPluginDescription();
+        auto dir = flow::S88Art::userFolder (inst.getName());
+        if (! dir.getChildFile ("s88.json").existsAsFile())
+            dir = d.pluginFormatName == "VST3" && File::isAbsolutePath (d.fileOrIdentifier) ? flow::S88Art::bundleFolder (File (d.fileOrIdentifier)) : File();
+        return dir != File() && dir.getChildFile ("s88.json").existsAsFile() ? dir : File();
+    }
     bool s88LoadArt (int block)
     {
         s88HasArt = false;
         if (auto* inst = dynamic_cast<AudioPluginInstance*> (engine.getPlugin (block)))
-        {
-            const auto d = inst->getPluginDescription();
-            auto dir = flow::S88Art::userFolder (inst->getName());
-            if (! dir.getChildFile ("s88.json").existsAsFile())
-                dir = d.pluginFormatName == "VST3" && File::isAbsolutePath (d.fileOrIdentifier) ? flow::S88Art::bundleFolder (File (d.fileOrIdentifier)) : File();
-            if (dir != File() && dir.getChildFile ("s88.json").existsAsFile())
+            if (const auto dir = s88ArtFolder (*inst); dir != File())
             {
                 s88HasArt = s88PlugArt.load (dir);
                 if (s88HasArt)
@@ -1501,8 +1538,30 @@ private:
                 }
                 else flow::flowLog ("s88 pages: cannot read " + dir.getChildFile ("s88.json").getFullPathName());
             }
-        }
         return s88HasArt;
+    }
+    AudioProcessor* s88LivePlugin() { return s88HasArt && s88PlugArt.live.on() ? engine.getPlugin (selected) : nullptr; }   // μετά από updatePagesCache (selected)
+    // Παίζοντας ζωντανά το πλήκτρο ενός ήχου, ο ήχος αυτός γίνεται ο επιλεγμένος του plugin, και με κλειστή οθόνη Params. Οι νότες των λουπών δεν μετράνε
+    std::array<flow::S88Art, (size_t) flow::numBlocks> s88KeyArt;   // μόνο το s88.json κάθε block, χωρίς εικόνες
+    std::array<String, (size_t) flow::numBlocks> s88KeyArtOf;
+    void s88LiveNotes()
+    {
+        for (int b = 0; b < flow::numBlocks; ++b)
+        {
+            const int note = engine.liveNote[(size_t) b].exchange (0) - 1;
+            if (note < 0) continue;
+            auto* inst = dynamic_cast<AudioPluginInstance*> (engine.getPlugin (b));
+            if (inst == nullptr) continue;
+            auto& art = s88KeyArt[(size_t) b];
+            const String key = String ((int64) (pointer_sized_int) inst) + inst->getName();
+            if (key != s88KeyArtOf[(size_t) b])
+            {
+                s88KeyArtOf[(size_t) b] = key;
+                const auto dir = s88ArtFolder (*inst);
+                if (dir == File() || ! art.load (dir)) art = {};
+            }
+            if (art.live.on() && art.live.keys >= 0) art.setSound (inst->getParameters(), note - art.live.keys);
+        }
     }
     std::vector<S88ParamPage> s88BuildPages (int block)
     {
@@ -1602,6 +1661,18 @@ private:
         }
         flow::flowLog (String ("plug-in button: up, ") + (s88PlugLock ? "locked on plugin" : "Flow"));
     }
+    void s88PlugKey (int i)   // ένα από τα 8 πάνω κουμπιά στη στρώση plugin
+    {
+        updatePagesCache (selected);
+        if (auto* pl = s88LivePlugin())
+        {
+            if (const auto* b = s88PlugArt.buttonAt (i)) { s88PlugArt.press (*b, s88ParamsPage, pl->getParameters()); return; }
+            const int per = s88PlugArt.pagesPerBank(), target = s88ParamsPage / per * per + i;
+            if (target < (int) s88Pages.size()) { s88ParamsPage = target; for (auto& a : s88ParamAcc) a = 0.0f; }
+            return;
+        }
+        s88PlugPage (i);
+    }
     void s88PlugPage (int i)   // οι σελίδες ανά οκτάδες: κουμπί i = σελίδα i της τρέχουσας οκτάδας
     {
         updatePagesCache (selected);
@@ -1613,6 +1684,7 @@ private:
     void drawS88PlugTabs (Graphics& g, int screen)
     {
         updatePagesCache (selected);
+        if (auto* pl = s88LivePlugin()) { s88PlugArt.drawTabs (g, screen, s88ParamsPage, pl->getParameters(), hobby::makeFont (typeface, 17.0f).boldened()); return; }
         const Colour bcol = blockLight (selected);
         g.setColour (Colour (0xff111319));
         g.fillRect (0, 0, KeyScreens::width, s88StripH);
@@ -1779,6 +1851,7 @@ private:
         String s = "PRM" + String (selected) + (s88PlugLayer() ? "P/" : "/") + String (s88ParamsPage) + "/" + String ((int) s88Pages.size()) + "/" + String (s88PagesVer) + "/" + String ((knobStage != 0 && knobSlot >= 100) ? 1 + (int) s88Blink : 0);
         for (int k = 0; k < 8; ++k)
             if (auto* prm = s88PageParam (k)) s += "," + String (roundToInt (prm->getValue() * 1000.0f));
+        if (auto* pl = s88LivePlugin()) s += s88PlugArt.liveSig (s88ParamsPage, pl->getParameters());
         return s;
     }
     void drawS88Params (Graphics& gl, Graphics& gRt)
@@ -2976,6 +3049,19 @@ private:
     static uint8_t lightByte (int hueIdx, int brightness)
     {
         return (uint8_t) ((jlimit (0, 15, hueIdx) + 1) * 4 + jlimit (0, 3, brightness));
+    }
+
+    static constexpr float kLightHue[16] { 0.0f, 0.055f, 0.095f, 0.125f, 0.165f, 0.235f, 0.333f, 0.415f, 0.48f, 0.53f, 0.61f, 0.70f, 0.755f, 0.80f, 0.85f, 0.92f };   // κατά προσέγγιση, με τη σειρά της blockHue
+    static uint8_t lightFor (Colour c, int brightness)   // η πιο κοντινή απόχρωση της παλέτας του MK2· τα ξεθωριασμένα χρώματα = άσπρο
+    {
+        if (c.getSaturation() < 0.28f) return (uint8_t) (17 * 4 + jlimit (0, 3, brightness));
+        int best = 0; float bd = 2.0f;
+        for (int i = 0; i < 16; ++i)
+        {
+            const float d = std::abs (c.getHue() - kLightHue[i]), dist = jmin (d, 1.0f - d);
+            if (dist < bd) { bd = dist; best = i; }
+        }
+        return lightByte (best, brightness);
     }
 
     void updateLights (bool force)
@@ -6261,6 +6347,7 @@ private:
             lastTapePend = engine.stopAllAt.load() >= 0.0;
             if (pn && engine.loopsStopped.load() != 0) flow::flowLog ("tape button: stopped at the end of the longest loop");
         }
+        s88LiveNotes();
         // focus: το block που έπαιξες τελευταίο γίνεται αυτόματα το επιλεγμένο (οθόνη, κουμπιά λούπας, πετάλια)
         {
             const int req = engine.asSelectReq.exchange (-1);
@@ -6370,6 +6457,7 @@ private:
             saveSettings (false);
 
         drainMidiDiag();
+        s88LiveLamps();
         updateS88Screens();
 
         if (engine.smartOn.load() != 0 && ++smartDiagTicks >= 300)   // κάθε ~10 s: στάθμες ανά block και ζώνη (dBFS) και διόρθωση, για ρύθμιση του Smart με δεδομένα
@@ -6486,7 +6574,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.69"; }
+    const String getApplicationVersion() override { return "0.90.74"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

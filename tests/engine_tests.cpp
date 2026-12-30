@@ -389,13 +389,38 @@ static void t_loop_edit()
     CHECK (! r.e.canUndoLoopEdit (0));
 }
 
+static void t_live_note()
+{
+    std::printf("ζωντανή νότα (επιλογή ήχου του plugin): με transpose, όχι από λούπα\n");
+    Rig r;
+    r.add (0, 36, 59); r.add (1, 60, 83);
+    r.on (38);
+    CHECK (r.e.liveNote[0].exchange (0) == 39);                                  // +1: το 0 σημαίνει «καμία»
+    CHECK (r.e.liveNote[1].load() == 0);
+    r.off (38);
+    CHECK (r.e.liveNote[0].load() == 0);                                         // το note-off δεν μετράει
+    r.e.transpose[0] = -12;
+    r.on (50);
+    CHECK (r.fk[0]->ons (38) == 2 && r.e.liveNote[0].exchange (0) == 39);        // ό,τι ακούει το plugin
+    r.off (50);
+    r.e.transpose[0] = 0;
+    auto& B = r.e.blocks[0];
+    B.nLayers = 1; B.loopBeats = 4.0; B.layerBeats[0] = 4.0;
+    B.layerEv[0].clear();
+    for (int i = 0; i < 16; ++i) { B.layerEv[0].push_back ({ i * 0.25, true, 41, 100 }); B.layerEv[0].push_back ({ i * 0.25 + 0.1, false, 41, 0 }); }
+    B.loopState = loopPlay;
+    r.step (400);
+    CHECK (r.fk[0]->ons (41) > 0);                                               // η λούπα παίζει
+    CHECK (r.e.liveNote[0].load() == 0);                                         // και δεν αλλάζει τον ήχο
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
     t_sets_routing(); t_sustain_toggle(); t_held_notes_no_stuck(); t_pedals(); t_zone_priority();
     t_transpose(); t_control_keys(); t_empty_set(); t_many_switches();
     t_clock_phrase (false); t_clock_phrase (true);
-    t_loop_edit();
+    t_loop_edit(); t_live_note();
     std::printf("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }
