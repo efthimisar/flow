@@ -63,12 +63,18 @@ int main (int argc, char** argv)
     {
         OK (! m.hasSessionBackup());
         e.swapPlugin (0, std::make_unique<Fake>(), false); e.lo[0] = 36; e.hi[0] = 59; e.zoneSeq[0] = 1;
+        e.swapPlugin (1, std::make_unique<Fake>(), false); e.lo[1] = 60; e.hi[1] = 83; e.zoneSeq[1] = 2;   // χωρίς λούπα: ακούγεται ζωντανά
         m.saveNow(); pump (100);
         OK (! m.loopsUnsaved());
         e.setLoop (0, loop (40));
         flow::LoopSlot x; x.nLayers = 1; x.beats = 4.0; x.lbeats[0] = 4.0; x.layers[0] = { { 0.0, true, 50, 100 }, { 0.5, false, 50, 0 } }; e.setSlot (0, 3, x);
         OK (e.audioLoop.restore (len, audio (1)));
         OK (m.loopsUnsaved());
+        // μια λήψη στο Linear με το πραγματικό Rec Audio
+        auto rec = [&] (bool on) { e.recorder.pressButton(); for (int i = 0; i < 100 && (e.recorder.getState() == RecorderEngine::State::Recording) != on; ++i) pump (20); pump (100); return e.linear.isOn() == on; };
+        OK (rec (true));
+        e.incoming.addMessageToQueue (MidiMessage::noteOn (1, 72, (uint8) 100)); pump (200); e.incoming.addMessageToQueue (MidiMessage::noteOff (1, 72)); pump (100);
+        OK (rec (false)); OK (e.linear.length() > 0.0 && ! e.linear.lane (1).midi.empty());
         pump (7500);                                   // κανένα «save»: το βρίσκει μόνο του
         OK (! m.loopsUnsaved()); OK (files() == 1);
         const auto t1 = m.sessionFile().getLastModificationTime();
@@ -79,12 +85,16 @@ int main (int argc, char** argv)
     OK (m.hasSessionBackup());
     auto bx = parseXML (m.sessionBackupFile());
     OK (bx != nullptr && bx->getChildByName ("AudioLoop") == nullptr);   // ο ήχος δεν μπαίνει στο xml
+    auto* lx = bx != nullptr ? bx->getChildByName ("Linear") : nullptr;
+    auto* ln = lx != nullptr ? lx->getChildByAttribute ("b", "1") : nullptr;   // το block με το ελεύθερο παίξιμο
+    OK (ln != nullptr && ln->getChildByName ("Midi") != nullptr);   // το κομμάτι του Linear
+    const double beats = lx != nullptr ? lx->getDoubleAttribute ("beats") : -1.0;
     if (mode == "quit")
     {
         OK (xmlAttrLayers (*bx, 0) == flow::loopToText (loop (40).layers[0]));
         m.restoreLastSession(); pump (800);
         flow::LoopSlot z; OK (e.getSlot (0, 3, z) && z.layers[0].size() == 2 && z.layers[0][0].note == 50);
-        OK (sameAudio (1));
+        OK (sameAudio (1)); OK (std::abs (e.linear.length() - beats) < 1e-6 && ! e.linear.lane (1).midi.empty());
         e.swapPlugin (0, std::make_unique<Fake>(), false); e.lo[0] = 36; e.hi[0] = 59; e.zoneSeq[0] = 1;
         e.setLoop (0, loop (45));
         e.audioLoop.clear(); step (3); OK (e.audioLoop.restore (len, audio (2)));
@@ -93,9 +103,10 @@ int main (int argc, char** argv)
     }
     OK (xmlAttrLayers (*bx, 0) == flow::loopToText (loop (45).layers[0]));
     m.restoreLastSession(); pump (800);
+    OK (std::abs (e.linear.length() - beats) < 1e-6 && ! e.linear.lane (1).midi.empty());
     OK (sameAudio (2)); OK (e.slotFull[0][3] != 0);
     pump (400); OK (files() == 2);                     // του αντιγράφου και του τωρινού· τα παλιά σβήστηκαν
-    m.newEmptySet(); pump (7000);
+    m.newEmptySet(); OK (e.linear.length() <= 0.0); pump (7000);
     OK (files() == 1 && m.hasSessionBackup());          // άδειο set: μένει μόνο ο ήχος του αντιγράφου
     {   // κόστος στο κύριο νήμα με γεμάτο πλέγμα και 4 στρώσεις των 60 δλ
         flow::LoopSlot x; x.nLayers = 1; x.beats = 32.0; x.lbeats[0] = 32.0; for (int i = 0; i < 400; ++i) { x.layers[0].push_back ({ i * 0.08, true, 40 + i % 20, 100 }); x.layers[0].push_back ({ i * 0.08 + 0.05, false, 40 + i % 20, 0 }); }

@@ -118,7 +118,7 @@ static void t_save_and_midi()
     r.e.setSlot (0, 1, mk (40, 4));
     recTo (r, true); auto& L = r.e.linear; const size_t n0 = r.fk[0]->ev.size(), n1 = r.fk[1]->ev.size(); const double o = L.originBeat();
     r.e.pressTile (0, 1); r.on (72); r.step (20); r.off (72); r.run (juce::MidiMessage::pitchWheel (1, 9000)); r.on (74); r.step (9); r.off (74); r.run (juce::MidiMessage::pitchWheel (1, 8192));
-    to (r, o + 9); r.e.tempo = 90.0; to (r, o + 13);
+    to (r, o + 9); r.e.tempo = 90.0; to (r, o + 10); r.e.pluginsRun = 0; to (r, o + 11); r.e.pluginsRun = 1; to (r, o + 13);
     {   // στη μέση της εγγραφής: το αντίγραφο είναι κλειστό, η λήψη συνεχίζει
         juce::XmlElement x ("Set"); linearToXml (L, x); LinearTake q; linearFromXml (q, x, [] (int i) { return i; });
         CHECK (L.isOn() && ! q.isOn() && eq (q.length(), L.length()) && q.lane (0).segs.size() == 1 && ! q.lane (0).segs[0].open);
@@ -137,12 +137,14 @@ static void t_save_and_midi()
     CHECK (L.lane (1).midi[0].b1 == 77 && L.lane (1).notes[0].note == 72);   // το όργανο πήρε μεταφερμένη νότα, η οθόνη δείχνει το πλήκτρο
     int bend = 0; for (const auto& m : L.lane (1).midi) bend += m.b0 == 0xe0; CHECK (bend == 2);
     CHECK (L.tempoMap().size() == 2 && eq (L.tempoMap()[1].bpm, 90, 1e-6));
+    CHECK (L.runMap().size() == 3 && L.runMap()[0].on && ! L.runMap()[1].on && L.runMap()[2].on && eq (L.runMap()[1].t, L.originBeat() + 10) && eq (L.runMap()[2].t, L.originBeat() + 11));
     CHECK (eq (L.seconds(), 9 * 0.5 + (L.length() - 9) * 60.0 / 90, 0.05));
 
     juce::XmlElement x ("Set"); linearToXml (L, x);
     auto re = juce::XmlDocument::parse (x.toString()); CHECK (re != nullptr);
     LinearTake q; linearFromXml (q, *re, [] (int i) { return i == 0 ? 3 : i; });
     CHECK (eq (q.length(), L.length(), 1e-3) && eq (q.seconds(), L.seconds(), 1e-2) && eq (q.barOffset(), L.barOffset(), 1e-3));
+    CHECK (q.runMap().size() == 3 && ! q.runMap()[1].on && eq (q.runMap()[1].t, 10) && eq (q.clockAtStart(), L.clockAtStart(), 1e-6));
     CHECK (q.lane (0).segs.empty() && q.lane (3).segs.size() == L.lane (0).segs.size() && q.lane (1).notes.size() == L.lane (1).notes.size());
     CHECK (q.lane (3).midi.size() == L.lane (0).midi.size() && q.lane (1).midi.size() == L.lane (1).midi.size());
     bool ok = true; for (size_t i = 0; i < q.lane (1).midi.size(); ++i) { const auto& a = q.lane (1).midi[i]; const auto& c = L.lane (1).midi[i]; ok = ok && a.b0 == c.b0 && a.b1 == c.b1 && a.b2 == c.b2 && eq (a.t, c.t - L.originBeat(), 1e-3); } CHECK (ok);

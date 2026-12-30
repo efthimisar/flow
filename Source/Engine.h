@@ -1389,6 +1389,7 @@ namespace flow
         {
             const int run = pluginsRun.load();
             head.playing = run != 0;
+            linear.transport (blkBeat0, head.playing);
             if (run != seenRun)
             {
                 seenRun = run;

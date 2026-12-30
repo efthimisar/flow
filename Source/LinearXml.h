@@ -46,6 +46,9 @@ inline void linearToXml (const LinearTake& take, juce::XmlElement& root, LinearX
     juce::StringArray tm;
     for (const auto& q : d.tempo) tm.add (juce::String (q.t, 4) + ":" + juce::String (q.bpm, 4));
     x->setAttribute ("tempo", tm.joinIntoString (" "));
+    x->setAttribute ("clock", d.clock);
+    tm.clear(); for (const auto& q : d.runs) tm.add (juce::String (q.t, 4) + ":" + (q.on ? "1" : "0"));
+    x->setAttribute ("run", tm.joinIntoString (" "));
     for (int b = 0; b < LinearTake::kBlocks; ++b)
     {
         const auto& l = d.lanes[(size_t) b];
@@ -89,6 +92,9 @@ inline void linearFromXml (LinearTake& take, const juce::XmlElement& root, MapFn
         d.length = juce::jlimit (0.0, 100000.0, x->getDoubleAttribute ("beats", 0.0));
         juce::StringArray tm; tm.addTokens (x->getStringAttribute ("tempo"), " ", ""); tm.removeEmptyStrings();
         for (const auto& q : tm) d.tempo.push_back ({ q.upToFirstOccurrenceOf (":", false, false).getDoubleValue(), juce::jlimit (20.0, 999.0, q.fromFirstOccurrenceOf (":", false, false).getDoubleValue()) });
+        d.clock = x->getDoubleAttribute ("clock", 0.0); if (! std::isfinite (d.clock)) d.clock = 0.0;
+        tm.clear(); tm.addTokens (x->getStringAttribute ("run"), " ", ""); tm.removeEmptyStrings();
+        for (const auto& q : tm) d.runs.push_back ({ q.upToFirstOccurrenceOf (":", false, false).getDoubleValue(), q.fromFirstOccurrenceOf (":", false, false).getIntValue() != 0 });
         for (auto* lx : x->getChildWithTagNameIterator ("Lane"))
         {
             const int b = mapSlot (lx->getIntAttribute ("b", -1));

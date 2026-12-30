@@ -30,10 +30,12 @@ public:
     };
     struct Midi { double t; uint8_t b0, b1, b2; };
     struct Tempo { double t, bpm; };
+    struct Run { double t; bool on; };                         // το Play/Stop όλων, όπως το είδαν τα plugins: τα δικά τους sequencers δεν περνούν από το Midi
     static constexpr size_t kMaxMidi = 200000;                 // ανά block
     struct Lane { std::vector<Note> notes; std::vector<Seg> segs; std::vector<Midi> midi; };
     // μια λήψη έξω από το ρολόι: χρόνοι από το 0, τίποτα ανοιχτό (αποθήκευση στο set)
-    struct Data { double length = 0.0; std::vector<Tempo> tempo; std::array<Lane, kBlocks> lanes; };
+    // clock = το beat του ρολογιού στην αρχή της λήψης: ένα sequencer μετράει τη θέση του από εκεί
+    struct Data { double length = 0.0, clock = 0.0; std::vector<Tempo> tempo; std::vector<Run> runs; std::array<Lane, kBlocks> lanes; };
     // κατάσταση της λούπας ενός block στο τέλος κάθε buffer. kind: 0 δεν ακούγεται, 1 γράφεται, 2 παίζει
     struct State { int kind = 0; double a = 0.0, L = 0.0; int key = 0; };
 
@@ -46,11 +48,18 @@ public:
         jump (beat);
         listen = recording || trim;
         if (recording && (! running || std::abs (bpm - lastBpm) > 0.005)) { lastBpm = bpm; tempoNow = true; }
+        if (recording && ! running) runNow = true;
         if (recording == running) { sendTempo (beat); return; }
         running = recording;
         push ({ recording ? (uint8_t) evStart : (uint8_t) evStop, 0, (uint8_t) (trim ? 1 : 0), 0, beat, back, 0.0 });
         if (recording) for (auto& x : last) x = State();
         sendTempo (beat);
+    }
+    // πριν από τα plugins κάθε buffer: τι θα δουν ως Play/Stop
+    void transport (double beat, bool run) noexcept
+    {
+        if (running && (runNow || run != lastRun)) push ({ evRun, 0, (uint8_t) (run ? 1 : 0), 0, beat, 0.0, 0.0 });
+        lastRun = run; runNow = false;
     }
     void noteOn (int b, double beat, int note) noexcept
     {
@@ -102,6 +111,8 @@ public:
     double endBeat() const { return end; }
     int revision() const { return rev; }
     const std::vector<Tempo>& tempoMap() const { return tempo; }
+    const std::vector<Run>& runMap() const { return runs; }
+    double clockAtStart() const { return origin + clock0; }
     double seconds() const { return secondsAt (tempo, origin, end); }
     static double secondsAt (const std::vector<Tempo>& m, double from, double to)
     {
@@ -114,6 +125,7 @@ public:
     {
         Data d; d.length = std::max (0.0, end - origin); d.lanes = lanes;
         for (const auto& q : tempo) d.tempo.push_back ({ std::max (0.0, q.t - origin), q.bpm });
+        d.clock = clockAtStart(); for (const auto& q : runs) d.runs.push_back ({ std::max (0.0, q.t - origin), q.on });
         for (auto& l : d.lanes)
         {
             if (! l.segs.empty() && l.segs.back().open && l.segs.back().rec) l.segs.pop_back();
@@ -127,7 +139,7 @@ public:
     bool restore (Data d)
     {
         if (on) return false;
-        lanes = std::move (d.lanes); tempo = std::move (d.tempo); origin = 0.0; end = std::max (0.0, d.length); ++rev;
+        lanes = std::move (d.lanes); tempo = std::move (d.tempo); runs = std::move (d.runs); clock0 = d.clock; origin = 0.0; end = std::max (0.0, d.length); ++rev;
         return true;
     }
     void clear() { if (! on) restore ({}); }
@@ -151,13 +163,13 @@ public:
     }
 
 private:
-    enum : uint8_t { evStart, evStop, evShift, evOn, evOff, evLoop, evMidi, evTempo };
+    enum : uint8_t { evStart, evStop, evShift, evOn, evOff, evLoop, evMidi, evTempo, evRun };
     struct Ev { uint8_t type, b, n, pad; double beat, x, y; };
     std::vector<Ev> ring;
     std::atomic<uint32_t> wr { 0 }, rd { 0 };
     std::atomic<int> dropped { 0 };
     // audio thread
-    bool running = false, listen = false, tempoNow = false;
+    bool running = false, listen = false, tempoNow = false, lastRun = true, runNow = false;
     double lastBpm = 0.0;
     void sendTempo (double beat) noexcept { if (tempoNow && running) push ({ evTempo, 0, 0, 0, beat, lastBpm, 0.0 }); tempoNow = false; }
     double expected = -1.0e18;
@@ -166,7 +178,8 @@ private:
     // message thread
     std::array<Lane, kBlocks> lanes;
     std::vector<Tempo> tempo;
-    double origin = 0.0, end = 0.0;
+    std::vector<Run> runs;
+    double clock0 = 0.0, origin = 0.0, end = 0.0;
     bool on = false;
     int rev = 0;
 
@@ -198,7 +211,7 @@ private:
             {
                 origin = e.beat - e.x; end = e.beat; on = true;
                 for (auto& x : lanes) { x.segs.clear(); x.notes.clear(); x.midi.clear(); }
-                tempo.clear();
+                tempo.clear(); runs.clear(); clock0 = 0.0;
                 if (e.x > 0.0)   // αυτόματο Rec Audio: η νότα που το ξεκίνησε παίχτηκε λίγο πριν
                     for (const auto& p : pre) if (p.n.t >= origin) lanes[(size_t) p.b].notes.push_back (p.n);
                 if (e.x > 0.0) for (const auto& p : preMidi) if (p.second.t >= origin) lanes[p.first].midi.push_back (p.second);
@@ -234,6 +247,7 @@ private:
                 for (auto& p : pre) { p.n.t += e.x; p.n.e += e.x; }
                 for (auto& p : preMidi) p.second.t += e.x;
                 for (auto& q : tempo) q.t += e.x;
+                for (auto& q : runs) q.t += e.x;
                 break;
             case evOn:
                 if (! on) { hold (e); break; }
@@ -256,6 +270,9 @@ private:
             }
             case evTempo:
                 if (on) tempo.push_back ({ tempo.empty() ? origin : e.beat, e.x });
+                break;
+            case evRun:
+                if (on) runs.push_back ({ runs.empty() ? origin : e.beat, e.n != 0 });
                 break;
             default: break;
         }
