@@ -25,7 +25,9 @@ public:
     // από το χρονόμετρο της οθόνης, ακόμη και όταν φαίνεται άλλη προβολή
     void poll()
     {
+        const bool was = engine.linear.isOn();
         engine.linear.poll (engine.beatPosOut.load(), [this] (int b) { return engine.liveLoopNotes (b); });
+        if (was && ! engine.linear.isOn()) ++engine.changeCount;   // τελείωσε μια λήψη: να σωθεί
         const auto st = engine.recorder.getState();
         if (st == RecorderEngine::State::Recording) seconds = engine.recorder.getElapsedSeconds();
     }
@@ -70,7 +72,7 @@ public:
         g.setColour (rec ? hobby::kRed : panel); g.fillRoundedRectangle (r, 11.0f * q.s);
         const float d = 8.0f * fs;
         g.setColour (rec ? white : hobby::kRed); g.fillEllipse (r.getX() + 24.0f * q.kx - d, r.getCentreY() - d, 2.0f * d, 2.0f * d);
-        const int sec = (int) seconds;
+        const int sec = (int) (rec || take.isOn() ? seconds : take.seconds());
         g.setColour (rec ? white : juce::Colour (0xffe6e0d8)); g.setFont (hobby::makeFont (face, 21.0f * fs).boldened());
         g.drawText (st == RecorderEngine::State::Error ? juce::String ("ERROR") : juce::String (sec / 60) + ":" + juce::String (sec % 60).paddedLeft ('0', 2),
                     r.withTrimmedLeft (44.0f * q.kx), juce::Justification::centredLeft, false);

@@ -2,6 +2,7 @@
 #define main engine_tests_main
 #include "engine_tests.cpp"
 #undef main
+#include "../Source/LinearXml.h"
 
 static const double BPS = 256.0 / 48000.0 * 2.0;   // beats ανά buffer στα 120 bpm
 static double now (Rig& r) { return r.e.beatPosOut.load(); }
@@ -109,10 +110,58 @@ static void t_shift_and_order()
     LinearTake v; for (int i = 0; i < 40000; ++i) v.noteOn (0, i, 60); CHECK (v.droppedEvents() == 40000 - 32768);
 }
 
+// παίζει ξανά το MIDI που κρατήθηκε και το συγκρίνει με ό,τι πήρε πραγματικά το όργανο
+static void t_save_and_midi()
+{
+    std::printf ("αποθήκευση και φόρτωση, το MIDI είναι ό,τι ακούστηκε, αναδιάταξη blocks\n");
+    Rig r; r.add (0, 36, 59); r.add (1, 60, 83); r.e.recorder.setFolder (dir()); r.e.transpose[1] = 5;
+    r.e.setSlot (0, 1, mk (40, 4));
+    recTo (r, true); auto& L = r.e.linear; const size_t n0 = r.fk[0]->ev.size(), n1 = r.fk[1]->ev.size(); const double o = L.originBeat();
+    r.e.pressTile (0, 1); r.on (72); r.step (20); r.off (72); r.run (juce::MidiMessage::pitchWheel (1, 9000)); r.on (74); r.step (9); r.off (74); r.run (juce::MidiMessage::pitchWheel (1, 8192));
+    to (r, o + 9); r.e.tempo = 90.0; to (r, o + 13);
+    {   // στη μέση της εγγραφής: το αντίγραφο είναι κλειστό, η λήψη συνεχίζει
+        juce::XmlElement x ("Set"); linearToXml (L, x); LinearTake q; linearFromXml (q, x, [] (int i) { return i; });
+        CHECK (L.isOn() && ! q.isOn() && eq (q.length(), L.length()) && q.lane (0).segs.size() == 1 && ! q.lane (0).segs[0].open);
+        L.clear(); CHECK (L.lane (0).segs.size() == 1);                 // clear δεν πειράζει λήψη που γράφεται
+    }
+    recTo (r, false);
+    for (int b = 0; b < 2; ++b)
+    {
+        std::vector<Fake::Ev> got; double prev = -1; bool mono = true;
+        for (const auto& m : L.lane (b).midi) { mono = mono && m.t >= prev; prev = m.t; if ((m.b0 & 0xe0) == 0x80) got.push_back ({ m.b1, (m.b0 & 0xf0) == 0x90 && m.b2 > 0 }); }
+        const auto& ev = r.fk[b]->ev; const size_t from = b == 0 ? n0 : n1;
+        CHECK (mono && got.size() > 3 && ev.size() >= from + got.size());
+        bool same = true; for (size_t i = 0; i < got.size() && from + i < ev.size(); ++i) same = same && got[i].note == ev[from + i].note && got[i].on == ev[from + i].on;
+        CHECK (same);
+    }
+    CHECK (L.lane (1).midi[0].b1 == 77 && L.lane (1).notes[0].note == 72);   // το όργανο πήρε μεταφερμένη νότα, η οθόνη δείχνει το πλήκτρο
+    int bend = 0; for (const auto& m : L.lane (1).midi) bend += m.b0 == 0xe0; CHECK (bend == 2);
+    CHECK (L.tempoMap().size() == 2 && eq (L.tempoMap()[1].bpm, 90, 1e-6));
+    CHECK (eq (L.seconds(), 9 * 0.5 + (L.length() - 9) * 60.0 / 90, 0.05));
+
+    juce::XmlElement x ("Set"); linearToXml (L, x);
+    auto re = juce::XmlDocument::parse (x.toString()); CHECK (re != nullptr);
+    LinearTake q; linearFromXml (q, *re, [] (int i) { return i == 0 ? 3 : i; });
+    CHECK (eq (q.length(), L.length(), 1e-3) && eq (q.seconds(), L.seconds(), 1e-2) && eq (q.barOffset(), L.barOffset(), 1e-3));
+    CHECK (q.lane (0).segs.empty() && q.lane (3).segs.size() == L.lane (0).segs.size() && q.lane (1).notes.size() == L.lane (1).notes.size());
+    CHECK (q.lane (3).midi.size() == L.lane (0).midi.size() && q.lane (1).midi.size() == L.lane (1).midi.size());
+    bool ok = true; for (size_t i = 0; i < q.lane (1).midi.size(); ++i) { const auto& a = q.lane (1).midi[i]; const auto& c = L.lane (1).midi[i]; ok = ok && a.b0 == c.b0 && a.b1 == c.b1 && a.b2 == c.b2 && eq (a.t, c.t - L.originBeat(), 1e-3); } CHECK (ok);
+    { const auto& a = q.lane (3).segs[0]; const auto& c = L.lane (0).segs[0]; CHECK (a.first == c.first && eq (a.L, c.L, 1e-6) && eq (a.a, c.a - L.originBeat(), 1e-6) && a.notes.size() == c.notes.size()); }
+    { LinearXmlCache c; juce::XmlElement y1 ("Set"), y2 ("Set"); linearToXml (L, y1, &c); r.on (70); r.off (70); r.step (2); poll (r); linearToXml (L, y2, &c); CHECK (c.rev == L.revision() && y1.isEquivalentTo (&y2, false) && y1.isEquivalentTo (&x, false)); }
+    std::array<int, 12> d; for (int i = 0; i < 12; ++i) d[(size_t) i] = i; d[3] = 1; d[1] = 3; q.permute (d);
+    CHECK (q.lane (1).segs.size() == 1 && q.lane (3).segs.empty());
+    linearFromXml (q, juce::XmlElement ("Set"), [] (int i) { return i; }); CHECK (q.empty() && q.lane (1).segs.empty());   // παλιό set
+    juce::XmlElement none ("Set"); linearToXml (q, none); CHECK (none.getNumChildElements() == 0);
+    // χαλασμένο αρχείο: δεν πέφτει
+    juce::XmlElement bad ("Set"); auto* lb = bad.createNewChildElement ("Linear"); lb->setAttribute ("beats", 8); auto* ln = lb->createNewChildElement ("Lane"); ln->setAttribute ("b", 0);
+    ln->createNewChildElement ("Midi")->addTextElement ("xxxx"); ln->createNewChildElement ("Notes")->addTextElement ("a:b 1:2:3 5"); auto* lo = ln->createNewChildElement ("Loop"); lo->setAttribute ("beats", 0);
+    linearFromXml (q, bad, [] (int i) { return i; }); CHECK (q.lane (0).notes.size() == 1 && q.lane (0).segs.empty() && q.lane (0).midi.empty());
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_free_and_loop(); t_overdub_mute_switch(); t_shift_and_order();
+    t_free_and_loop(); t_overdub_mute_switch(); t_shift_and_order(); t_save_and_midi();
     dir().deleteRecursively();
     std::printf ("%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     std::fflush (stdout); _exit (fails ? 1 : 0);

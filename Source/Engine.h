@@ -1569,7 +1569,7 @@ namespace flow
             }
             blkBps = bpm / (60.0 * sr);
             blkBeat0 = beatPos;
-            linear.begin (blkBeat0, recorder.getState() == RecorderEngine::State::Recording, recorder.isAuto() ? 0.3 * sr * blkBps : 0.0, recorder.isAuto());
+            linear.begin (blkBeat0, recorder.getState() == RecorderEngine::State::Recording, recorder.isAuto() ? 0.3 * sr * blkBps : 0.0, recorder.isAuto(), blkBps * sr * 60.0);
             for (auto* h : { &head, &headAlways }) { h->bpm = bpm; h->ppq = beatPos; h->samples = gs; }
 
             // ---- tap από το κουμπί
@@ -1668,6 +1668,12 @@ namespace flow
                 const juce::int64 tb0 = juce::Time::getHighResolutionTicks();
                 recorder.setTempo (blkBps * sr * 60.0);
                 recorder.recordMidi (b, B.out);   // Rec Audio: τα MIDI του block μπαίνουν στο zip
+                for (const auto mm : B.out)      // Linear: τα ίδια, για να ξαναπαίζει το κομμάτι
+                {
+                    const auto* d = mm.data; const int st = d[0] & 0xf0;
+                    if (mm.numBytes < 2 || mm.numBytes > 3 || st == 0xf0 || st == 0xc0 || (st == 0xb0 && d[1] >= 120)) continue;
+                    linear.midi (b, blkBeat0 + (double) mm.samplePosition * blkBps, d[0], d[1], mm.numBytes > 2 ? d[2] : (juce::uint8) 0);
+                }
                 B.plugin->processBlock (view, B.out);
                 const juce::int64 tb1 = juce::Time::getHighResolutionTicks();
 

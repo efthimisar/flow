@@ -1,0 +1,112 @@
+#pragma once
+// Το κομμάτι του Linear μέσα στο set (<Linear>): η εικόνα (νότες, λούπες) ως κείμενο, το MIDI κάθε οργάνου συμπιεσμένο.
+#include <memory>
+#include <juce_core/juce_core.h>
+#include "LinearTake.h"
+
+namespace flow
+{
+inline juce::String linearMidiToText (const std::vector<LinearTake::Midi>& ev)
+{
+    juce::MemoryOutputStream raw;
+    {
+        juce::GZIPCompressorOutputStream z (raw);
+        for (const auto& m : ev) { z.writeFloat ((float) m.t); z.writeByte ((char) m.b0); z.writeByte ((char) m.b1); z.writeByte ((char) m.b2); }
+    }
+    return juce::Base64::toBase64 (raw.getData(), raw.getDataSize());
+}
+
+inline std::vector<LinearTake::Midi> linearMidiFromText (const juce::String& text)
+{
+    std::vector<LinearTake::Midi> v;
+    juce::MemoryOutputStream raw;
+    if (! juce::Base64::convertFromBase64 (raw, text.trim())) return v;
+    juce::MemoryInputStream in (raw.getData(), raw.getDataSize(), false);
+    juce::GZIPDecompressorInputStream z (in);
+    char q[7];
+    while (v.size() < LinearTake::kMaxMidi && z.read (q, 7) == 7)
+    {
+        juce::MemoryInputStream f (q, 4, false);
+        const float t = f.readFloat();
+        const auto b0 = (uint8_t) q[4];
+        if (std::isfinite (t) && t >= 0.0f && b0 >= 0x80 && b0 < 0xf0) v.push_back ({ (double) t, b0, (uint8_t) (q[5] & 127), (uint8_t) (q[6] & 127) });
+    }
+    return v;
+}
+
+// cache: το έτοιμο στοιχείο, ξαναγράφεται μόνο όταν αλλάζει η λήψη (η αυτόματη αποθήκευση περνά συχνά από εδώ)
+struct LinearXmlCache { int rev = -1; std::unique_ptr<juce::XmlElement> xml; };
+inline void linearToXml (const LinearTake& take, juce::XmlElement& root, LinearXmlCache* cache = nullptr)
+{
+    if (take.length() <= 0.0) return;
+    if (cache != nullptr && cache->xml != nullptr && ! take.isOn() && cache->rev == take.revision()) { root.addChildElement (new juce::XmlElement (*cache->xml)); return; }
+    const auto d = take.snapshot();
+    auto* x = root.createNewChildElement ("Linear");
+    x->setAttribute ("beats", d.length);
+    juce::StringArray tm;
+    for (const auto& q : d.tempo) tm.add (juce::String (q.t, 4) + ":" + juce::String (q.bpm, 4));
+    x->setAttribute ("tempo", tm.joinIntoString (" "));
+    for (int b = 0; b < LinearTake::kBlocks; ++b)
+    {
+        const auto& l = d.lanes[(size_t) b];
+        if (l.notes.empty() && l.segs.empty() && l.midi.empty()) continue;
+        auto* lx = x->createNewChildElement ("Lane");
+        lx->setAttribute ("b", b);
+        juce::StringArray t;
+        for (const auto& n : l.notes) t.add (juce::String (n.t, 3) + ":" + juce::String (n.e - n.t, 3) + ":" + juce::String (n.note));
+        if (! t.isEmpty()) lx->createNewChildElement ("Notes")->addTextElement (t.joinIntoString (" "));
+        for (const auto& s : l.segs)
+        {
+            auto* sx = lx->createNewChildElement ("Loop");
+            sx->setAttribute ("from", s.s); sx->setAttribute ("to", s.e); sx->setAttribute ("anchor", s.a); sx->setAttribute ("beats", s.L);
+            if (s.first) sx->setAttribute ("first", 1);
+            t.clear();
+            for (const auto& n : s.notes) t.add (juce::String (n.t, 3) + ":" + juce::String (n.d, 3) + ":" + juce::String (n.note));
+            sx->addTextElement (t.joinIntoString (" "));
+        }
+        if (! l.midi.empty()) lx->createNewChildElement ("Midi")->addTextElement (linearMidiToText (l.midi));
+    }
+    if (cache != nullptr && ! take.isOn()) { cache->xml = std::make_unique<juce::XmlElement> (*x); cache->rev = take.revision(); }
+}
+
+// mapSlot: όπως στα πλακίδια, παλιά θέση block → νέα (-1 = δεν χωρά). Set χωρίς <Linear>: άδεια γραμμή
+template <typename MapFn>
+inline void linearFromXml (LinearTake& take, const juce::XmlElement& root, MapFn&& mapSlot)
+{
+    LinearTake::Data d;
+    auto triples = [] (const juce::String& text, size_t most, auto&& add)
+    {
+        juce::StringArray tokens; tokens.addTokens (text, " \n\r\t", ""); tokens.removeEmptyStrings();
+        size_t n = 0;
+        for (const auto& t : tokens)
+        {
+            juce::StringArray f; f.addTokens (t, ":", "");
+            if (f.size() == 3 && n++ < most) add (f[0].getDoubleValue(), juce::jmax (0.0, f[1].getDoubleValue()), juce::jlimit (0, 127, f[2].getIntValue()));
+        }
+    };
+    if (auto* x = root.getChildByName ("Linear"))
+    {
+        d.length = juce::jlimit (0.0, 100000.0, x->getDoubleAttribute ("beats", 0.0));
+        juce::StringArray tm; tm.addTokens (x->getStringAttribute ("tempo"), " ", ""); tm.removeEmptyStrings();
+        for (const auto& q : tm) d.tempo.push_back ({ q.upToFirstOccurrenceOf (":", false, false).getDoubleValue(), juce::jlimit (20.0, 999.0, q.fromFirstOccurrenceOf (":", false, false).getDoubleValue()) });
+        for (auto* lx : x->getChildWithTagNameIterator ("Lane"))
+        {
+            const int b = mapSlot (lx->getIntAttribute ("b", -1));
+            if (b < 0 || b >= LinearTake::kBlocks) continue;
+            auto& l = d.lanes[(size_t) b];
+            if (auto* n = lx->getChildByName ("Notes")) triples (n->getAllSubText(), LinearTake::kMaxNotes, [&] (double t, double len, int note) { l.notes.push_back ({ t, t + len, note, false }); });
+            for (auto* sx : lx->getChildWithTagNameIterator ("Loop"))
+            {
+                LinearTake::Seg s;
+                s.s = sx->getDoubleAttribute ("from"); s.e = juce::jmin (d.length, sx->getDoubleAttribute ("to")); s.a = sx->getDoubleAttribute ("anchor"); s.L = sx->getDoubleAttribute ("beats");
+                s.first = sx->getIntAttribute ("first", 0) != 0; s.open = false;
+                if (! (s.L > 0.01) || ! (s.e > s.s) || ! std::isfinite (s.a)) continue;
+                triples (sx->getAllSubText(), 512, [&] (double t, double len, int note) { s.notes.push_back ({ (float) t, (float) len, note }); });
+                l.segs.push_back (std::move (s));
+            }
+            if (auto* m = lx->getChildByName ("Midi")) l.midi = linearMidiFromText (m->getAllSubText());
+        }
+    }
+    take.restore (std::move (d));
+}
+}

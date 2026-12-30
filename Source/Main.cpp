@@ -4,6 +4,7 @@
 #include "Views.h"
 #include "SlotXml.h"
 #include "SessionAudio.h"
+#include "LinearXml.h"
 #include "KeyLights.h"
 #include "JamProbe.h"
 #include "ParamAuto.h"
@@ -2315,6 +2316,7 @@ private:
 
         const int keepScene = currentScene;
         for (int i : ids) removeBlock (i, false);
+        engine.linear.permute (dest);
         for (int i : ids)
         {
             const int ni = dest[(size_t) i];
@@ -5450,6 +5452,7 @@ private:
             }
         }
         flow::slotsToXml (engine, *root, withLoops);   // τα πλακίδια του Loop view
+        if (withLoops) flow::linearToXml (engine.linear, *root, &linearXml);   // το κομμάτι του Linear
 
         auto* master = root->createNewChildElement ("Master");
         for (int k = 0; k < engine.numFx (-1); ++k)
@@ -5493,6 +5496,7 @@ private:
         return pe;
     }
 
+    flow::LinearXmlCache linearXml;
     void clearEverything()
     {
         engine.sceneCancel(); sceneTarget = -1; sceneBuf = flow::SceneData();
@@ -5505,6 +5509,7 @@ private:
         clearFx (-1);
         clearFx (-2);
         engine.audioLoop.clear();
+        engine.linear.clear();
         s88PendReset();
         panelMode = panelInstrument;
         panelIndex = 0;
@@ -5630,6 +5635,7 @@ private:
             }
         }
         flow::slotsFromXml (engine, root, currentScene, mapSlot);   // και τα παλιά sets: οι λούπες των σκηνών 2-3 γίνονται πλακίδια
+        flow::linearFromXml (engine.linear, root, mapSlot);
 
         engine.specialBlock = -1; engine.specialBlock2 = -1;
         engine.mfBlock = -1;

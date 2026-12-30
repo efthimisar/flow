@@ -1,6 +1,7 @@
 #pragma once
 // Linear: τι παίχτηκε όσο έγραφε το Rec Audio. Δύο ειδών περιεχόμενο ανά block:
 //   ελεύθερο παίξιμο = νότες (Note), λούπα = κομμάτι χρόνου (Seg) που δείχνει πού άρχισε, πόσο διαρκεί ο κύκλος και τις νότες του.
+// Αυτά είναι η εικόνα. Δίπλα κρατιέται ακριβώς ό,τι MIDI πήρε κάθε όργανο (Midi: και λούπες, Follow, πετάλι, bend), για να μπορεί το κομμάτι να ξαναπαιχτεί όπως ακούστηκε.
 // Ο audio thread μόνο σπρώχνει μικρά γεγονότα σε ουρά χωρίς κλείδωμα (clock, note, sample). Το poll (message thread) χτίζει τη γραμμή.
 // Μόνο std: δοκιμάζεται χωρίς JUCE. Χρόνος = beats του ρολογιού της Engine.
 #include <array>
@@ -9,6 +10,7 @@
 #include <bitset>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace flow
@@ -26,7 +28,12 @@ public:
         bool rec = false, first = false, open = true;          // γράφεται τώρα · το πρώτο πλακίδιο είναι η ίδια η εγγραφή · παίζει ακόμα
         std::vector<LoopNote> notes;
     };
-    struct Lane { std::vector<Note> notes; std::vector<Seg> segs; };
+    struct Midi { double t; uint8_t b0, b1, b2; };
+    struct Tempo { double t, bpm; };
+    static constexpr size_t kMaxMidi = 200000;                 // ανά block
+    struct Lane { std::vector<Note> notes; std::vector<Seg> segs; std::vector<Midi> midi; };
+    // μια λήψη έξω από το ρολόι: χρόνοι από το 0, τίποτα ανοιχτό (αποθήκευση στο set)
+    struct Data { double length = 0.0; std::vector<Tempo> tempo; std::array<Lane, kBlocks> lanes; };
     // κατάσταση της λούπας ενός block στο τέλος κάθε buffer. kind: 0 δεν ακούγεται, 1 γράφεται, 2 παίζει
     struct State { int kind = 0; double a = 0.0, L = 0.0; int key = 0; };
 
@@ -34,18 +41,26 @@ public:
 
     //==================== audio thread ====================
     // αρχή κάθε buffer: πήρε μπρος ή σταμάτησε το Rec Audio; back = πόσα beats πίσω ανήκουν στη λήψη (μόνο στο αυτόματο Rec Audio)
-    void begin (double beat, bool recording, double back, bool trim) noexcept
+    void begin (double beat, bool recording, double back, bool trim, double bpm = 120.0) noexcept
     {
         jump (beat);
-        if (recording == running) return;
+        listen = recording || trim;
+        if (recording && (! running || std::abs (bpm - lastBpm) > 0.005)) { lastBpm = bpm; tempoNow = true; }
+        if (recording == running) { sendTempo (beat); return; }
         running = recording;
         push ({ recording ? (uint8_t) evStart : (uint8_t) evStop, 0, (uint8_t) (trim ? 1 : 0), 0, beat, back, 0.0 });
         if (recording) for (auto& x : last) x = State();
+        sendTempo (beat);
     }
     void noteOn (int b, double beat, int note) noexcept
     {
         held[(size_t) b].set ((size_t) note);
         push ({ evOn, (uint8_t) b, (uint8_t) note, 0, beat, 0.0, 0.0 });
+    }
+    // ό,τι φεύγει προς το όργανο του block (νότες, CC, bend, πίεση)
+    void midi (int b, double beat, uint8_t b0, uint8_t b1, uint8_t b2) noexcept
+    {
+        if (listen) push ({ evMidi, (uint8_t) b, b0, b1, beat, (double) b2, 0.0 });
     }
     // τέλος κάθε buffer: beat1 = εκεί που έφτασε, next = εκεί που συνεχίζει (διαφέρει όταν η πρώτη λούπα ορίζει το tempo)
     void clock (double beat1, double next) noexcept { expected = beat1; jump (next); }
@@ -66,7 +81,7 @@ public:
     // fetch (block) → οι νότες της λούπας που παίζει τώρα. Επιστρέφει true αν άλλαξε κάτι
     template <typename Fetch> bool poll (double now, Fetch&& fetch)
     {
-        bool any = false;
+        bool any = false; const bool was = on;
         for (;;)
         {
             const uint32_t r = rd.load (std::memory_order_relaxed);
@@ -76,6 +91,7 @@ public:
             apply (e, fetch); any = true;
         }
         if (on) end = std::max (origin, now);
+        any = any && (was || on);           // νότες χωρίς λήψη δεν αλλάζουν τη γραμμή
         if (any) ++rev;
         return any;
     }
@@ -85,6 +101,43 @@ public:
     double originBeat() const { return origin; }
     double endBeat() const { return end; }
     int revision() const { return rev; }
+    const std::vector<Tempo>& tempoMap() const { return tempo; }
+    double seconds() const { return secondsAt (tempo, origin, end); }
+    static double secondsAt (const std::vector<Tempo>& m, double from, double to)
+    {
+        double s = 0.0, t = from, bpm = m.empty() ? 120.0 : m.front().bpm;
+        for (const auto& q : m) { if (q.t >= to) break; if (q.t > t) { s += (q.t - t) * 60.0 / bpm; t = q.t; } bpm = q.bpm; }
+        return s + std::max (0.0, to - t) * 60.0 / bpm;
+    }
+    // αντίγραφο της λήψης ως τώρα, ακόμη και στη μέση της εγγραφής
+    Data snapshot() const
+    {
+        Data d; d.length = std::max (0.0, end - origin); d.lanes = lanes;
+        for (const auto& q : tempo) d.tempo.push_back ({ std::max (0.0, q.t - origin), q.bpm });
+        for (auto& l : d.lanes)
+        {
+            if (! l.segs.empty() && l.segs.back().open && l.segs.back().rec) l.segs.pop_back();
+            for (auto& n : l.notes) { n.t -= origin; n.e = n.open ? d.length : n.e - origin; n.open = false; }
+            for (auto& s : l.segs) { s.s -= origin; s.a -= origin; s.e = s.open ? d.length : s.e - origin; s.open = false; }
+            for (auto& m : l.midi) m.t -= origin;
+        }
+        return d;
+    }
+    // από το set. Όσο γράφει το Rec Audio η λήψη που τρέχει έχει προτεραιότητα
+    bool restore (Data d)
+    {
+        if (on) return false;
+        lanes = std::move (d.lanes); tempo = std::move (d.tempo); origin = 0.0; end = std::max (0.0, d.length); ++rev;
+        return true;
+    }
+    void clear() { if (! on) restore ({}); }
+    // τα blocks άλλαξαν θέση: dest[i] = νέα θέση του i
+    void permute (const std::array<int, kBlocks>& dest)
+    {
+        std::array<Lane, kBlocks> n;
+        for (size_t i = 0; i < lanes.size(); ++i) n[(size_t) dest[i]] = std::move (lanes[i]);
+        lanes = std::move (n); ++rev;
+    }
     const Lane& lane (int b) const { return lanes[(size_t) b]; }
     int droppedEvents() const { return dropped.load(); }
     // πού πέφτουν τα μέτρα: beats από την αρχή της λήψης ως την πρώτη γραμμή μέτρου των λουπών (0 όσο δεν υπάρχει λούπα)
@@ -98,18 +151,21 @@ public:
     }
 
 private:
-    enum : uint8_t { evStart, evStop, evShift, evOn, evOff, evLoop };
+    enum : uint8_t { evStart, evStop, evShift, evOn, evOff, evLoop, evMidi, evTempo };
     struct Ev { uint8_t type, b, n, pad; double beat, x, y; };
     std::vector<Ev> ring;
     std::atomic<uint32_t> wr { 0 }, rd { 0 };
     std::atomic<int> dropped { 0 };
     // audio thread
-    bool running = false;
+    bool running = false, listen = false, tempoNow = false;
+    double lastBpm = 0.0;
+    void sendTempo (double beat) noexcept { if (tempoNow && running) push ({ evTempo, 0, 0, 0, beat, lastBpm, 0.0 }); tempoNow = false; }
     double expected = -1.0e18;
     std::array<State, kBlocks> last {};
     std::array<std::bitset<128>, kBlocks> held {};
     // message thread
     std::array<Lane, kBlocks> lanes;
+    std::vector<Tempo> tempo;
     double origin = 0.0, end = 0.0;
     bool on = false;
     int rev = 0;
@@ -141,10 +197,12 @@ private:
             case evStart:
             {
                 origin = e.beat - e.x; end = e.beat; on = true;
-                for (auto& x : lanes) { x.segs.clear(); x.notes.clear(); }
+                for (auto& x : lanes) { x.segs.clear(); x.notes.clear(); x.midi.clear(); }
+                tempo.clear();
                 if (e.x > 0.0)   // αυτόματο Rec Audio: η νότα που το ξεκίνησε παίχτηκε λίγο πριν
                     for (const auto& p : pre) if (p.n.t >= origin) lanes[(size_t) p.b].notes.push_back (p.n);
-                pre.clear();
+                if (e.x > 0.0) for (const auto& p : preMidi) if (p.second.t >= origin) lanes[p.first].midi.push_back (p.second);
+                pre.clear(); preMidi.clear();
                 break;
             }
             case evStop:
@@ -162,7 +220,7 @@ private:
                     }
                     if (! x.segs.empty()) lastT = std::max (lastT, x.segs.back().e);
                 }
-                if (e.n != 0 && ! loop) end = std::min (end, lastT + 4.0);   // αυτόματο Rec Audio: κόβει κι αυτό την ησυχία στο τέλος
+                if (e.n != 0 && ! loop) { end = std::min (end, lastT + 4.0); for (auto& x : lanes) while (! x.midi.empty() && x.midi.back().t > end) x.midi.pop_back(); }   // αυτόματο Rec Audio: κόβει κι αυτό την ησυχία στο τέλος
                 break;
             }
             case evShift:
@@ -171,8 +229,11 @@ private:
                 {
                     for (auto& n : x.notes) { n.t += e.x; n.e += e.x; }
                     for (auto& s : x.segs) { s.s += e.x; s.e += e.x; s.a += e.x; }
+                    for (auto& m : x.midi) m.t += e.x;
                 }
                 for (auto& p : pre) { p.n.t += e.x; p.n.e += e.x; }
+                for (auto& p : preMidi) p.second.t += e.x;
+                for (auto& q : tempo) q.t += e.x;
                 break;
             case evOn:
                 if (! on) { hold (e); break; }
@@ -185,6 +246,16 @@ private:
                 break;
             case evLoop:
                 if (on) loop (l, e, fetch);
+                break;
+            case evMidi:
+            {
+                const Midi m { e.beat, e.n, e.pad, (uint8_t) e.x };
+                if (on) { if (l.midi.size() < kMaxMidi) l.midi.push_back (m); }
+                else { if (preMidi.size() >= 256) preMidi.erase (preMidi.begin(), preMidi.begin() + 128); preMidi.push_back ({ (size_t) e.b, m }); }
+                break;
+            }
+            case evTempo:
+                if (on) tempo.push_back ({ tempo.empty() ? origin : e.beat, e.x });
                 break;
             default: break;
         }
@@ -233,6 +304,7 @@ private:
     }
 
     struct Pre { uint8_t b; Note n; };
+    std::vector<std::pair<size_t, Midi>> preMidi;
     std::vector<Pre> pre;                          // λίγες νότες πριν από τη λήψη
     void hold (const Ev& e)
     {
