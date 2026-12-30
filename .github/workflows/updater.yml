@@ -1,0 +1,43 @@
+name: Updater test (macOS)
+on:
+  push:
+    branches: [updater]
+    paths: ['tools/update.sh', '.github/workflows/updater.yml']
+  workflow_dispatch:
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait until GitHub serves this version of the script
+        run: |
+          for i in $(seq 40); do
+            curl -fsSL https://raw.githubusercontent.com/efthimisar/flow/updater/tools/update.sh | cmp -s - tools/update.sh && exit 0
+            sleep 10
+          done
+          exit 1
+      - name: First run (as pasted in Terminal)
+        env:
+          UPDATE_ANSWER: 1
+        run: bash < tools/update.sh | tee first.txt
+      - name: Check what was installed
+        run: |
+          VST="$HOME/Library/Audio/Plug-Ins/VST3"
+          grep -q "«Ενημέρωση» 2" first.txt
+          grep -E '\([0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}\)' first.txt
+          ! grep -q "άγνωστη ώρα" first.txt
+          test -x "$HOME/Desktop/Ενημέρωση.command"
+          codesign --verify --deep --strict /Applications/Flow.app
+          for p in "Nektar" "Wave Drum" "Tape Recorder" "MIDI Looper" "MIDI Looper Inst"; do
+            codesign --verify --deep --strict "$VST/$p.vst3"
+            lipo -archs "$VST/$p.vst3/Contents/MacOS/$p" | grep arm64
+          done
+          defaults read /Applications/Flow.app/Contents/Info CFBundleShortVersionString
+      - name: Cancel changes nothing, then update over an old copy, then go back
+        run: |
+          VST="$HOME/Library/Audio/Plug-Ins/VST3"; ICON="$HOME/Desktop/Ενημέρωση.command"
+          echo old > "$VST/Wave Drum.vst3/Contents/MacOS/marker"
+          UPDATE_ANSWER=0 "$ICON" | tee t.txt; grep -q "Ακυρώθηκε" t.txt; test -f "$VST/Wave Drum.vst3/Contents/MacOS/marker"
+          UPDATE_ANSWER=1 "$ICON" | tee t.txt; grep -q "Εγκαταστάθηκαν: *Wave Drum$" t.txt
+          codesign --verify --deep --strict "$VST/Wave Drum.vst3"; test ! -e "$VST/Wave Drum.vst3/Contents/MacOS/marker"
+          ls -R "$HOME/Library/Application Support/Prisma Audio/Update"
