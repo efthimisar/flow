@@ -246,7 +246,16 @@ static juce::String blockFile (int b, const char* ext) { return "Block " + juce:
 juce::var RecorderEngine::buildPaintJson()
 {
     const double sr = juce::jmax (1.0, sampleRate.load());
-    const juce::var info = infoEnd, infoS = infoStart;
+    // A#0 πριν η οθόνη προλάβει να δώσει πληροφορίες: κενά blocks (το var::operator[] σε κάτι που δεν είναι πίνακας έριχνε το Flow)
+    auto full = [] (const juce::var& v)
+    {
+        juce::Array<juce::var> a;
+        const juce::var src = v["blocks"];
+        for (int b = 0; b < kStems; ++b) a.add (b < src.size() ? src[b] : juce::var());
+        auto o = newObj(); setP (o, "blocks", a); setP (o, "flow_version", v["flow_version"]); setP (o, "limiter", v["limiter"]);
+        return o;
+    };
+    const juce::var info = full (infoEnd), infoS = full (infoStart);
     static const char* groupNames[] = { "percussion", "bass_arp", "pads_strings", "keys", "solo", "fx" };
     static const char* seqNames[] = { "auto", "flow", "plugin" };
     (void) seqNames;

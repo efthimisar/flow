@@ -7,6 +7,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "SmartCore.h"
 #include "RecorderEngine.h"
+#include "LinearTake.h"
 #include "LinkBridge.h"
 #include "AudioLoop.h"
 #include <algorithm>
@@ -459,6 +460,7 @@ namespace flow
         struct EditSnap { int n = 0; std::vector<std::vector<LoopEvent>> layers; };
         std::array<std::vector<EditSnap>, numBlocks> editHist;   // αναίρεση επεξεργασίας νοτών λούπας
         RecorderEngine recorder;   // Rec Audio
+        LinearTake linear;         // Linear: οι νότες και οι λούπες της λήψης στη γραμμή του χρόνου
         LinkBridge link;
 
         juce::MidiMessageCollector incoming;  // register this as the MIDI input callback
@@ -1237,6 +1239,59 @@ namespace flow
             ++slotVer;
         }
 
+        // Linear, τέλος κάθε buffer: τι ακούγεται από τη λούπα κάθε block. Μια σιωπηλή (mute, στοπ, block off) δεν γράφεται στη γραμμή
+        void linearSample (double beat1)
+        {
+            linear.clock (beat1, beatPos);
+            for (int b = 0; b < numBlocks; ++b)
+            {
+                const auto& B = blocks[(size_t) b];
+                LinearTake::State st;
+                if (B.plugin != nullptr)
+                {
+                    const unsigned all = (1u << juce::jlimit (0, maxLayers, B.nLayers)) - 1u;
+                    if (B.loopState == loopRec) { st.kind = 1; st.a = B.recStart; }
+                    else if ((B.loopState == loopPlay || B.loopState == loopOver) && B.nLayers > 0 && B.loopBeats > 0.0 && ! B.stopped && ! B.userStopped
+                             && loopsStopped.load() == 0 && blockOff[(size_t) b].load() == 0 && (B.muteMask & all) != all)
+                    {
+                        bool cyc = false; double once = -1.0;   // once / hold: παίζει μία φορά από το layerStart, δεν επαναλαμβάνεται
+                        for (int l = 0; l < B.nLayers; ++l)
+                            if (B.layerMode[(size_t) l] == 0) cyc = true; else once = std::max (once, B.layerStart[(size_t) l]);
+                        if (cyc || once >= 0.0)
+                        {
+                            st.kind = 2; st.a = cyc ? B.loopAnchor : once; st.L = B.loopBeats;
+                            st.key = (B.nLayers << 20) | ((int) (B.muteMask & all) << 8) | liveRow[(size_t) b].load();
+                        }
+                    }
+                }
+                linear.sample (b, beatPos, st, B.sounding);
+            }
+        }
+
+        // οι νότες της λούπας που παίζει τώρα, σε έναν ολόκληρο κύκλο (οι πιο κοντές στρώσεις ξεδιπλώνονται)
+        std::vector<LinearTake::LoopNote> liveLoopNotes (int b)
+        {
+            std::vector<LinearTake::LoopNote> v;
+            const juce::ScopedLock sl (lock);
+            const auto& B = blocks[(size_t) b];
+            for (int l = 0; l < B.nLayers; ++l)
+            {
+                const double L = B.layerBeats[(size_t) l];
+                if (L <= 0.0 || ((B.muteMask >> l) & 1u) != 0) continue;
+                const int reps = B.layerMode[(size_t) l] != 0 ? 1 : juce::jmax (1, (int) std::ceil (B.loopBeats / L - 1.0e-6));
+                for (const auto& e : B.layerEv[(size_t) l])
+                {
+                    if (! e.on || e.isRaw) continue;
+                    double d = L;
+                    for (const auto& o : B.layerEv[(size_t) l])
+                        if (! o.on && ! o.isRaw && o.note == e.note) { double q = o.phase - e.phase; if (q <= 0.0) q += L; d = std::min (d, q); }
+                    for (int k = 0; k < reps && v.size() < 512; ++k)
+                        if (e.phase + k * L < B.loopBeats) v.push_back ({ (float) (e.phase + k * L), (float) d, e.note });
+                }
+            }
+            return v;
+        }
+
         bool getTile (int b, int r, TileInfo& t)
         {
             t.beats = 0.0; t.notes.clear();
@@ -1464,6 +1519,7 @@ namespace flow
             }
             blkBps = bpm / (60.0 * sr);
             blkBeat0 = beatPos;
+            linear.begin (blkBeat0, recorder.getState() == RecorderEngine::State::Recording, recorder.isAuto() ? 0.3 * sr * blkBps : 0.0, recorder.isAuto());
             head.bpm = bpm; head.ppq = beatPos; head.samples = gs;
 
             // ---- tap από το κουμπί
@@ -1701,6 +1757,7 @@ namespace flow
             beatPos = beat1 + pendingBeatShift;
             pendingBeatShift = 0.0;
             beatPosOut = beatPos;
+            linearSample (beat1);
             globalPos += numSamples;
         }
 
@@ -3021,6 +3078,7 @@ private:
                 if (! B.loopOutHeld[o]) B.out.addEvent (juce::MidiMessage::noteOff (1, B.outNote[(size_t) note]), pos);   // την κρατά ακόμα η λούπα: δεν την κόβουμε
             }
             B.sounding.set ((size_t) note, on);
+            if (on) linear.noteOn (b, blkBeat0 + (double) pos * blkBps, note);
 
             if (autoLoop.load() != 0 && B.loopState == loopOff)
             {

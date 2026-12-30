@@ -120,6 +120,9 @@ public:
         loopsView.grid.onRow = [this] (int r) { launchRow (r); };
         loopsView.grid.onTile = [this] (int b) { if (b != selected) selectBlock (b); };
         loopsView.grid.onSet = [this] (int i) { if (i != engine.activeSet.load()) { engine.activeSet = i; ++engine.setChangeCount; saveNow(); } };
+        loopsView.linear.blockName = loopsView.grid.blockName;
+        loopsView.linear.onSet = loopsView.grid.onSet;
+        loopsView.linear.onRec = [this] { engine.recorder.pressButton(); };
         undoTile.onClick = [this] { if (learnClick (flow::ctlUndo)) return; if (isActive (selected)) engine.pressUndo (selected); };
         stopTile.onClick = [this] { if (learnClick (flow::ctlStop)) return; if (isActive (selected)) engine.pressStop (selected); };
         tapeTile.onClick = [this] { if (learnClick (flow::ctlTape)) return; engine.pressPlayStop(); };
@@ -6255,6 +6258,7 @@ private:
         updateToolLamps();
         knobTick();
 
+        loopsView.linear.poll();
         loopsView.repaintDynamic();
         keyboardView.repaint();
     }
@@ -6559,7 +6563,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.75"; }
+    const String getApplicationVersion() override { return "0.90.76"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

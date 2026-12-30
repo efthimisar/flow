@@ -4,6 +4,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Engine.h"
 #include "LoopGrid.h"
+#include "LinearView.h"
 #include "HobbyStyle.h"
 
 // μετρά πόση ώρα παίρνει ένα paint και γράφει στο Flow-log.txt όσα καρέ ξεπερνούν τα 25 ms (το πολύ ένα μήνυμα ανά δευτερόλεπτο)
@@ -508,7 +509,7 @@ class LoopsView : public Component, public TooltipClient
 {
 public:
     LoopsView (flow::Engine& e, const int& sel, Typeface::Ptr face)
-        : grid (e), engine (e), selected (sel), typeface (face), tempoBox (e, face), tapDot (e), list (face)
+        : grid (e), linear (e), engine (e), selected (sel), typeface (face), tempoBox (e, face), tapDot (e), list (face)
     {
         addChildComponent (list);
         addChildComponent (tempoBox);
@@ -547,9 +548,10 @@ public:
     std::function<void (int, bool)> onOrbTouch;
     std::function<void()> onOrbClearMotion, onOrbImage, onOrbImageClear;
     // Προβολές της οθόνης: ένα κουμπί πάνω δεξιά δείχνει τη ΜΙΑ ή την ΑΛΛΗ. Νέα προβολή = μία θέση στο enum, ένα σύμβολο στο paintViewSwitch, ένα case στο paint.
-    enum View { viewPerformance = 0, viewLoop, numViews };
+    enum View { viewPerformance = 0, viewLoop, viewLinear, numViews };
     int view = viewPerformance;
     flow::LoopGrid grid;
+    flow::LinearView linear;
     std::function<void (int)> onView;
     void setView (int v)
     {
@@ -847,6 +849,12 @@ public:
         {
             tipZones.clear(); hot.clear(); metroSliderRect = {};
             grid.paint (g, getLocalBounds(), typeface, blockLight, hot);
+        }
+        else if (view == viewLinear)
+        {
+            tipZones.clear(); hot.clear(); metroSliderRect = {};
+            linear.paint (g, getLocalBounds(), typeface, blockLight, hot);
+            tipZones.push_back ({ flow::LinearView::recRect (flow::LoopGrid::geo (getLocalBounds())), "Rec Audio and Linear: start / stop, same as key A#0" });
         }
         else paintHome (g);
         paintViewSwitch (g);
@@ -1280,7 +1288,7 @@ public:
         const float s = homeGeom().s, cw = 35.0f * s, ch = 26.0f * s, pad = 2.5f * s;
         const Rectangle<float> box ((float) getWidth() - 21.0f * s - cw * (float) numViews - 2.0f * pad, 12.0f * s, cw * (float) numViews + 2.0f * pad, ch + 2.0f * pad);
         g.setColour (Colour (0xff3a332e)); g.fillRoundedRectangle (box, 8.0f * s);
-        static const char* tips[numViews] { "Performance", "Loop view" };
+        static const char* tips[numViews] { "Performance", "Loop view", "Linear" };
         for (int i = 0; i < numViews; ++i)
         {
             const Rectangle<float> r (box.getX() + pad + cw * (float) i, box.getY() + pad, cw, ch);
@@ -1292,6 +1300,11 @@ public:
             else if (i == viewLoop)
                 for (int k = 0; k < 9; ++k)
                     g.fillRoundedRectangle (c.x + ((float) (k % 3) - 1.0f) * 5.1f * s - 1.9f * s, c.y + ((float) (k / 3) - 1.0f) * 5.1f * s - 1.9f * s, 3.8f * s, 3.8f * s, 0.8f * s);
+            else   // τρεις γραμμές, η καθεμία αρχίζει αλλού
+            {
+                static const float ln[3][3] { { -7.5f, -6.0f, 9.0f }, { -3.8f, -1.5f, 11.3f }, { -7.5f, 3.0f, 6.8f } };
+                for (auto& q : ln) g.fillRoundedRectangle (c.x + q[0] * s, c.y + q[1] * s, q[2] * s, 3.0f * s, 1.1f * s);
+            }
             hot.insert (hot.begin(), { r.expanded (0.0f, 7.0f * s), [this, i] { if (onView) onView (i); else setView (i); } });
             tipZones.push_back ({ r, String (tips[i]) });
         }
