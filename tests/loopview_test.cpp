@@ -1,0 +1,175 @@
+// Headless tests για τα πλακίδια του Loop view (Engine: pressTile, launchRow, pressRec, σκηνές). Χρησιμοποιεί το Rig του engine_tests.cpp.
+#define main engine_tests_main
+#include "engine_tests.cpp"
+#undef main
+#include "../Source/SlotXml.h"
+
+static const double BPS = 256.0 / 48000.0 * 2.0;   // beats ανά buffer στα 120 bpm
+
+static LoopSlot mk (int note, double beats)
+{
+    LoopSlot x; x.nLayers = 1; x.beats = beats; x.lbeats[0] = beats;
+    for (int i = 0; i < (int) beats; ++i) { x.layers[0].push_back ({ (double) i, true, note, 100 }); x.layers[0].push_back ({ i + 0.5, false, note, 0 }); }
+    return x;
+}
+static double now (Rig& r) { return r.e.beatPosOut.load(); }
+static void to (Rig& r, double beat) { while (now (r) < beat) r.step (1); }
+static int hung (Fake* f) { std::map<int, int> h; for (auto& e : f->ev) h[e.note] = e.on ? 1 : 0; int n = 0; for (auto& x : h) n += x.second; return n; }
+static int row (Rig& r, int b) { return r.e.liveRow[(size_t) b].load(); }
+
+static void t_launch()
+{
+    std::printf ("πλακίδιο: πρώτο αμέσως, επόμενο στο μέτρο, οι άλλες στήλες συνεχίζουν, καμία νότα δεν κολλάει\n");
+    Rig r; r.add (0, 36, 59); r.add (1, 60, 83);
+    r.e.setSlot (0, 1, mk (40, 4)); r.e.setSlot (0, 2, mk (45, 8)); r.e.setSlot (1, 1, mk (70, 4));
+    to (r, 1.3);
+    r.e.pressTile (0, 1); r.step (2);
+    CHECK (row (r, 0) == 1);
+    CHECK (r.fk[0]->ons (40) == 1);                                   // η πρώτη νότα της λούπας δεν χάνεται
+    const double a = r.e.blocks[0].loopAnchor;
+    r.e.pressTile (1, 1); r.step (2);
+    CHECK (row (r, 1) == 0 && r.e.rowPend[1].load() == 1);            // περιμένει
+    to (r, a + 4.0 + 2 * BPS);
+    CHECK (row (r, 1) == 1 && r.fk[1]->ons (70) == 1);
+    CHECK (std::abs (r.e.blocks[1].loopAnchor - (a + 4.0)) < 1e-9);   // ακριβώς στο μέτρο
+    to (r, a + 5.2);
+    r.e.pressTile (0, 2);
+    to (r, a + 7.9); CHECK (row (r, 0) == 1);
+    const int n70 = r.fk[1]->ons (70);
+    to (r, a + 8.0 + 2 * BPS);
+    CHECK (row (r, 0) == 2 && r.fk[0]->ons (45) == 1);
+    CHECK (r.e.tileHasLoop (0, 1));                                   // η παλιά φυλάχτηκε
+    to (r, a + 8.7);
+    CHECK (r.fk[1]->ons (70) == n70 + 1);
+    CHECK (hung (r.fk[0]) == 0 && hung (r.fk[1]) == 0);
+    const int n40 = r.fk[0]->ons (40);
+    to (r, a + 16.1); CHECK (r.fk[0]->ons (40) == n40);
+    r.e.pressTile (0, 2); r.step (1); r.e.pressTile (0, 2); r.step (1);   // στοπ και ακύρωση
+    to (r, a + 21.0); CHECK (! r.e.blocks[0].stopped);
+    r.e.pressTile (0, 2); to (r, a + 25.0);
+    CHECK (r.e.blocks[0].stopped && ! r.e.blocks[1].stopped);
+    r.e.pressTile (0, 2); to (r, a + 28.0 + 2 * BPS);
+    CHECK (! r.e.blocks[0].stopped && std::abs (r.e.blocks[0].loopAnchor - (a + 28.0)) < 1e-9);
+}
+
+static void t_cut_long_note()
+{
+    std::printf ("αλλαγή ενώ κρατιέται νότα: το note-off φτάνει στο plugin (και στην αλλαγή σκηνής)\n");
+    for (int scene = 0; scene < 2; ++scene)
+    {
+        Rig r; r.add (0, 36, 59);
+        LoopSlot x; x.nLayers = 1; x.beats = 8; x.lbeats[0] = 8; x.layers[0] = { { 0.0, true, 40, 100 }, { 7.9, false, 40, 0 } };
+        r.e.setSlot (0, 1, x); r.e.setSlot (0, 2, mk (45, 4));
+        r.e.pressTile (0, 1); r.step (3);
+        CHECK (hung (r.fk[0]) == 1);
+        SceneData sd; sd.b[0].vol = 0.5f;
+        if (scene) { r.e.sceneIndexReq = 2; CHECK (r.e.sceneRequestSwap (&sd)); } else r.e.pressTile (0, 2);
+        to (r, scene ? 17.0 : 5.0);
+        CHECK (row (r, 0) == 2);
+        CHECK (r.fk[0]->offs (40) >= 1);
+        if (scene) CHECK (std::abs (r.e.volPos[0].load() - 0.5f) < 1e-6);
+    }
+}
+
+static void t_record_pad()
+{
+    std::printf ("άδειο πλακίδιο: άσπρο, το Rec MIDI loop (πετάλι) γράφει εκεί, δεύτερο πάτημα κλείνει και παίζει\n");
+    Rig r; r.add (0, 36, 59); r.add (1, 60, 83);
+    r.e.pressTile (0, 3);
+    CHECK (r.e.padBlock.load() == 0 && r.e.padRow.load() == 3);
+    r.on (70); r.off (70);                                            // έπαιξα άλλο block: το πετάλι πάει παρ' όλα αυτά στο άσπρο
+    r.e.pressRec (true); r.step (2);
+    CHECK (row (r, 0) == 3 && r.e.loopStateOut[0].load() == loopRec);
+    CHECK (r.e.padBlock.load() == -1 && r.e.loopStateOut[1].load() == loopOff);
+    r.on (40); r.step (20); r.off (40);
+    const double st = r.e.blocks[0].recStart;
+    to (r, st + 3.0); r.e.pressRec (true); to (r, st + 4.2);
+    CHECK (r.e.loopStateOut[0].load() == loopPlay && r.e.tileHasLoop (0, 3));
+    CHECK (std::abs (r.e.blocks[0].loopBeats - 4.0) < 1e-9);
+    // νέο πλακίδιο στην ίδια στήλη ενώ παίζει: περιμένει το μέτρο, η παλιά μένει στη θέση της
+    r.e.pressTile (0, 4); r.e.pressTile (0, 4); r.step (2);
+    CHECK (row (r, 0) == 3 && r.e.rowPendRec[0].load() == 1);
+    to (r, st + 8.0 + 3 * BPS);
+    CHECK (row (r, 0) == 4 && r.e.loopStateOut[0].load() == loopRec && r.e.tileHasLoop (0, 3));
+    r.on (42); r.step (10); r.off (42);
+    to (r, r.e.blocks[0].recStart + 3.0); r.e.pressTile (0, 4); to (r, r.e.blocks[0].recStart + 4.5);   // κλείνει με το ίδιο πλακίδιο
+    CHECK (r.e.loopStateOut[0].load() == loopPlay && r.e.tileHasLoop (0, 4));
+    // χωρίς άσπρο πλακίδιο: όπως πριν, overdub στο block που έπαιξες
+    r.on (41); r.off (41); r.e.pressRec (true); r.step (3);
+    CHECK (r.e.loopStateOut[0].load() == loopOver && row (r, 0) == 4);
+    r.e.pressRec (true); to (r, now (r) + 5.0);
+    CHECK (r.e.loopStateOut[0].load() == loopPlay);
+    // αλλαγή πλακιδίου ενώ γράφει: κλείνει και κρατιέται
+    r.e.pressTile (0, 5); r.e.pressRec (true); to (r, now (r) + 5.0);
+    r.on (43); r.step (10); r.off (43);
+    CHECK (row (r, 0) == 5);
+    r.e.pressTile (0, 3); to (r, now (r) + 9.0);
+    CHECK (row (r, 0) == 3 && r.e.tileHasLoop (0, 5) && r.e.tileHasLoop (0, 4));
+    CHECK (hung (r.fk[0]) <= 1);
+}
+
+static void t_rows()
+{
+    std::printf ("σειρά: μπαίνουν όλες μαζί, άδεια στήλη σταματά, ▶ στην ίδια σκηνή ξαναφέρνει τη σειρά\n");
+    Rig r; for (int b = 0; b < 3; ++b) r.add (b, 36 + 12 * b, 47 + 12 * b);
+    r.e.setSlot (0, 1, mk (40, 4)); r.e.setSlot (1, 1, mk (50, 8)); r.e.setSlot (2, 2, mk (60, 4));
+    r.e.pressTile (2, 2); r.step (3);
+    SceneData sd; r.e.sceneIndexReq = 1; r.e.sceneRequestSwap (&sd);
+    to (r, 17.0);
+    CHECK (row (r, 0) == 1 && row (r, 1) == 1 && row (r, 2) == 1);
+    CHECK (r.e.loopStateOut[2].load() == loopOff && r.e.tileHasLoop (2, 2));
+    CHECK (std::abs (r.e.blocks[0].loopAnchor - r.e.blocks[1].loopAnchor) < 1e-9);
+    r.e.pressTile (2, 2); r.e.pressTile (0, 1); to (r, 25.0);
+    CHECK (row (r, 2) == 2 && r.e.blocks[0].stopped);
+    r.e.launchRow (1); to (r, 33.0);
+    CHECK (! r.e.blocks[0].stopped && r.e.blocks[2].stopped && ! r.e.blocks[1].stopped);
+    r.e.loopsStopped = 1; r.step (2);
+    r.e.pressTile (2, 2); r.step (3);                                  // όλα σταματημένα: μπαίνει αμέσως, οι άλλες μένουν σταματημένες
+    CHECK (! r.e.blocks[2].stopped && r.e.blocks[0].stopped && r.e.blocks[1].stopped);
+    TileInfo t; CHECK (r.e.getTile (1, 1, t) && t.notes.size() == 8 && t.beats == 8.0);
+    r.e.clearSlots (0); CHECK (! r.e.slotFull[0][1].load());
+}
+
+static void t_scene_from_stop()
+{
+    std::printf ("όλες σταματημένες: ▶ σειράς ξεκινά τη νέα γραμμή\n");
+    Rig r; r.add (0, 36, 59); r.add (1, 60, 83);
+    r.e.setSlot (0, 0, mk (40, 4)); r.e.setSlot (0, 1, mk (45, 4)); r.e.setSlot (1, 1, mk (70, 4));
+    r.e.loopsStopped = 1; r.step (2);
+    SceneData sd; r.e.sceneGridBars = 1; r.e.scenePlay = 1; r.e.sceneIndexReq = 1; r.e.sceneRequestSwap (&sd);
+    to (r, now (r) + 6.0);
+    CHECK (row (r, 0) == 1 && ! r.e.blocks[0].stopped && r.fk[0]->ons (45) > 0 && r.fk[1]->ons (70) > 0);
+}
+
+static void t_xml()
+{
+    std::printf ("set: αποθήκευση και φόρτωση πλακιδίων, παλιό set με λούπες στις σκηνές\n");
+    auto id = [] (int s) { return s; };
+    auto pa = std::make_unique<Engine>(), pc = std::make_unique<Engine>(); auto& a = *pa; auto& c = *pc;
+    auto L = mk (40, 8); L.nLayers = 2; L.lbeats[1] = 4.0; L.lmode[1] = 1; L.mute = 2; L.layers[1] = { { 0.25, true, 50, 90 }, { 1.0, true, 176, 1, true, 64 } };
+    a.setSlot (0, 5, L); a.setSlot (7, 1, mk (60, 4)); a.liveRow[0] = 3; a.liveRow[7] = 2;
+    juce::XmlElement x ("FlowSet"); slotsToXml (a, x, true);
+    auto back = juce::parseXML (x.toString());
+    c.setSlot (4, 4, mk (1, 4));                               // ό,τι υπήρχε πριν φεύγει
+    slotsFromXml (c, *back, 0, id);
+    LoopSlot q;
+    CHECK (c.liveRow[0].load() == 3 && c.liveRow[7].load() == 2 && c.liveRow[1].load() == 0 && ! c.slotFull[4][4].load());
+    CHECK (c.getSlot (0, 5, q) && q.nLayers == 2 && q.beats == 8.0 && q.lbeats[1] == 4.0 && q.lmode[1] == 1 && q.mute == 2);
+    CHECK (q.layers[0].size() == 16 && q.layers[1].size() == 2 && q.layers[1][1].isRaw && q.layers[1][1].d2 == 64);
+    CHECK (c.getSlot (7, 1, q) && q.layers[0][0].note == 60);
+    juce::XmlElement x2 ("FlowSet"); slotsToXml (c, x2, true);
+    CHECK (x2.toString() == x.toString());
+    auto old = juce::parseXML ("<FlowSet><Scenes current=\"1\"><Scene idx=\"0\"><B s=\"0\" vol=\"0.5\"><Loop beats=\"4.0\" anchor=\"0\" layerBeats=\"4.0\" layerMode=\"0\" mute=\"0\"><Layer>0.0:1:40:100 0.5:0:40:0</Layer></Loop></B><B s=\"14\"><Loop beats=\"8\"><Layer>0.0:1:41:100</Layer></Loop></B></Scene><Scene idx=\"2\"><B s=\"3\"/></Scene></Scenes></FlowSet>");
+    slotsFromXml (c, *old, 1, [] (int s) { return s == 14 ? 9 : s < 12 ? s : -1; });
+    CHECK (c.getSlot (0, 0, q) && q.layers[0].size() == 2 && q.beats == 4.0);
+    CHECK (c.getSlot (9, 0, q) && q.lbeats[0] == 8.0);
+    CHECK (c.liveRow[0].load() == 1 && ! c.slotFull[0][5].load() && ! c.slotFull[3][2].load());
+}
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    t_launch(); t_cut_long_note(); t_record_pad(); t_rows(); t_scene_from_stop(); t_xml();
+    std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
+    return fails ? 1 : 0;
+}

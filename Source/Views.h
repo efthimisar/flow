@@ -3,6 +3,7 @@
 #include "OrbShapes.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Engine.h"
+#include "LoopGrid.h"
 #include "HobbyStyle.h"
 
 // μετρά πόση ώρα παίρνει ένα paint και γράφει στο Flow-log.txt όσα καρέ ξεπερνούν τα 25 ms (το πολύ ένα μήνυμα ανά δευτερόλεπτο)
@@ -507,7 +508,7 @@ class LoopsView : public Component, public TooltipClient
 {
 public:
     LoopsView (flow::Engine& e, const int& sel, Typeface::Ptr face)
-        : engine (e), selected (sel), typeface (face), tempoBox (e, face), tapDot (e), list (face)
+        : grid (e), engine (e), selected (sel), typeface (face), tempoBox (e, face), tapDot (e), list (face)
     {
         addChildComponent (list);
         addChildComponent (tempoBox);
@@ -545,6 +546,18 @@ public:
     std::function<void (int, Point<float>)> onOrbMove;      // γωνία, θέση (-1..1) μέσα στον orb
     std::function<void (int, bool)> onOrbTouch;
     std::function<void()> onOrbClearMotion, onOrbImage, onOrbImageClear;
+    // Προβολές της οθόνης: ένα κουμπί πάνω δεξιά δείχνει τη ΜΙΑ ή την ΑΛΛΗ. Νέα προβολή = μία θέση στο enum, ένα σύμβολο στο paintViewSwitch, ένα case στο paint.
+    enum View { viewPerformance = 0, viewLoop, numViews };
+    int view = viewPerformance;
+    flow::LoopGrid grid;
+    std::function<void (int)> onView;
+    void setView (int v)
+    {
+        v = jlimit (0, (int) numViews - 1, v);
+        if (v == view) return;
+        view = v;
+        resized(); repaint();
+    }
     void setOrbMode (bool on)
     {
         if (on == orbMode) return;
@@ -598,7 +611,7 @@ public:
     void setSetItems (std::vector<SetItem> s) { setItems = std::move (s); if (menuOpen) repaint(); }
     void mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& wd) override
     {
-        if (! menuOpen && ! orbMode && ! list.isVisible() && std::abs (wd.deltaY) > 0.0f)
+        if (! menuOpen && ! orbMode && view == viewPerformance && ! list.isVisible() && std::abs (wd.deltaY) > 0.0f)
         {
             const int c = orbRingAt (e.position);
             if (c >= 0)
@@ -830,7 +843,13 @@ public:
     {
         PaintTimer pt ("loops", g.getClipBounds().getWidth(), g.getClipBounds().getHeight());
         if (orbMode) { hot.clear(); tipZones.clear(); paintOrb (g); return; }
-        paintHome (g);
+        if (view == viewLoop)
+        {
+            tipZones.clear(); hot.clear(); metroSliderRect = {};
+            grid.paint (g, getLocalBounds(), typeface, blockLight, hot);
+        }
+        else paintHome (g);
+        paintViewSwitch (g);
         return;
         const int w = getWidth();
         const int axisBars = engine.axisBarsOut.load();
@@ -1200,7 +1219,7 @@ public:
 
     void repaintDynamic()
     {
-        if (menuOpen || orbMode || list.isVisible()) { repaint(); return; }
+        if (menuOpen || orbMode || list.isVisible() || view != viewPerformance) { repaint(); return; }
         const int sel = selected;
         const bool valid = sel >= 0 && sel < flow::numBlocks && engine.active[(size_t) sel].load() != 0;
         auto q = [] (float v) { return (int64) std::lround (v * 200.0f); };
@@ -1254,6 +1273,28 @@ public:
     {
         static const char* nm[12] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
         return String (nm[((root % 12) + 12) % 12]) + (type == 1 ? "m" : "");
+    }
+
+    void paintViewSwitch (Graphics& g)
+    {
+        const float s = homeGeom().s, cw = 35.0f * s, ch = 26.0f * s, pad = 2.5f * s;
+        const Rectangle<float> box ((float) getWidth() - 21.0f * s - cw * (float) numViews - 2.0f * pad, 12.0f * s, cw * (float) numViews + 2.0f * pad, ch + 2.0f * pad);
+        g.setColour (Colour (0xff3a332e)); g.fillRoundedRectangle (box, 8.0f * s);
+        static const char* tips[numViews] { "Performance", "Loop view" };
+        for (int i = 0; i < numViews; ++i)
+        {
+            const Rectangle<float> r (box.getX() + pad + cw * (float) i, box.getY() + pad, cw, ch);
+            const bool on = i == view;
+            if (on) { g.setColour (Colour (0xfff3f4f6)); g.fillRoundedRectangle (r, 6.5f * s); }
+            g.setColour (on ? Colour (0xff262220) : Colour (0xff968e86));
+            const auto c = r.getCentre();
+            if (i == viewPerformance) g.drawEllipse (c.x - 6.5f * s, c.y - 6.5f * s, 13.0f * s, 13.0f * s, 2.3f * s);
+            else if (i == viewLoop)
+                for (int k = 0; k < 9; ++k)
+                    g.fillRoundedRectangle (c.x + ((float) (k % 3) - 1.0f) * 5.1f * s - 1.9f * s, c.y + ((float) (k / 3) - 1.0f) * 5.1f * s - 1.9f * s, 3.8f * s, 3.8f * s, 0.8f * s);
+            hot.insert (hot.begin(), { r.expanded (0.0f, 7.0f * s), [this, i] { if (onView) onView (i); else setView (i); } });
+            tipZones.push_back ({ r, String (tips[i]) });
+        }
     }
 
     void paintHome (Graphics& g)
@@ -1857,6 +1898,7 @@ public:
         }
         for (auto& h : hot)
             if (h.first.contains (e.position)) { auto fn = h.second; fn(); repaint(); return; }
+        if (view != viewPerformance) return;
         // δαχτυλίδια γύρω από τον orb: πάτημα = επιλογή ring (σχέδιο με scroll, ταχύτητα με Shift+scroll)
         { const int rc = orbRingAt (e.position); if (rc >= 0) { if (onOrbRing) onOrbRing (rc); repaint (orbRect()); return; } }
         for (int c = 0; c < 4; ++c)

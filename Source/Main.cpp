@@ -2,6 +2,7 @@
 // Prisma Audio
 
 #include "Views.h"
+#include "SlotXml.h"
 #include "KeyLights.h"
 #include "JamProbe.h"
 #include "ParamAuto.h"
@@ -111,11 +112,14 @@ public:
         recTile.onClick  = [this]
         {
             if (learnClick (flow::ctlRec)) return;
-            const int b = engine.recTarget (false);
-            if (b < 0) return;
-            if (engine.loopStateOut[(size_t) b].load() == flow::loopPlay && engine.loopLayersOut[(size_t) b].load() >= flow::maxOverdubLayers) return;   // μέχρι 3 στρώματα
-            engine.pressMain (b);
+            engine.pressRec (false);   // άσπρο πλακίδιο του Loop view, αλλιώς το επιλεγμένο block
         };
+        loopsView.onView = [this] (int v) { loopsView.setView (v); if (auto* us = properties.getUserSettings()) us->setValue ("view", v); };
+        loopsView.grid.blockName = [this] (int b) { auto* p = engine.getPlugin (b); return p != nullptr ? p->getName() : String(); };
+        loopsView.grid.pendingRow = [this] { return sceneTarget; };
+        loopsView.grid.onRow = [this] (int r) { launchRow (r); };
+        loopsView.grid.onTile = [this] (int b) { if (b != selected) selectBlock (b); };
+        loopsView.grid.onSet = [this] (int i) { if (i != engine.activeSet.load()) { engine.activeSet = i; ++engine.setChangeCount; saveNow(); } };
         undoTile.onClick = [this] { if (learnClick (flow::ctlUndo)) return; if (isActive (selected)) engine.pressUndo (selected); };
         stopTile.onClick = [this] { if (learnClick (flow::ctlStop)) return; if (isActive (selected)) engine.pressStop (selected); };
         tapeTile.onClick = [this] { if (learnClick (flow::ctlTape)) return; engine.pressPlayStop(); };
@@ -282,6 +286,7 @@ public:
 
         windowSizeMode = jlimit (0, 3, settings->getIntValue ("windowSize", 1));
         autoOrbImage();   // νέο (άδειο) set: τυχαία εικόνα από το φάκελο Music/Flow/Orb, αν υπάρχει
+        loopsView.setView (settings->getIntValue ("view", 0));
         loopsView.setOrbMode (false);   // η κύρια οθόνη δείχνει πάντα: loop του block, orb, Smart + Follow
 
         const String savedFolder = settings->getValue ("tapeFolder");
@@ -461,9 +466,9 @@ private:
     }
 
     //==========================================================================
-    // σκηνές 1, 2 και 3 (κύκλος): ρυθμίσεις και λούπες κάθε block. Plugins και ζώνες δεν αλλάζουν. Η σκηνή που ισχύει ζει στην engine·
+    // σκηνές 1-8 = οι γραμμές του Loop view. Εδώ ζουν οι ρυθμίσεις κάθε block, οι λούπες ζουν στα πλακίδια της engine. Το S88 γυρίζει μόνο τις πρώτες 3. Plugins και ζώνες δεν αλλάζουν. Η σκηνή που ισχύει ζει στην engine·
     // η άλλη φυλάσσεται εδώ. Η αλλαγή γίνεται στο επόμενο μέτρο από το thread ήχου (flow::Engine::sceneProcess).
-    static constexpr int kScenes = 3;
+    static constexpr int kScenes = flow::numRows, s88Scenes = 3;
     std::array<flow::SceneData, (size_t) kScenes> scenes;
     flow::SceneData sceneBuf;       // το αντίγραφο που παραδίδεται στην engine· μετά την αλλαγή περιέχει την προηγούμενη κατάσταση
     int currentScene = 0;           // 0 = σκηνή 1, 1 = σκηνή 2, 2 = σκηνή 3
@@ -495,17 +500,34 @@ private:
         d.saved = true;
     }
 
-    void requestScene (int i)
+    // bars: κάθε πόσα μέτρα επιτρέπεται η αλλαγή. S88 = φράση 4 μέτρων, ▶ του Loop view = επόμενο μέτρο, όπως τα πλακίδια
+    void requestScene (int i, int bars = 4)
     {
         if (i < 0 || i >= kScenes || i == currentScene || sceneTarget >= 0) return;
         if (! scenes[(size_t) i].saved) sceneSettingsFromLive (scenes[(size_t) i]);
         sceneBuf = scenes[(size_t) i];
-        sceneBuf.prepare();
         engine.sceneIndexReq = i;
+        engine.sceneGridBars = bars;
+        engine.scenePlay = bars == 1 ? 1 : 0;
         if (! engine.sceneRequestSwap (&sceneBuf)) return;
         sceneTarget = i;
         sceneReqMs = Time::getMillisecondCounter();
         flow::flowLog ("scene: request " + String (currentScene + 1) + " -> " + String (i + 1));
+    }
+
+    // ▶ 1-8 στο Loop view. Δεύτερο πάτημα πριν το μέτρο = ακύρωση, άλλη γραμμή = αλλάζει στόχο
+    void launchRow (int r)
+    {
+        if (sceneTarget >= 0)
+        {
+            const bool same = sceneTarget == r;
+            engine.sceneCancel();
+            if (engine.sceneDone.load() != sceneSeenDone) pollScene();   // πρόλαβε να γίνει
+            else sceneTarget = -1;
+            if (same) return;
+        }
+        if (r == currentScene) engine.launchRow (r);
+        else requestScene (r, 1);
     }
 
     // καλείται από το timer: ολοκλήρωση ή ακύρωση της αλλαγής
@@ -541,16 +563,10 @@ private:
         refreshAll();
     }
 
-    // block που σβήστηκε: η άλλη σκηνή δεν κρατά λούπα γι' αυτό
+    // block που σβήστηκε: δεν μένουν λούπες του στα πλακίδια
     void sceneForgetBlock (int b)
     {
-        if (b < 0 || b >= flow::numBlocks) return;
-        for (auto& sc : scenes)
-        {
-            auto& x = sc.b[(size_t) b];
-            x.nLayers = 0; x.beats = 0.0; x.anchor = 0.0; x.mute = 0;
-            for (auto& l : x.layers) l.clear();
-        }
+        if (b >= 0 && b < flow::numBlocks) engine.clearSlots (b);
     }
 
     void toggleBlockOff (int b)
@@ -1240,7 +1256,7 @@ private:
             flow::flowLog ("S88 button " + String (ctl) + " pressed (scene " + String (currentScene + 1) + ", pending " + String (sceneTarget + 1) + ")");
             if (s88RingsOpen) { s88RingsOpen = false; if (knobStage != 0) stopKnobLearn(); }
             s88ScenesOpen = true;
-            if (sceneTarget < 0) requestScene ((currentScene + (ctl == 29 ? 1 : kScenes - 1)) % kScenes);
+            if (sceneTarget < 0) requestScene ((currentScene + (ctl == 29 ? 1 : s88Scenes - 1)) % s88Scenes);
             return;
         }
         if (ctl == 13 && ! listOpen)   // κουμπί SCALE του S88 (13): βοήθεια κλίμακας on/off
@@ -1344,7 +1360,7 @@ private:
                 break;
             case 41:   // Scene: 1ο πάτημα ανοίγει τις οθόνες σκηνών (δείχνουν την τωρινή)· κάθε επόμενο πάτημα ζητά την άλλη σκηνή στο επόμενο μέτρο
                 if (! s88ScenesOpen) { s88ScenesOpen = true; s88RingsOpen = false; }
-                else if (sceneTarget < 0) requestScene ((currentScene + 1) % kScenes);   // κύκλος 1→2→3→1
+                else if (sceneTarget < 0) requestScene ((currentScene + 1) % s88Scenes);   // κύκλος 1→2→3→1
                 break;
             default: break;
         }
@@ -2277,9 +2293,25 @@ private:
 
         std::vector<std::array<flow::SceneBlockData, (size_t) flow::numBlocks>> sceneCopy;
         for (auto& sc : scenes) sceneCopy.push_back (sc.b);
+        struct Tiles { int live = 0; std::array<flow::LoopSlot, (size_t) flow::numRows> s; };
+        std::map<int, Tiles> tileCopy;   // τα πλακίδια ακολουθούν το block τους
+        for (int i : ids)
+        {
+            auto& t = tileCopy[i];
+            t.live = engine.liveRow[(size_t) i].load();
+            for (int r = 0; r < flow::numRows; ++r) engine.getSlot (i, r, t.s[(size_t) r]);
+        }
 
         const int keepScene = currentScene;
         for (int i : ids) removeBlock (i, false);
+        for (int i : ids)
+        {
+            const int ni = dest[(size_t) i];
+            auto& t = tileCopy[i];
+            engine.clearSlots (ni);
+            engine.liveRow[(size_t) ni] = t.live;
+            for (int r = 0; r < flow::numRows; ++r) if (! t.s[(size_t) r].empty()) engine.setSlot (ni, r, std::move (t.s[(size_t) r]));
+        }
 
         for (int i : ids)
         {
@@ -2490,7 +2522,7 @@ private:
 
         // ---- δεξιά: κουτιά σκηνών και η λούπα του επιλεγμένου block
         const bool blink = ((Time::getMillisecondCounter() / 400) & 1) != 0;
-        for (int sc = 0; sc < kScenes; ++sc)
+        for (int sc = 0; sc < s88Scenes; ++sc)
         {
             const float cy = 80.0f + 70.0f * (float) sc;
             const Rectangle<float> bx (14.0f, cy - 28.0f, 56.0f, 56.0f);
@@ -5249,31 +5281,8 @@ private:
         return wrapper;
     }
 
-    static String loopToText (const std::vector<flow::LoopEvent>& ev)
-    {
-        StringArray tokens;
-        for (auto& e : ev)
-            tokens.add (e.isRaw ? String (e.phase, 6) + ":2:" + String (e.note) + ":" + String (e.vel) + ":" + String (e.d2)
-                                : String (e.phase, 6) + ":" + String (e.on ? 1 : 0) + ":" + String (e.note) + ":" + String (e.vel));
-        return tokens.joinIntoString (" ");
-    }
-
-    static std::vector<flow::LoopEvent> loopFromText (const String& text)
-    {
-        std::vector<flow::LoopEvent> ev;
-        StringArray tokens;
-        tokens.addTokens (text, " ", "");
-        for (auto& t : tokens)
-        {
-            StringArray f;
-            f.addTokens (t, ":", "");
-            if (f.size() == 5 && f[1].getIntValue() == 2)
-                ev.push_back ({ f[0].getDoubleValue(), true, jlimit (0, 255, f[2].getIntValue()), jlimit (0, 127, f[3].getIntValue()), true, jlimit (0, 127, f[4].getIntValue()) });
-            else if (f.size() == 4)
-                ev.push_back ({ f[0].getDoubleValue(), f[1].getIntValue() != 0, jlimit (0, 127, f[2].getIntValue()), jlimit (0, 127, f[3].getIntValue()) });
-        }
-        return ev;
-    }
+    static String loopToText (const std::vector<flow::LoopEvent>& ev) { return flow::loopToText (ev); }
+    static std::vector<flow::LoopEvent> loopFromText (const String& t) { return flow::loopFromText (t); }
 
     std::unique_ptr<XmlElement> createSetXml (bool fresh, bool withLoops)
     {
@@ -5400,8 +5409,7 @@ private:
                 ze->setAttribute ("seq", engine.zoneSeq[(size_t) b].load());
             }
 
-        {   // η ΑΛΛΗ σκηνή (η τωρινή ζει στα Block παραπάνω): ρυθμίσεις ανά block και, με withLoops, οι λούπες
-
+        {   // οι ΑΛΛΕΣ σκηνές (η τωρινή ζει στα Block παραπάνω): ρυθμίσεις ανά block
             auto* sx = root->createNewChildElement ("Scenes");
             sx->setAttribute ("current", currentScene);
             for (int other = 0; other < kScenes; ++other)
@@ -5427,22 +5435,10 @@ private:
                     be->setAttribute ("rep", x.rep);
                     be->setAttribute ("aspct", x.aspct);
                     be->setAttribute ("vol", (double) x.vol);
-                    if (withLoops && x.nLayers > 0 && x.beats > 0.0)
-                    {
-                        auto* l = be->createNewChildElement ("Loop");
-                        l->setAttribute ("beats", x.beats);
-                        l->setAttribute ("anchor", x.anchor);
-                        StringArray lb, lm;
-                        for (int k = 0; k < x.nLayers; ++k) { lb.add (String (x.lbeats[(size_t) k], 4)); lm.add (String (x.lmode[(size_t) k])); }
-                        l->setAttribute ("layerBeats", lb.joinIntoString (" "));
-                        l->setAttribute ("layerMode", lm.joinIntoString (" "));
-                        l->setAttribute ("mute", (int) x.mute);
-                        for (int k = 0; k < x.nLayers && (size_t) k < x.layers.size(); ++k)
-                            l->createNewChildElement ("Layer")->addTextElement (loopToText (x.layers[(size_t) k]));
-                    }
                 }
             }
         }
+        flow::slotsToXml (engine, *root, withLoops);   // τα πλακίδια του Loop view
 
         auto* master = root->createNewChildElement ("Master");
         for (int k = 0; k < engine.numFx (-1); ++k)
@@ -5492,6 +5488,9 @@ private:
         closeEditor();
         for (int b = 0; b < flow::numBlocks; ++b)
             removeBlock (b, false);
+        for (int b = 0; b < flow::numBlocks; ++b) { engine.clearSlots (b); engine.liveRow[(size_t) b] = 0; }
+        for (auto& sc : scenes) sc = flow::SceneData();
+        currentScene = 0; engine.sceneIndexReq = 0; engine.sceneIndexNow = 0;
         clearFx (-1);
         clearFx (-2);
         engine.audioLoop.clear();
@@ -5597,7 +5596,6 @@ private:
                 const int idx = si->getIntAttribute ("idx", -1);
                 if (idx < 0 || idx >= kScenes || idx == currentScene) continue;
                 auto& sc = scenes[(size_t) idx];
-                sc.prepare();
                 sc.saved = true;
                 for (auto* be : si->getChildWithTagNameIterator ("B"))
                 {
@@ -5617,29 +5615,10 @@ private:
                     x.rep = jlimit (0, 2, be->getIntAttribute ("rep", 0));
                     x.aspct = jlimit (0, 100, be->getIntAttribute ("aspct", 60));
                     x.vol = (float) jlimit (0.0, 1.0, be->getDoubleAttribute ("vol", 1.0));
-                    if (auto* l = be->getChildByName ("Loop"))
-                    {
-                        x.beats = l->getDoubleAttribute ("beats", 0.0);
-                        x.anchor = l->getDoubleAttribute ("anchor", 0.0);
-                        x.mute = (unsigned) l->getIntAttribute ("mute", 0);
-                        StringArray lb, lm;
-                        lb.addTokens (l->getStringAttribute ("layerBeats"), " ", ""); lb.removeEmptyStrings();
-                        lm.addTokens (l->getStringAttribute ("layerMode"), " ", ""); lm.removeEmptyStrings();
-                        int n = 0;
-                        for (auto* layer : l->getChildWithTagNameIterator ("Layer"))
-                        {
-                            if (n >= flow::maxLayers) break;
-                            x.layers[(size_t) n] = loopFromText (layer->getAllSubText());
-                            x.lbeats[(size_t) n] = n < lb.size() ? lb[n].getDoubleValue() : x.beats;
-                            x.lmode[(size_t) n] = n < lm.size() ? jlimit (0, 2, lm[n].getIntValue()) : 0;
-                            ++n;
-                        }
-                        x.nLayers = n;
-                        if (n == 0 || x.beats <= 0.0) { x.nLayers = 0; x.beats = 0.0; }
-                    }
                 }
             }
         }
+        flow::slotsFromXml (engine, root, currentScene, mapSlot);   // και τα παλιά sets: οι λούπες των σκηνών 2-3 γίνονται πλακίδια
 
         engine.specialBlock = -1; engine.specialBlock2 = -1;
         engine.mfBlock = -1;
@@ -6574,7 +6553,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.74"; }
+    const String getApplicationVersion() override { return "0.90.75"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

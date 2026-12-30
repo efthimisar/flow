@@ -119,23 +119,38 @@ namespace flow
         std::vector<std::vector<LoopEvent>> layers;
     };
 
-    // σκηνή: ρυθμίσεις και λούπα κάθε block. Οι πίνακες layers/lbeats/lmode έχουν σταθερό μέγεθος, ώστε η εναλλαγή στο thread ήχου να γίνεται με swap χωρίς δέσμευση μνήμης
+    // Loop view: κάθε block έχει numRows πλακίδια (γραμμές). Μία γραμμή είναι «ζωντανή» (παίζει / γράφει, ζει στο Block)· οι λούπες των άλλων περιμένουν εδώ.
+    // Οι πίνακες έχουν σταθερό μέγεθος, ώστε η εναλλαγή στο thread ήχου να γίνεται με swap χωρίς δέσμευση μνήμης.
+    constexpr int numRows = 8;
+    struct LoopSlot
+    {
+        int nLayers = 0;
+        double beats = 0.0;
+        unsigned mute = 0;
+        std::array<double, maxLayers> lbeats {};
+        std::array<int, maxLayers> lmode {};
+        std::vector<std::vector<LoopEvent>> layers = std::vector<std::vector<LoopEvent>> ((size_t) maxLayers);
+        bool empty() const { return nLayers <= 0 || beats <= 0.0; }
+        void clear() { nLayers = 0; beats = 0.0; mute = 0; lbeats.fill (0.0); lmode.fill (0); for (auto& l : layers) l.clear(); }
+    };
+    // ό,τι χρειάζεται η οθόνη για ένα πλακίδιο: νότες σε 0..1 (αρχή, διάρκεια, ύψος)
+    struct TileInfo
+    {
+        struct N { float x, w, y; };
+        double beats = 0.0;
+        std::vector<N> notes;
+    };
+
+    // σκηνή: ρυθμίσεις κάθε block. Οι λούπες της είναι η αντίστοιχη γραμμή πλακιδίων.
     struct SceneBlockData
     {
         int off = 0, hold = 0, cmode = 0, ctype = 0, cminor = 0, ctonic = -1, tr = 0, curve = 0, follow = 1, fpoly = 0, rep = 0, aspct = 60;
         float vol = 1.0f;
-        int nLayers = 0;
-        double beats = 0.0, anchor = 0.0;
-        unsigned mute = 0;
-        std::array<double, maxLayers> lbeats {};
-        std::array<int, maxLayers> lmode {};
-        std::vector<std::vector<LoopEvent>> layers;   // μέγεθος maxLayers (βλ. SceneData::prepare)
     };
     struct SceneData
     {
         bool saved = false;
         std::array<SceneBlockData, numBlocks> b;
-        void prepare() { for (auto& x : b) if (x.layers.size() != (size_t) maxLayers) x.layers.resize ((size_t) maxLayers); }
     };
 
     using PluginPtr = std::unique_ptr<juce::AudioPluginInstance>;
@@ -202,6 +217,7 @@ namespace flow
                 loopLayersOut[b] = 0;
                 loopMuteOut[b] = 0;
                 loopTapsOut[b] = 0;
+                liveRow[b] = 0; rowPend[b] = -1; rowPendRec[b] = 0;
                 cmdMain[b] = 0; cmdUndo[b] = 0; cmdStop[b] = 0; cmdMute[b] = 0; rerecReq[b] = 0; loopStoppedOut[b] = 0; loopStopPendOut[b] = 0;
             }
             for (int i = 0; i < numControls; ++i) mapCode[i] = 0;
@@ -977,8 +993,9 @@ namespace flow
         static void sceneSw (A& a, T& v) { const T o = (T) a.load(); a = v; v = o; }
 
         // καλείται με το lock κρατημένο, από το thread ήχου
-        void sceneSwapLocked (SceneData& s)
+        void sceneSwapLocked (SceneData& s, int row, double at)
         {
+            if (scenePlay.exchange (0) != 0) { loopsStopped = 0; stopAllAt = -1.0; }
             for (int b = 0; b < numBlocks; ++b)
             {
                 auto& x = s.b[(size_t) b];
@@ -990,23 +1007,12 @@ namespace flow
                 sceneSw (repeatMode[(size_t) b], x.rep);       sceneSw (asPct[(size_t) b], x.aspct);
                 sceneSw (volPos[(size_t) b], x.vol);
 
+                // η γραμμή της σκηνής: η αλλαγή της λούπας γίνεται στο runBlock αυτού του buffer, ώστε τα note-off της παλιάς να φτάσουν στο plugin
+                rowPend[(size_t) b] = -1; rowPendRec[(size_t) b] = 0;
                 auto& B = blocks[(size_t) b];
-                if (B.plugin == nullptr || x.layers.size() != (size_t) maxLayers) continue;
-                cutLoopNotes (B);
-                B.rec.clear(); B.recOpen.reset(); B.stopAt = -1.0; B.stopLoopAt = -1.0; B.playAt = -1.0; B.startAt = -1.0; B.recAwaitFirst = false; B.taps = 0; B.stopped = false;
-                for (int l = 0; l < maxLayers; ++l) std::swap (B.layerEv[(size_t) l], x.layers[(size_t) l]);
-                std::swap (B.nLayers, x.nLayers);
-                std::swap (B.loopBeats, x.beats);
-                std::swap (B.loopAnchor, x.anchor);
-                std::swap (B.muteMask, x.mute);
-                std::swap (B.layerBeats, x.lbeats);
-                std::swap (B.layerMode, x.lmode);
-                for (int l = 0; l < maxLayers; ++l)
-                {
-                    B.layerStart[(size_t) l] = -1.0;
-                    B.layerArm[(size_t) l] = (l < B.nLayers && B.layerMode[(size_t) l] != 0) ? -2.0 : -1.0;   // once/hold ξεκινούν στο επόμενο μέτρο
-                }
-                B.loopState = B.nLayers > 0 ? loopPlay : loopOff;
+                if (B.plugin == nullptr) { liveRow[(size_t) b] = row; continue; }
+                if (liveRow[(size_t) b].load() == row && B.loopState != loopOff && ! B.stopped && ! B.userStopped) continue;   // παίζει ήδη η γραμμή αυτή
+                B.swRow = row; B.swAt = at; B.swRec = false;
             }
             ++changeCount;
         }
@@ -1014,7 +1020,251 @@ namespace flow
         // Αλλαγή σκηνής σε όριο φράσης: κάθε sceneGridBars μέτρα (0 = η μεγαλύτερη λούπα της σκηνής), μετρημένα από την αρχή (anchor) της μεγαλύτερης λούπας.
         // Το UI διαβάζει πόσο έχει προχωρήσει η περίοδος (scenePhaseOut, 0..1) και πόσα beats μένουν (sceneLeftBeatsOut).
         std::atomic<int> sceneGridBars { 4 };
+        std::atomic<int> scenePlay { 0 };   // 1 = η αλλαγή ήρθε από ▶ του Loop view: ξεκινά και αν ήταν όλες οι λούπες σταματημένες
         std::atomic<double> scenePhaseOut { 0.0 }, sceneLeftBeatsOut { 0.0 };
+
+        //==================== πλακίδια (Loop view) ====================
+    private:
+        struct Block;
+    public:
+        std::array<std::array<LoopSlot, numRows>, numBlocks> slots;   // κάτω από το lock. slots[b][liveRow[b]] είναι πάντα άδειο: η λούπα του ζει στο Block
+        std::array<std::atomic<int>, numBlocks> liveRow {}, rowPend {}, rowPendRec {};   // ζωντανή γραμμή · γραμμή που περιμένει το μέτρο (-1 καμία) · 1 = θα γράψει
+        std::array<std::array<std::atomic<int>, numRows>, numBlocks> slotFull {};         // για οθόνη και φωτάκια: υπάρχει λούπα που περιμένει στη θέση αυτή
+        std::atomic<int> padBlock { -1 }, padRow { -1 };                                  // άσπρο πλακίδιο: εκεί θα γράψει το επόμενο Rec MIDI loop
+        std::atomic<int> slotVer { 0 };
+
+        // επόμενη γραμμή μέτρου, στο πλέγμα της μεγαλύτερης λούπας που ακούγεται. playing = υπάρχει κάτι που ακούγεται ή γράφεται
+        double nextBarLine (double beat, bool* playing = nullptr) const
+        {
+            double best = 0.0, ref = 0.0; bool any = false;
+            for (const auto& B : blocks)
+            {
+                if (B.plugin == nullptr) continue;
+                const bool on = (B.loopState == loopPlay || B.loopState == loopOver) && B.loopBeats > 0.0 && ! B.userStopped && loopsStopped.load() == 0;
+                if (on && B.loopBeats > best) { best = B.loopBeats; ref = B.loopAnchor; any = true; }
+            }
+            if (! any)
+                for (const auto& B : blocks)
+                    if (B.plugin != nullptr && B.loopState == loopRec && ! B.recAwaitFirst) { ref = B.recStart; any = true; break; }
+            if (playing != nullptr) *playing = any;
+            return ref + std::ceil ((beat - ref) / (double) beatsPerBar - 1.0e-9) * (double) beatsPerBar;
+        }
+
+        bool tileHasLoop (int b, int r) const
+        {
+            if (b < 0 || b >= numBlocks || r < 0 || r >= numRows) return false;
+            return r == liveRow[(size_t) b].load() ? loopLayersOut[(size_t) b].load() > 0 : slotFull[(size_t) b][(size_t) r].load() != 0;
+        }
+
+        // πάτημα σε πλακίδιο (οθόνη ή pad του Jam): με λούπα → μπαίνει / σταματά στο μέτρο · γράφει → κλείνει · άδειο → άσπρο, και το ίδιο ξανά → γράφει
+        void pressTile (int b, int r)
+        {
+            if (b < 0 || b >= numBlocks || r < 0 || r >= numRows) return;
+            const juce::ScopedLock sl (lock);
+            auto& B = blocks[(size_t) b];
+            const auto ub = (size_t) b;
+            if (B.plugin == nullptr) return;
+            const bool live = liveRow[ub].load() == r;
+            if (live && (B.loopState == loopRec || B.loopState == loopOver || startFromOut[ub].load() >= 0.0)) { pressMain (b); return; }   // κλείνει, ή ακυρώνει εγγραφή που περιμένει
+            if (live && B.nLayers > 0)
+            {
+                if (rowPend[ub].load() == r) rowPend[ub] = -1;                        // περίμενε να ξαναμπεί: ακύρωση
+                else if (B.userStopped || loopsStopped.load() != 0) { rowPend[ub] = r; rowPendRec[ub] = 0; }
+                else if (rowPend[ub].load() >= 0) rowPend[ub] = -1;                   // μια άλλη περίμενε στη στήλη: μένει αυτή που παίζει
+                else if (B.stopLoopAt >= 0.0) B.stopLoopAt = -1.0;
+                else B.stopLoopAt = nextBarLine (beatPosOut.load());
+                return;
+            }
+            if (! live && ! slots[ub][(size_t) r].empty())
+            {
+                if (rowPend[ub].load() == r && rowPendRec[ub].load() == 0) rowPend[ub] = -1;
+                else { rowPend[ub] = r; rowPendRec[ub] = 0; }
+                return;
+            }
+            if (rowPend[ub].load() == r) { rowPend[ub] = -1; rowPendRec[ub] = 0; return; }   // περίμενε να γράψει: ακύρωση
+            if (padBlock.load() == b && padRow.load() == r) recordPad();
+            else { padRow = r; padBlock = b; }
+        }
+
+        void clearPad() { padBlock = -1; padRow = -1; }
+
+        // ▶ μιας γραμμής που είναι ήδη η τωρινή σκηνή: μπαίνουν όλες οι λούπες της, και όποια στήλη δεν έχει λούπα εκεί σταματά, όλα στο ίδιο μέτρο
+        void launchRow (int r)
+        {
+            if (r < 0 || r >= numRows) return;
+            const juce::ScopedLock sl (lock);
+            const double line = nextBarLine (beatPosOut.load());
+            for (int b = 0; b < numBlocks; ++b)
+            {
+                auto& B = blocks[(size_t) b];
+                const auto ub = (size_t) b;
+                if (B.plugin == nullptr) continue;
+                const bool live = liveRow[ub].load() == r, sounding = B.nLayers > 0 && ! B.userStopped && loopsStopped.load() == 0;
+                if (live ? B.nLayers > 0 : ! slots[ub][(size_t) r].empty())
+                {
+                    rowPendRec[ub] = 0;
+                    rowPend[ub] = live && sounding ? -1 : r;
+                    if (live) B.stopLoopAt = -1.0;
+                }
+                else { rowPend[ub] = -1; if (sounding && B.loopState == loopPlay) B.stopLoopAt = line; }
+            }
+        }
+
+        // Rec MIDI loop (κουμπί οθόνης, S88, πετάλι). Σειρά: ό,τι γράφει ήδη κλείνει → το άσπρο πλακίδιο → όπως πάντα, το block που έπαιξες / επέλεξες
+        void pressRec (bool fromPedal)
+        {
+            bool busy = false;
+            for (int b = 0; b < numBlocks; ++b)
+                if (active[(size_t) b].load() != 0 && (startFromOut[(size_t) b].load() >= 0.0 || loopStateOut[(size_t) b].load() == loopRec || loopStateOut[(size_t) b].load() == loopOver)) busy = true;
+            if (! busy)
+            {
+                for (int b = 0; b < numBlocks; ++b)
+                    if (rowPend[(size_t) b].load() >= 0 && rowPendRec[(size_t) b].load() != 0) { rowPend[(size_t) b] = -1; rowPendRec[(size_t) b] = 0; return; }   // περίμενε να γράψει: ακύρωση
+                if (padBlock.load() >= 0) { recordPad(); return; }
+            }
+            const int t = recTarget (fromPedal);
+            if (t < 0) return;
+            if (loopStateOut[(size_t) t].load() == loopPlay && loopLayersOut[(size_t) t].load() >= maxOverdubLayers) return;   // μέχρι 3 στρώματα
+            pressMain (t);
+        }
+
+        void recordPad()
+        {
+            const int b = padBlock.load(), r = padRow.load();
+            clearPad();
+            if (b < 0 || b >= numBlocks || r < 0 || r >= numRows || active[(size_t) b].load() == 0) return;
+            rowPendRec[(size_t) b] = 1;
+            rowPend[(size_t) b] = r;
+        }
+
+        // στην αρχή κάθε buffer: ποια πλακίδια μπαίνουν τώρα. Όταν δεν ακούγεται τίποτα, δεν υπάρχει μέτρο να περιμένει κανείς: μπαίνουν αμέσως
+        void rowsProcess (double beat0, double beat1)
+        {
+            bool playing = false;
+            const double line = nextBarLine (beat0, &playing);
+            for (int b = 0; b < numBlocks; ++b)
+            {
+                const auto ub = (size_t) b;
+                const int r = rowPend[ub].load();
+                if (r < 0) continue;
+                auto& B = blocks[ub];
+                if (B.plugin == nullptr) { rowPend[ub] = -1; rowPendRec[ub] = 0; continue; }
+                const bool rec = rowPendRec[ub].load() != 0;
+                const bool own = (B.loopState == loopPlay || B.loopState == loopOver) && ! B.userStopped && loopsStopped.load() == 0;
+                const double at = (rec ? own : playing) ? line : beat0;
+                if (at >= beat1) continue;
+                if (loopsStopped.load() != 0)   // ήταν όλες σταματημένες: ξεκινά μόνο αυτή, οι άλλες μένουν σταματημένες
+                {
+                    for (auto& o : blocks) if (o.nLayers > 0) { o.userStopped = true; o.seenPlayAll = playAllGen.load(); }
+                    loopsStopped = 0; stopAllAt = -1.0;
+                }
+                B.swRow = r; B.swAt = at; B.swRec = rec;
+                rowPend[ub] = -1; rowPendRec[ub] = 0;
+            }
+        }
+
+        // μέσα στο runBlock: αλλαγή της ζωντανής γραμμής. Η λούπα που φεύγει φυλάσσεται, η νέα αρχίζει από την αρχή της ακριβώς στο swAt
+        void switchRow (Block& B, int b)
+        {
+            const int row = B.swRow; const double at = B.swAt; const bool rec = B.swRec;
+            B.swRow = -1; B.swRec = false;
+            if (row < 0 || row >= numRows) return;
+            const auto ub = (size_t) b;
+            if (B.loopState == loopRec) finishRecording (B, at);
+            else if (B.loopState == loopOver) finishOverdub (B, at);
+            cutLoopNotes (B);
+            B.rec.clear(); B.recOpen.reset(); B.stopAt = -1.0; B.stopLoopAt = -1.0; B.startAt = -1.0; B.recAwaitFirst = false; B.taps = 0; B.undoTaps = 0; B.stopTaps = 0;
+            const int old = liveRow[ub].load();
+            if (old != row)
+            {
+                exchange (B, slots[ub][(size_t) old]);
+                slotFull[ub][(size_t) old] = slots[ub][(size_t) old].empty() ? 0 : 1;
+                exchange (B, slots[ub][(size_t) row]);
+                slotFull[ub][(size_t) row] = 0;
+                liveRow[ub] = row;
+            }
+            B.userStopped = false; B.stopped = false; B.playAt = at; B.loopAnchor = at;
+            for (int l = 0; l < maxLayers; ++l)
+            {
+                B.layerStart[(size_t) l] = -1.0;
+                B.layerArm[(size_t) l] = (l < B.nLayers && B.layerMode[(size_t) l] != 0) ? at : -1.0;   // once / hold: ξεκινούν μαζί με το πλακίδιο
+            }
+            B.loopState = B.nLayers > 0 ? loopPlay : loopOff;
+            if (B.nLayers == 0) B.playAt = -1.0;
+            if (rec)
+            {
+                B.wantMode = juce::jlimit (0, 2, repeatMode[ub].load());
+                B.hist.clear(); B.autoPaused = false;
+                loopMain (B, at);
+            }
+            ++slotVer; ++changeCount;
+        }
+
+        static void exchange (Block& B, LoopSlot& x)
+        {
+            for (int l = 0; l < maxLayers; ++l) std::swap (B.layerEv[(size_t) l], x.layers[(size_t) l]);
+            std::swap (B.nLayers, x.nLayers);
+            std::swap (B.loopBeats, x.beats);
+            std::swap (B.muteMask, x.mute);
+            std::swap (B.layerBeats, x.lbeats);
+            std::swap (B.layerMode, x.lmode);
+        }
+
+        // αποθήκευση / φόρτωση / αντιγραφή (UI)
+        bool getSlot (int b, int r, LoopSlot& out)
+        {
+            const juce::ScopedLock sl (lock);
+            const auto& x = slots[(size_t) b][(size_t) r];
+            if (x.empty()) return false;
+            out = x;
+            return true;
+        }
+        void setSlot (int b, int r, LoopSlot x)
+        {
+            if (b < 0 || b >= numBlocks || r < 0 || r >= numRows) return;
+            x.layers.resize ((size_t) maxLayers);
+            const juce::ScopedLock sl (lock);
+            std::swap (slots[(size_t) b][(size_t) r], x);
+            slotFull[(size_t) b][(size_t) r] = slots[(size_t) b][(size_t) r].empty() ? 0 : 1;
+            ++slotVer;
+        }
+        void clearSlots (int b)
+        {
+            const juce::ScopedLock sl (lock);
+            for (int r = 0; r < numRows; ++r) { slots[(size_t) b][(size_t) r].clear(); slotFull[(size_t) b][(size_t) r] = 0; }
+            rowPend[(size_t) b] = -1; rowPendRec[(size_t) b] = 0;
+            if (padBlock.load() == b) clearPad();
+            ++slotVer;
+        }
+
+        bool getTile (int b, int r, TileInfo& t)
+        {
+            t.beats = 0.0; t.notes.clear();
+            const juce::ScopedLock sl (lock);
+            const auto& B = blocks[(size_t) b];
+            const auto& x = slots[(size_t) b][(size_t) r];
+            const bool live = liveRow[(size_t) b].load() == r;
+            const int n = live ? B.nLayers : x.nLayers;
+            t.beats = live ? B.loopBeats : x.beats;
+            if (n <= 0 || t.beats <= 0.0) { t.beats = 0.0; return false; }
+            int lo = 127, hi = 0;
+            for (int l = 0; l < n; ++l)
+            {
+                const auto& ev = live ? B.layerEv[(size_t) l] : x.layers[(size_t) l];
+                const double L = live ? B.layerBeats[(size_t) l] : x.lbeats[(size_t) l];
+                for (const auto& e : ev)
+                {
+                    if (! e.on || e.isRaw || t.notes.size() >= 256) continue;
+                    double d = 0.25, best = 1.0e9;
+                    for (const auto& o : ev)
+                        if (! o.on && ! o.isRaw && o.note == e.note) { double q = o.phase - e.phase; if (q <= 0.0) q += L; if (q < best) { best = q; d = q; } }
+                    t.notes.push_back ({ (float) (e.phase / t.beats), (float) (d / t.beats), (float) e.note });
+                    lo = std::min (lo, e.note); hi = std::max (hi, e.note);
+                }
+            }
+            for (auto& q : t.notes) q.y = hi > lo ? 1.0f - (q.y - (float) lo) / (float) (hi - lo) : 0.5f;
+            return true;
+        }
 
         // Μπλε κουμπί (όλες οι λούπες). Στο thread ήχου, με το παράθυρο διπλού πατήματος:
         //   ένα πάτημα: αν είναι σταματημένες (ή κάποια λούπα είχε σταματήσει μεμονωμένα) → Play όλων, αλλιώς → Stop αμέσως
@@ -1068,7 +1318,7 @@ namespace flow
             auto* p = scenePend.load();
             if (p == nullptr) return;
             if (nb >= beat1) return;
-            sceneSwapLocked (*p);
+            sceneSwapLocked (*p, juce::jlimit (0, numRows - 1, sceneIndexReq.load()), std::max (beat0, nb));
             stopAllAt = -1.0;   // ένα Stop όλων σε αναμονή ακυρώνεται με την αλλαγή σκηνής
             scenePend = nullptr;
             sceneIndexNow = sceneIndexReq.load();
@@ -1502,6 +1752,7 @@ namespace flow
             std::array<double, maxLayers> layerStart {};    // once/hold: beat που ξεκίνησε το τρέχον παίξιμο (<0 = δεν παίζει)
             std::array<double, maxLayers> layerArm {};      // once/hold: προγραμματισμένη εκκίνηση (beat), -2 = στο επόμενο μέτρο, <0 = καμία
             int curMode = 0, wantMode = 0, seenChord = 0;
+            int swRow = -1; double swAt = 0.0; bool swRec = false;   // Loop view: αλλαγή γραμμής σε αυτόν τον buffer
             int nLayers = 0;
             unsigned muteMask = 0;
             int seenMain = 0, seenUndo = 0, seenStop = 0, seenMute = 0, seenPanic = 0, taps = 0;
@@ -1553,7 +1804,7 @@ namespace flow
                 for (auto& l : layerEv) l.clear();
                 layerMode.fill (0); layerStart.fill (-1.0); layerArm.fill (-1.0); curMode = 0;
                 nLayers = 0; muteMask = 0; taps = 0; lastTap = 0; stopped = false; userStopped = false; undoTaps = 0; stopTaps = 0; stopLoopAt = -1.0; playAt = -1.0; startAt = -1.0; stopTapValid = false; loopSusMask = 0; loopBendMask = 0;
-                out.clear();
+                out.clear(); swRow = -1; swRec = false;
             }
         };
 
@@ -2349,6 +2600,7 @@ private:
             }
             asProcess (blkBeat0, blkBeat0 + (double) numSamples * blkBps, (double) numSamples / sr);
             sceneProcess (blkBeat0, blkBeat0 + (double) numSamples * blkBps);
+            rowsProcess (blkBeat0, blkBeat0 + (double) numSamples * blkBps);
             stopAllProcess (blkBeat0, blkBeat0 + (double) numSamples * blkBps);
         }
 
@@ -2562,7 +2814,7 @@ private:
                     switch (i)
                     {
                         case ctlHold:  if (ok) { const int h = holdMode[(size_t) sel].load(); holdMode[(size_t) sel] = h >= 3 ? 0 : (h + 1) % 3; ++changeCount; } break;
-                        case ctlRec:   { const int t = recTarget (true); if (t >= 0) ++cmdMain[(size_t) t]; } break;
+                        case ctlRec:   pressRec (true); break;
                         case ctlUndo:  { const int t = recTarget (true); if (t >= 0) pressUndo (t); } break;     // ✕ σβήσιμο λούπας, όπως το κουμπί της οθόνης
                         case ctlStop:  { const int t = recTarget (true); if (t >= 0) pressStop (t); } break;    // στοπ / play της λούπας του block, όπως το κουμπί της οθόνης
                         case ctlMute:  ++pedalMute; break;
@@ -3286,6 +3538,7 @@ private:
             stopLoop (B);
             bool any = false;
             for (const auto& o : blocks) if (o.nLayers > 0) any = true;
+            for (const auto& a : slotFull) for (const auto& f : a) if (f.load() != 0) any = true;   // λούπες που περιμένουν σε πλακίδια κρατούν το tempo
             if (! any) tempoAdopted = false;   // χωρίς λούπες, το επόμενο loop μπορεί να ορίσει νέο πλέγμα
         }
 
@@ -3485,6 +3738,7 @@ private:
             bool otherLoops = false;
             for (const auto& o : blocks)
                 if (&o != &B && o.nLayers > 0) otherLoops = true;
+            for (const auto& a : slotFull) for (const auto& f : a) if (f.load() != 0) otherLoops = true;   // λούπες σε πλακίδια που περιμένουν
 
             const bool linkActive = linkWanted.load() && link.isEnabled();
             const bool adopt = ! tempoUserSet.load() && ! tempoAdopted && ! otherLoops && ! linkActive;
@@ -3826,6 +4080,8 @@ private:
             B.prevArp = arp;
             followRetune (B, b, hold, arp);
             if (changed) updateOutput (B, b, 0, hold, arp);
+
+            if (B.swRow >= 0) switchRow (B, b);
 
             // ---- loop: εντολές (κουμπιά ή πετάλια)
             const int64_t tapWindow = (int64_t) (sr * 0.7);
