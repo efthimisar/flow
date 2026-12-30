@@ -800,6 +800,24 @@ namespace flow
         }
 
         // loops: αποθήκευση / φόρτωση νοτών
+        // αποτύπωμα όλων των λουπών: αλλάζει με κάθε αλλαγή στο περιεχόμενό τους (για την αυτόματη αποθήκευση, από το thread του UI)
+        juce::uint64 loopsFingerprint()
+        {
+            juce::uint64 h = 1469598103934665603ull;
+            const auto mix = [&h] (juce::uint64 v) { h = (h ^ v) * 1099511628211ull; };
+            for (int b = 0; b < numBlocks; ++b)
+            {
+                const juce::ScopedLock sl (lock);
+                const auto& B = blocks[(size_t) b];
+                mix ((juce::uint64) B.nLayers); mix ((juce::uint64) B.muteMask); mix ((juce::uint64) juce::roundToInt (B.loopBeats * 1000.0)); mix ((juce::uint64) liveRow[(size_t) b].load());
+                for (int l = 0; l < B.nLayers; ++l)
+                    for (const auto& e : B.layerEv[(size_t) l])
+                        mix ((juce::uint64) (juce::int64) (e.phase * 1.0e6) * 2097169ull + (juce::uint64) (e.note * 65536 + e.vel * 256 + e.d2 * 2 + (e.on ? 1 : 0)));
+            }
+            mix ((juce::uint64) slotVer.load());
+            return h;
+        }
+
         bool getLoop (int b, LoopSnapshot& snap)
         {
             const juce::ScopedLock sl (lock);

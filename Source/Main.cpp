@@ -3,6 +3,7 @@
 
 #include "Views.h"
 #include "SlotXml.h"
+#include "SessionAudio.h"
 #include "KeyLights.h"
 #include "JamProbe.h"
 #include "ParamAuto.h"
@@ -353,6 +354,7 @@ public:
         scanTimer.stopTimer();
         if (dockedTop != nullptr) dockedTop->removeComponentListener (this);
         if (pendingLoads == 0) saveSettings (true);
+        flushSession();
         deviceManager.removeMidiInputDeviceCallback (String(), &engine.incoming);
         deviceManager.removeAudioCallback (&engine);
         closeEditor();
@@ -5021,7 +5023,7 @@ private:
         h.orbImage = [this] { return orbImage; };
         h.sessionInfo = [this]() -> String
         {
-            if (backupBlocks <= 0) return {};
+            if (! hasSessionBackup()) return {};
             return String (backupBlocks) + (backupBlocks == 1 ? " block" : " blocks") + "  " + String (backupTempo) + " BPM";
         };
         h.restoreSession = [this] { restoreLastSession(); };
@@ -5293,7 +5295,7 @@ private:
     static String loopToText (const std::vector<flow::LoopEvent>& ev) { return flow::loopToText (ev); }
     static std::vector<flow::LoopEvent> loopFromText (const String& t) { return flow::loopFromText (t); }
 
-    std::unique_ptr<XmlElement> createSetXml (bool fresh, bool withLoops)
+    std::unique_ptr<XmlElement> createSetXml (bool fresh, bool withLoops, bool withAudioLoop = true)   // withAudioLoop = false: η αυτόματη αποθήκευση, που γράφει τον ήχο σε δικό του αρχείο
     {
         auto root = std::make_unique<XmlElement> ("FlowSet");
         root->setAttribute ("version", 2);   // 1: 16 blocks (έως 0.36), 2: 9 blocks
@@ -5458,7 +5460,7 @@ private:
             for (int k = 0; k < engine.numFx (-2); ++k)
                 pluginElement (*ain, "Fx", engine.getFx (-2, k), fresh);
         }
-        if (withLoops)   // Rec Audio-In loop: στρώσεις 16-bit μέσα στο set (μόνο στο αρχείο set, όπως οι MIDI λούπες)
+        if (withLoops && withAudioLoop)   // Rec Audio-In loop: στρώσεις 16-bit μέσα στο αρχείο set
         {
             int alen = 0; std::vector<std::vector<float>> alay;
             if (engine.audioLoop.snapshot (alen, alay))
@@ -5658,27 +5660,35 @@ private:
             }
             loadFxSequence (-1, items, 0);
         }
-        if (auto* al = root.getChildByName ("AudioLoop"))   // η εντολή clear του clearEverything εκτελείται στο επόμενο block ήχου: η φόρτωση γίνεται λίγο μετά
+        // Rec Audio-In loop, από το αρχείο set ή από το δικό του αρχείο της αυτόματης αποθήκευσης. Η εντολή clear του clearEverything εκτελείται στο επόμενο block ήχου: η φόρτωση γίνεται λίγο μετά
+        const String audioName = root.getStringAttribute ("audioLoopFile");
+        if (auto* al = root.getChildByName ("AudioLoop"); al != nullptr || flow::SessionAudio::isOurs (audioName))
         {
-            auto copy = std::make_shared<XmlElement> (*al);
+            auto copy = al != nullptr ? std::make_shared<XmlElement> (*al) : std::shared_ptr<XmlElement>();
+            const File audioFile = sessionFile().getSiblingFile (al == nullptr ? audioName : String ("-"));
             SafePointer<MainComponent> safe (this);
-            Timer::callAfterDelay (300, [safe, copy]
+            Timer::callAfterDelay (300, [safe, copy, audioFile]
             {
                 if (safe == nullptr) return;
-                const int len = copy->getIntAttribute ("len", 0);
+                int len = 0;
                 std::vector<std::vector<float>> lay;
-                for (auto* le : copy->getChildWithTagNameIterator ("Layer"))
+                if (copy == nullptr) flow::SessionAudio::read (audioFile, len, lay);
+                else
                 {
-                    MemoryOutputStream mo;
-                    if (! Base64::convertFromBase64 (mo, le->getAllSubText().trim()) || mo.getDataSize() != (size_t) len * 2 * sizeof (int16)) { lay.clear(); break; }
-                    const auto* q = static_cast<const int16*> (mo.getData());
-                    std::vector<float> v ((size_t) len * 2);
-                    for (size_t i = 0; i < v.size(); ++i) v[i] = (float) q[i] / 32767.0f;
-                    lay.push_back (std::move (v));
+                    len = copy->getIntAttribute ("len", 0);
+                    for (auto* le : copy->getChildWithTagNameIterator ("Layer"))
+                    {
+                        MemoryOutputStream mo;
+                        if (! Base64::convertFromBase64 (mo, le->getAllSubText().trim()) || mo.getDataSize() != (size_t) len * 2 * sizeof (int16)) { lay.clear(); break; }
+                        const auto* q = static_cast<const int16*> (mo.getData());
+                        std::vector<float> v ((size_t) len * 2);
+                        for (size_t i = 0; i < v.size(); ++i) v[i] = (float) q[i] / 32767.0f;
+                        lay.push_back (std::move (v));
+                    }
                 }
                 const bool ok = ! lay.empty() && safe->engine.audioLoop.restore (len, lay);
                 flow::flowLog (String ("audio-in loop: restore ") + (ok ? "ok" : "failed") + ", layers " + String ((int) lay.size()) + ", length " + String (len));
-                if (ok) safe->setMessage (gr ("Audio-In loop loaded (press play)"));
+                if (ok) { safe->setMessage (gr ("Audio-In loop loaded (press play)")); safe->saveNow(); }
             });
         }
         if (auto* m = root.getChildByName ("AudioIn"))
@@ -5925,6 +5935,44 @@ private:
     std::shared_ptr<XmlElement> latestSession;   // το πιο πρόσφατο set που περιμένει εγγραφή (οι ενδιάμεσες εγγραφές παραλείπονται, η τελευταία γράφεται πάντα)
     File latestSessionTarget;
     bool sessionJobQueued = false;
+    std::shared_ptr<flow::SessionAudio> latestAudio;   // ήχος του Rec Audio-In loop που περιμένει εγγραφή (γράφεται πριν από το session που τον αναφέρει)
+    String audioName, backupAudioName;                 // αρχείο ήχου του τωρινού session και του αντιγράφου του
+    String writtenAudioName;                           // μόνο το background thread: ο τελευταίος ήχος που γράφτηκε σωστά
+    unsigned audioSavedVer = 0;                        // έκδοση του loop που έχει δοθεί για εγγραφή
+    std::atomic<bool> audioWriteFailed { false };
+    uint64 savedLoops = 0;                             // αποτύπωμα των λουπών στην τελευταία αποθήκευση
+    int loopCheckTicks = 0;
+
+    bool loopsUnsaved() { return engine.audioLoop.getVersion() != audioSavedVer || audioWriteFailed.load() || engine.loopsFingerprint() != savedLoops; }
+
+    // το session με όλες τις λούπες, και ό,τι ήχος άλλαξε από την προηγούμενη φορά
+    void saveSession (bool withStates)
+    {
+        savedLoops = engine.loopsFingerprint();
+        const unsigned v = engine.audioLoop.getVersion();
+        std::shared_ptr<flow::SessionAudio> audio;
+        if (v != audioSavedVer || audioWriteFailed.exchange (false))
+        {
+            audio = std::make_shared<flow::SessionAudio>();
+            if (engine.audioLoop.snapshot (audio->length, audio->layers)) audio->name = flow::SessionAudio::newName();
+            audioName = audio->name;
+            audioSavedVer = v;
+        }
+        std::shared_ptr<XmlElement> xml (createSetXml (withStates, true, false).release());
+        if (audioName.isNotEmpty()) xml->setAttribute ("audioLoopFile", audioName);
+        writeSessionAsync (sessionFile(), xml, audio);
+    }
+
+    // Στο κλείσιμο: περιμένει να γραφτεί το τελευταίο session (αλλιώς η εγγραφή του background thread ακυρώνεται μαζί με το παράθυρο)
+    void flushSession()
+    {
+        for (int i = 0; i < 6000; ++i)   // έως 30 δλ
+        {
+            { const ScopedLock sl (sessionLock); if (! sessionJobQueued) return; }
+            Thread::sleep (5);
+        }
+        flow::flowLog ("session write: still running at close");
+    }
 
     static bool writeXmlFile (const File& target, const XmlElement& xml)
     {
@@ -5937,11 +5985,12 @@ private:
         return ok && tmp.overwriteTargetFileWithTemporary();
     }
 
-    void writeSessionAsync (File target, std::shared_ptr<XmlElement> xml)
+    void writeSessionAsync (File target, std::shared_ptr<XmlElement> xml, std::shared_ptr<flow::SessionAudio> audio)   // audio: nullptr = ο ήχος δεν άλλαξε
     {
         {
             const ScopedLock sl (sessionLock);
             latestSession = std::move (xml); latestSessionTarget = target;
+            if (audio != nullptr) latestAudio = audio;
             if (sessionJobQueued) return;
             sessionJobQueued = true;
         }
@@ -5949,14 +5998,26 @@ private:
         {
             for (;;)
             {
-                std::shared_ptr<XmlElement> x; File t;
+                std::shared_ptr<XmlElement> x; File t; std::shared_ptr<flow::SessionAudio> au; StringArray keep;
                 {
                     const ScopedLock sl (sessionLock);
                     if (latestSession == nullptr) { sessionJobQueued = false; return; }
                     x = std::move (latestSession); latestSession = nullptr; t = latestSessionTarget;
+                    au = std::move (latestAudio); latestAudio = nullptr;
+                    keep.add (backupAudioName);
                 }
                 const auto t0 = Time::getMillisecondCounter();
+                if (au != nullptr && au->name.isNotEmpty() && ! au->write (t.getSiblingFile (au->name)))
+                {
+                    flow::flowLog ("session write: audio-in loop FAILED");
+                    audioWriteFailed = true;   // ξαναδοκιμάζεται στην επόμενη αποθήκευση
+                }
+                const String wanted = x->getStringAttribute ("audioLoopFile");
+                if (wanted.isEmpty() || t.getSiblingFile (wanted).existsAsFile()) writtenAudioName = wanted;
+                else x->setAttribute ("audioLoopFile", writtenAudioName);   // δεν γράφτηκε: το session κρατά τον τελευταίο ήχο που σώθηκε
+                keep.add (writtenAudioName);
                 const bool ok = writeXmlFile (t, *x);
+                if (ok) flow::SessionAudio::removeOthers (t.getParentDirectory(), keep);
                 const auto ms = (int) (Time::getMillisecondCounter() - t0);
                 if (! ok || ms >= 200) flow::flowLog ("session write: " + String (ok ? "ok" : "FAILED") + ", " + String (ms) + " ms (background), " + String ((int) (t.getSize() / 1024)) + " KB");
             }
@@ -5969,13 +6030,17 @@ private:
         return std::unique_ptr<XmlElement> (properties.getUserSettings()->getXmlValue (legacyKey));
     }
 
+    bool backupHasAudio = false;
     int backupBlocks = 0, backupTempo = 110;   // πληροφορίες του αντιγράφου, υπολογισμένες μία φορά (το Sets τις ζητά σε κάθε ζωγράφισμα)
     void cacheBackupInfo()
     {
         backupBlocks = 0;
+        backupHasAudio = false;
         std::unique_ptr<XmlElement> xml (readSessionXml (sessionBackupFile(), "sessionBackup"));
         if (xml == nullptr || ! xml->hasTagName ("FlowSet")) return;
         for (auto* b : xml->getChildWithTagNameIterator ("Block")) { (void) b; ++backupBlocks; }
+        backupHasAudio = flow::SessionAudio::isOurs (xml->getStringAttribute ("audioLoopFile"));
+        { const ScopedLock sl (sessionLock); backupAudioName = xml->getStringAttribute ("audioLoopFile"); }
         backupTempo = (int) std::lround (xml->getDoubleAttribute ("tempo", 110.0));
     }
 
@@ -6016,9 +6081,8 @@ private:
         if (pendingLoads == 0)    // όσο φορτώνονται plugins δεν αντικαθιστούμε το session (θα χανόταν ό,τι δεν έχει φορτώσει ακόμη)
         {
             const auto xmlT0 = Time::getMillisecondCounter();
-            std::shared_ptr<XmlElement> xml (createSetXml (withStates, false).release());
+            saveSession (withStates);
             xmlMs = (int) (Time::getMillisecondCounter() - xmlT0);
-            writeSessionAsync (sessionFile(), xml);
         }
 
         properties.saveIfNeeded();
@@ -6048,7 +6112,7 @@ private:
         if (! sessionBackupFile().existsAsFile())   // μεταφορά του παλιού αντιγράφου από τις ρυθμίσεις στο νέο αρχείο
             if (std::unique_ptr<XmlElement> legacy { settings->getXmlValue ("sessionBackup") }) writeXmlFile (sessionBackupFile(), *legacy);
         std::unique_ptr<XmlElement> xml (readSessionXml (sessionFile(), "session"));
-        if (xml == nullptr || ! xml->hasTagName ("FlowSet") || xml->getChildByName ("Block") == nullptr) { cacheBackupInfo(); return; }
+        if (xml == nullptr || ! xml->hasTagName ("FlowSet") || (xml->getChildByName ("Block") == nullptr && ! xml->hasAttribute ("audioLoopFile"))) { cacheBackupInfo(); return; }
 
         writeXmlFile (sessionBackupFile(), *xml);
         settings->removeValue ("session"); settings->removeValue ("sessionBackup");
@@ -6058,7 +6122,7 @@ private:
 
     bool hasSessionBackup()
     {
-        return backupBlocks > 0;
+        return backupBlocks > 0 || backupHasAudio;
     }
 
     void restoreLastSession()
@@ -6442,6 +6506,7 @@ private:
         }
         const int cc = engine.changeCount.load();
         if (cc != lastChange) { lastChange = cc; dirty = true; }
+        if (++loopCheckTicks >= 30) { loopCheckTicks = 0; if (! dirty && loopsUnsaved()) dirty = true; }   // κάθε 1 δλ: νέα ή αλλαγμένη λούπα (MIDI, πλακίδιο, Rec Audio-In)
         if (dirty && Time::getMillisecondCounter() - lastSaveMs > 5000)   // κάθε αποθήκευση γράφει ~15 MB (~160 ms στο UI): όχι πιο συχνά από ανά 5 s
             saveSettings (false);
 
@@ -6563,7 +6628,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.76"; }
+    const String getApplicationVersion() override { return "0.90.77"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
