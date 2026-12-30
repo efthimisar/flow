@@ -8,6 +8,7 @@
 #include "SmartCore.h"
 #include "RecorderEngine.h"
 #include "LinearTake.h"
+#include "LinearPlayer.h"
 #include "LinkBridge.h"
 #include "AudioLoop.h"
 #include <algorithm>
@@ -1178,12 +1179,18 @@ namespace flow
                 if (at >= beat1) continue;
                 if (loopsStopped.load() != 0)   // ήταν όλες σταματημένες: ξεκινά μόνο αυτή, οι άλλες μένουν σταματημένες
                 {
-                    for (auto& o : blocks) if (o.nLayers > 0) { o.userStopped = true; o.seenPlayAll = playAllGen.load(); }
-                    loopsStopped = 0; stopAllAt = -1.0;
+                    wakeOne();
                 }
                 B.swRow = r; B.swAt = at; B.swRec = rec;
                 rowPend[ub] = -1; rowPendRec[ub] = 0;
             }
+        }
+
+        // μετά από Stop όλων ξεκινά μία λούπα: οι άλλες μένουν σταματημένες η καθεμιά μόνη της
+        void wakeOne()
+        {
+            for (auto& o : blocks) if (o.nLayers > 0) { o.userStopped = true; o.seenPlayAll = playAllGen.load(); }
+            loopsStopped = 0; stopAllAt = -1.0;
         }
 
         // μέσα στο runBlock: αλλαγή της ζωντανής γραμμής. Η λούπα που φεύγει φυλάσσεται, η νέα αρχίζει από την αρχή της ακριβώς στο swAt
@@ -1348,6 +1355,12 @@ namespace flow
         void stopAllProcess (double beat0, double beat1)
         {
             const auto now = juce::Time::getMillisecondCounter();
+            if (const int c = tapeCmd.load(); seenTape != c && (piece.playing || (pieceView.load() != 0 && piece.ready() && recorder.getState() != RecorderEngine::State::Recording)))
+            {   // Linear: το ίδιο κουμπί παίζει ή σταματά το κομμάτι. Οι λούπες, τα sequencers και το Rec Audio-In loop σταματούν όπως με το Stop όλων
+                if ((c - seenTape) & 1) { if (piece.playing) piece.stop(); else piece.start(); }
+                seenTape = c; tapeTaps = 0;
+                loopsStopped = 1; pluginsRun = 0; stopAllAt = -1.0;
+            }
             for (int c = tapeCmd.load(); seenTape != c; )
             {
                 ++seenTape;
@@ -1380,6 +1393,40 @@ namespace flow
             const double at = stopAllAt.load();
             if (at >= 0.0 && at < beat1) { loopsStopped = 1; stopAllAt = -1.0; pluginsRun = 0; ++changeCount; }
             transportProcess();
+            pieceProcess();
+        }
+
+        //==================== Linear: το κομμάτι που γράφτηκε ξαναπαίζει ====================
+        LinearPlayer piece;                          // κάτω από το lock
+        std::atomic<int> pieceView { 0 };            // η οθόνη δείχνει Linear με έτοιμο κομμάτι: το Play/Stop αφορά αυτό
+        std::atomic<int> piecePlaying { 0 };
+        std::atomic<double> piecePos { 0.0 }, pieceSeek { -1.0 };   // beats από την αρχή του
+        juce::uint32 pieceLastMs = 0; int blkSamples = 0, piecePanic = 0; bool pieceRan = false; double pieceBarOff = 0.0;
+        void setPiece (std::shared_ptr<const LinearTake::Data> d, double barOffset = 0.0)    // message thread
+        {
+            const juce::ScopedLock sl (lock);
+            piece.stop(); piece.pos = 0.0; piecePos = 0.0; pieceSeek = -1.0; piecePlaying = 0;
+            pieceBarOff = barOffset;
+            std::swap (piece.score, d);              // το παλιό σβήνεται έξω από το thread ήχου, μαζί με το d
+        }
+        void pieceProcess()
+        {
+            const double sk = pieceSeek.exchange (-1.0);
+            if (sk >= 0.0) piece.seek (sk);
+            const int pc = panicCount.load();
+            if (piece.playing && (pc != piecePanic || recorder.getState() == RecorderEngine::State::Recording)) piece.stop();   // Panic, ή νέα λήψη με το A#0
+            piecePanic = pc;
+            piece.begin (blkSamples, sampleRate.load());
+            const auto now = juce::Time::getMillisecondCounter();
+            if (piece.playing)
+            {
+                for (auto* h : { &head, &headAlways }) { h->bpm = piece.tempo(); h->ppq = piece.clock(); }
+                head.playing = piece.pluginsRun();
+                pieceLastMs = now; pieceRan = true;
+            }
+            if (pieceRan && ! piece.playing && now - pieceLastMs > 8000) pieceRan = false;
+            recorder.holdAuto (piece.playing ? 2 : pieceRan ? 1 : 0);
+            piecePlaying = piece.playing ? 1 : 0; piecePos = piece.pos;
         }
 
         // το Play/Stop όλων φτάνει στα plugins και στο Rec Audio-In loop. Μια ηχογράφηση δεν κόβεται ποτέ: το Stop περιμένει να κλείσει η στρώση που γράφεται
@@ -1569,7 +1616,7 @@ namespace flow
                 linkPeersOut = link.numPeers();
             }
             blkBps = bpm / (60.0 * sr);
-            blkBeat0 = beatPos;
+            blkBeat0 = beatPos; blkSamples = numSamples;
             linear.begin (blkBeat0, recorder.getState() == RecorderEngine::State::Recording, recorder.isAuto() ? 0.3 * sr * blkBps : 0.0, recorder.isAuto(), blkBps * sr * 60.0);
             for (auto* h : { &head, &headAlways }) { h->bpm = bpm; h->ppq = beatPos; h->samples = gs; }
 
@@ -1675,6 +1722,11 @@ namespace flow
                     if (mm.numBytes < 2 || mm.numBytes > 3 || st == 0xf0 || st == 0xc0 || (st == 0xb0 && d[1] >= 120)) continue;
                     linear.midi (b, blkBeat0 + (double) mm.samplePosition * blkBps, d[0], d[1], mm.numBytes > 2 ? d[2] : (juce::uint8) 0);
                 }
+                piece.render (b, [&B] (int at, uint8_t b0, uint8_t b1, uint8_t b2)   // το κομμάτι του Linear, μαζί με ό,τι παίζεις από πάνω
+                {
+                    const uint8_t d[3] = { b0, b1, b2 };
+                    B.out.addEvent (d, (b0 & 0xf0) == 0xd0 ? 2 : 3, at);
+                });
                 B.plugin->processBlock (view, B.out);
                 const juce::int64 tb1 = juce::Time::getHighResolutionTicks();
 
@@ -1772,7 +1824,8 @@ namespace flow
             const double beat1 = blkBeat0 + (double) numSamples * blkBps;
             if (metroOn.load())
             {
-                renderMetronome (numSamples, blkBeat0, beat1);
+                if (piece.playing) renderMetronome (numSamples, piece.from() - pieceBarOff, piece.pos - pieceBarOff, true);   // Linear: χτυπά με τα μέτρα και το tempo του κομματιού
+                else renderMetronome (numSamples, blkBeat0, beat1);
                 const int mc = metroChannel.load();
                 if (mc >= 0 && mc < numOutputChannels)
                     juce::FloatVectorOperations::add (outputChannelData[mc], metroBuf.getReadPointer (0), numSamples);
@@ -2289,13 +2342,13 @@ namespace flow
             return a;
         }
 
-        void renderMetronome (int n, double beat0, double beat1)
+        void renderMetronome (int n, double beat0, double beat1, bool bars = false)
         {
             float* out = metroBuf.getWritePointer (0);
             juce::FloatVectorOperations::clear (out, n);
 
             // κλικ μόνο στην αρχή του κύκλου (έντονο) και στο τελευταίο beat του (πιο χαμηλά): σκαλοπάτι που δείχνει πότε τελειώνει/αρχίζει
-            const double cyc = playCycle(), cycAnc = playCycleAnchor();
+            const double cyc = bars ? (double) beatsPerBar : playCycle(), cycAnc = bars ? 0.0 : playCycleAnchor(), perSample = bars ? piece.beatsPerSample() : blkBps;
             std::array<int, 8> startPos {};
             std::array<bool, 8> startAccent {};
             int starts = 0;
@@ -2307,7 +2360,7 @@ namespace flow
                 const bool strong = pc < 1.0e-6 || pc > cyc - 1.0e-6;
                 const bool weak = ! strong && std::abs (pc - (cyc - 1.0)) < 1.0e-6;
                 if (! strong && ! weak) continue;
-                startPos[(size_t) starts] = juce::jlimit (0, n - 1, (int) ((k - beat0) / blkBps));
+                startPos[(size_t) starts] = juce::jlimit (0, n - 1, (int) ((k - beat0) / perSample));
                 startAccent[(size_t) starts] = strong;
                 ++starts;
             }
@@ -3606,6 +3659,7 @@ private:
             B.preRec.clear();
             for (const auto& e : B.rec)
                 if (e.on && ! e.isRaw) { B.recStart = snapAnchor (B, e.phase, over); B.recAwaitFirst = false; break; }
+            if (! over && loopsStopped.load() != 0) { wakeOne(); B.userStopped = false; }   // αλλιώς η νέα λούπα θα έκλεινε σιωπηλή (Stop όλων, ή Play του Linear πριν)
             B.loopState = over ? loopOver : loopRec;
         }
 

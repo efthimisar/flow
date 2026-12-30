@@ -26,11 +26,19 @@ public:
     static int fitBars (double beats) { return juce::jmax (16, 4 * (int) std::ceil ((beats - 0.5) / (4.0 * beatsPerBar))); }
 
     // από το χρονόμετρο της οθόνης, ακόμη και όταν φαίνεται άλλη προβολή
-    void poll()
+    void poll (bool visible)
     {
         const bool was = engine.linear.isOn();
         engine.linear.poll (engine.beatPosOut.load(), [this] (int b) { return engine.liveLoopNotes (b); });
         if (was && ! engine.linear.isOn()) ++engine.changeCount;   // τελείωσε μια λήψη: να σωθεί
+        // το Play παίζει αντίγραφο της τελευταίας λήψης
+        const bool have = ! engine.linear.isOn() && engine.linear.length() > 0.0;
+        if (! engine.linear.isOn() && pieceRev != engine.linear.revision())
+        {
+            pieceRev = engine.linear.revision();
+            engine.setPiece (have ? std::make_shared<const LinearTake::Data> (engine.linear.snapshot()) : nullptr, engine.linear.barOffset());
+        }
+        engine.pieceView = visible && have ? 1 : 0;
         const auto st = engine.recorder.getState();
         if (st == RecorderEngine::State::Recording) seconds = engine.recorder.getElapsedSeconds();
     }
@@ -68,6 +76,28 @@ public:
             g.fillRect (x - lw * 0.5f, (laneY - 12.0f) * q.ky, lw, (6.0f * laneStep + 8.0f) * q.ky);
         }
 
+        else if (take.length() > 0.0)
+        {   // η θέση του Play. Πάτημα πάνω στη γραμμή = από εκεί, στην πιο κοντινή αρχή μέτρου
+            const double beats = (double) (span * beatsPerBar);
+            const float x = (laneX + laneW * (float) (juce::jlimit (0.0, beats, engine.piecePos.load()) / beats)) * q.kx, lw = 3.0f * juce::jmax (0.7f, q.s);
+            const float y = (laneY - 12.0f) * q.ky, w = 8.0f * q.s;
+            g.setColour (juce::Colours::white);
+            g.fillRect (x - lw * 0.5f, y, lw, (6.0f * laneStep + 8.0f) * q.ky);
+            juce::Path flag; flag.startNewSubPath (x - w, y); flag.lineTo (x + w, y); flag.lineTo (x, y + 1.4f * w); flag.closeSubPath(); g.fillPath (flag);
+            const double off = take.barOffset();
+            auto spot = [&] (double beat, double from, double to)   // from, to: όρια του πατήματος σε beats
+            {
+                const float x0 = (laneX + laneW * (float) (from / beats)) * q.kx, x1 = (laneX + laneW * (float) (to / beats)) * q.kx;
+                hot.push_back ({ { x0, (laneY - 36.0f) * q.ky, x1 - x0, (6.0f * laneStep + 32.0f) * q.ky }, [this, beat] { engine.pieceSeek = beat; } });
+            };
+            double prev = 0.0, from = 0.0;                          // το πρώτο σημείο είναι πάντα η αρχή της λήψης
+            for (double t = off > 0.0 ? off : (double) beatsPerBar; t < take.length() - 0.05; t += beatsPerBar)
+            {
+                spot (prev, from, 0.5 * (prev + t)); from = 0.5 * (prev + t); prev = t;
+            }
+            spot (prev, from, juce::jmin (beats, take.length()));
+        }
+
         // Rec Audio (A#0): ξεκινά και σταματά μαζί με το Linear
         const auto st = engine.recorder.getState();
         const bool rec = st == RecorderEngine::State::Recording;
@@ -76,9 +106,16 @@ public:
         const float d = 8.0f * fs;
         g.setColour (rec ? white : hobby::kRed); g.fillEllipse (r.getX() + 24.0f * q.kx - d, r.getCentreY() - d, 2.0f * d, 2.0f * d);
         const int sec = (int) (rec || take.isOn() ? seconds : take.seconds());
+        auto mmss = [] (int s) { return juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2); };
+        const bool idle = ! rec && ! take.isOn() && take.length() > 0.0;
         g.setColour (rec ? white : juce::Colour (0xffe6e0d8)); g.setFont (hobby::makeFont (face, 21.0f * fs).boldened());
-        g.drawText (st == RecorderEngine::State::Error ? juce::String ("ERROR") : juce::String (sec / 60) + ":" + juce::String (sec % 60).paddedLeft ('0', 2),
+        g.drawText (st == RecorderEngine::State::Error ? juce::String ("ERROR") : mmss (idle ? (int) (take.secondsTo (engine.piecePos.load()) + 1.0e-3) : sec),
                     r.withTrimmedLeft (44.0f * q.kx), juce::Justification::centredLeft, false);
+        if (idle && st != RecorderEngine::State::Error)
+        {
+            g.setColour (dim); g.setFont (hobby::makeFont (face, 18.0f * fs));
+            g.drawText ("/ " + mmss (sec), r.withTrimmedLeft (90.0f * q.kx), juce::Justification::centredLeft, false);
+        }
         g.setColour (rec ? white : dim); g.setFont (hobby::makeFont (face, 16.0f * fs));
         g.drawText ("A#0", r.withTrimmedRight (14.0f * q.kx), juce::Justification::centredRight, false);
         hot.push_back ({ r.expanded (6.0f * q.kx, 8.0f * q.ky), [this] { if (onRec) onRec(); } });
@@ -97,7 +134,7 @@ private:
     Engine& engine;
     juce::Image cache;
     juce::String seenSig;
-    int seenRev = -1;
+    int seenRev = -1, pieceRev = -1;
     double seenMs = 0.0, cost = 0.0, seconds = 0.0;
 
     void content (juce::Graphics& g, const LoopGrid::Geo& q, float fs, juce::Typeface::Ptr face, juce::Colour (*light) (int), int set, int span)

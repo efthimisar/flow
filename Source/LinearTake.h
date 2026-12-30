@@ -114,6 +114,7 @@ public:
     const std::vector<Run>& runMap() const { return runs; }
     double clockAtStart() const { return origin + clock0; }
     double seconds() const { return secondsAt (tempo, origin, end); }
+    double secondsTo (double beats) const { return secondsAt (tempo, origin, origin + beats); }
     static double secondsAt (const std::vector<Tempo>& m, double from, double to)
     {
         double s = 0.0, t = from, bpm = m.empty() ? 120.0 : m.front().bpm;

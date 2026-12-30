@@ -672,9 +672,11 @@ void RecorderEngine::workerStep()
             // ήχος πάνω από το όριο ή νέα νότα/sustain από τον παίκτη = παίζεις· αλλιώς ησυχία
             bool live = chunk.getMagnitude (0, 0, cnt) > thresholdLin || chunk.getMagnitude (1, 0, cnt) > thresholdLin;
             const int64_t act = lastActivity.load (std::memory_order_relaxed);
-            if (act > lastActSeen) { lastActSeen = act; live = true; }
+            const bool key = act > lastActSeen;
+            if (key) { lastActSeen = act; live = true; }
+            const int keep = autoHold.load (std::memory_order_relaxed);
             if (live) lastLive = framesConsumed;
-            if (getState() == State::Armed && live) startTake (cnt);   // ξεκινά με το πρώτο πλήκτρο ή ήχο· το chunk αυτό γράφεται παρακάτω
+            if (getState() == State::Armed && live && (keep == 0 || (keep == 1 && key))) startTake (cnt);   // ξεκινά με το πρώτο πλήκτρο ή ήχο· το chunk αυτό γράφεται παρακάτω
         }
 
         switch (getState())

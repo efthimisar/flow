@@ -38,6 +38,8 @@ public:
     // αυτόματο Rec Audio: γράφει μόνο του όταν παίζεις (πλήκτρο ή ήχος) και κόβει το κομμάτι μετά από ησυχία
     void setAuto (bool on) { autoMode.store (on); notify(); }
     bool isAuto() const noexcept { return autoMode.load(); }
+    // audio thread: όσο παίζει το κομμάτι του Linear το αυτόματο Rec Audio δεν ξεκινά νέα λήψη πάνω του. 2 = καθόλου, 1 = μόνο με πλήκτρο (σβήνει ακόμα ο ήχος του), 0 = κανονικά
+    void holdAuto (int h) noexcept { autoHold.store (h, std::memory_order_relaxed); }
     void humanActivity() noexcept { lastActivity.store (framesPushed.load (std::memory_order_relaxed), std::memory_order_relaxed); }   // audio thread: νότα ή sustain από τον παίκτη
 
     // audio thread: τα MIDI που παίρνει κάθε block (νότες, CC, pitch bend) κατά τη λήψη· πάνε στο zip ως Block NN.mid
@@ -130,6 +132,7 @@ private:
     std::atomic<int64_t> framesWritten { 0 };
     std::atomic<bool> pressRequested { false };
     std::atomic<bool> autoMode { false };
+    std::atomic<int> autoHold { 0 };
     std::atomic<int64_t> lastActivity { -1 };
     int64_t lastLive = 0, lastActSeen = -1;     // μόνο worker: τελευταίο frame με ήχο ή πλήκτρο
     std::vector<MidiEv> pendMidi;               // MIDI πριν ξεκινήσει αυτόματο take (για να μην χαθούν οι πρώτες νότες)

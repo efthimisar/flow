@@ -160,10 +160,80 @@ static void t_save_and_midi()
     linearFromXml (q, bad, [] (int i) { return i; }); CHECK (q.lane (0).notes.size() == 1 && q.lane (0).segs.empty() && q.lane (0).midi.empty());
 }
 
+// όργανο που θυμάται πότε ακριβώς πήρε τι, και τι του είπε ο host
+struct Tap : public Fake
+{
+    struct E { juce::int64 at; int a, b, c; };
+    std::vector<E> got; juce::int64 now = 0; bool playing = false; double bpm = 0, ppq = 0;
+    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer& m) override
+    {
+        if (auto* h = getPlayHead()) if (auto p = h->getPosition()) { playing = p->getIsPlaying(); bpm = *p->getBpm(); ppq = *p->getPpqPosition(); }
+        for (auto x : m) got.push_back ({ now + x.samplePosition, x.data[0], x.data[1], x.numBytes > 2 ? x.data[2] : 0 });
+        now += b.getNumSamples(); Fake::processBlock (b, m);
+    }
+};
+static void t_play()
+{
+    std::printf ("Play του κομματιού: ίδιο MIDI την ίδια στιγμή, tempo, από τη μέση, στοπ, τέλος\n");
+    Rig r; std::array<Tap*, 2> tp {};
+    for (int b = 0; b < 2; ++b) { r.add (b, 36 + 24 * b, 59 + 24 * b); auto t = std::make_unique<Tap>(); tp[(size_t) b] = t.get(); r.e.swapPlugin (b, std::move (t), false); }
+    r.e.recorder.setFolder (dir()); r.e.setSlot (0, 1, mk (40, 4)); r.step (4);
+    auto& L = r.e.linear; auto& P = r.e.piece;
+    r.e.pieceView = 1; r.e.pressPlayStop(); r.step (2); CHECK (! P.playing); r.e.pieceView = 0;           // χωρίς κομμάτι δεν παίζει τίποτα
+    for (int i = 0; i < 100; ++i) { r.step (1); juce::Thread::sleep (5); }
+    if (r.e.loopsStopped.load() != 0) { r.e.pressPlayStop(); for (int i = 0; i < 100; ++i) { r.step (1); juce::Thread::sleep (5); } }
+    CHECK (r.e.pluginsRun.load() == 1);
+    recTo (r, true); const double o = L.originBeat(); std::array<juce::int64, 2> z {}; std::array<size_t, 2> n0 {};
+    const double back = (now (r) - o) / BPS * 256; for (size_t b = 0; b < 2; ++b) { z[b] = tp[b]->now - (juce::int64) (back + 0.5); n0[b] = tp[b]->got.size(); }
+    r.e.pressTile (0, 1); to (r, o + 1); r.on (72); to (r, o + 2.6); r.off (72); r.run (juce::MidiMessage::pitchWheel (1, 9000));
+    to (r, o + 5); r.e.tempo = 90.0; r.on (74); to (r, o + 7); r.e.pluginsRun = 0; to (r, o + 9); r.off (74); r.run (juce::MidiMessage::pitchWheel (1, 8192)); r.e.pluginsRun = 1; to (r, o + 13);
+    std::array<std::vector<Tap::E>, 2> was; recTo (r, false);
+    const double len = L.length();
+    r.e.pressPlayStop(); for (int i = 0; i < 100; ++i) { r.step (1); juce::Thread::sleep (5); }           // σε άλλη οθόνη: το ίδιο κουμπί σταματά τις λούπες
+    CHECK (r.e.loopsStopped.load() != 0 && ! P.playing);
+    for (size_t b = 0; b < 2; ++b) was[b].assign (tp[b]->got.begin() + (long) n0[b], tp[b]->got.end());
+    r.e.setPiece (std::make_shared<const LinearTake::Data> (L.snapshot())); r.e.pieceView = 1;
+    r.e.tempo = 150.0;                                                                                  // το κομμάτι κρατά το δικό του tempo
+    std::array<juce::int64, 2> y {}; for (size_t b = 0; b < 2; ++b) { y[b] = tp[b]->now; tp[b]->got.clear(); }
+    r.e.pressPlayStop(); r.step (1); CHECK (P.playing && r.e.piecePlaying.load() == 1 && tp[0]->playing && std::abs (tp[0]->ppq - o) < 1e-6 && std::abs (tp[0]->bpm - 120) < 1e-6);
+    bool sawStop = false, saw90 = false; bool ran = true; int blocks = 0;
+    while (P.playing && ++blocks < 20000) { r.step (1); poll (r); if (P.playing) { const double at = P.from(); if (at > 7.1 && at < 8.9) sawStop = sawStop || ! tp[1]->playing; if (at > 5.1) saw90 = saw90 || std::abs (tp[1]->bpm - 90) < 1e-6; if (at < 6.9 || at > 9.1) ran = ran && tp[1]->playing; } }
+    CHECK (ran && sawStop && saw90 && ! P.playing && P.pos == 0.0 && ! tp[0]->playing);
+    for (size_t b = 0; b < 2; ++b)
+    {
+        const auto& a = was[b]; const auto& c = tp[b]->got; bool same = c.size() >= 6; juce::int64 worst = 0; size_t n = 0;
+        for (size_t i = 0; i < a.size() && a[i].at - z[b] < (juce::int64) (P.score->length > 0 ? c.empty() ? 0 : c.back().at - y[b] - 600 : 0); ++i, ++n)
+        {
+            if (i >= c.size() || a[i].a != c[i].a || a[i].b != c[i].b || a[i].c != c[i].c) { same = false; break; }
+            worst = std::max (worst, std::abs ((a[i].at - z[b]) - (c[i].at - y[b])));
+        }
+        std::printf ("  block %d: %d γεγονότα, μεγαλύτερη απόκλιση %d δείγματα\n", (int) b + 1, (int) n, (int) worst);
+        CHECK (same && n >= 5 && worst <= 2);
+        std::array<int, 128> h {}; for (const auto& e : c) { if ((e.a & 0xf0) == 0x90) ++h[(size_t) e.b]; if ((e.a & 0xf0) == 0x80) --h[(size_t) e.b]; } CHECK (std::all_of (h.begin(), h.end(), [] (int k) { return k == 0; }));
+    }
+    // από τη μέση: η κρατημένη νότα 74 και το bend ακούγονται αμέσως, στο στοπ σβήνουν
+    r.e.pieceSeek = 6.0; r.step (1); CHECK (eq (r.e.piecePos.load(), 6.0, 1e-9));
+    tp[1]->got.clear(); r.e.pressPlayStop(); r.step (1);
+    CHECK (tp[1]->got.size() == 2 && tp[1]->got[0].a == 0xe0 && tp[1]->got[1].a == 0x90 && tp[1]->got[1].b == 74);
+    r.on (76); r.step (2); CHECK (tp[1]->got.back().b == 76);                                               // παίζεις από πάνω
+    r.off (76); r.e.pressPlayStop(); r.step (1);
+    CHECK (! P.playing && tp[1]->got.size() == 6 && tp[1]->got[4].a == 0x80 && tp[1]->got[4].b == 74 && tp[1]->got[5].a == 0xe0 && tp[1]->got[5].c == 64);
+    const double stay = P.pos; r.step (20); CHECK (P.pos == stay && stay > 6.0 && tp[1]->got.size() == 6);  // μένει εκεί που σταμάτησε
+    // άλμα όσο παίζει, νέο κομμάτι όσο παίζει, Rec Audio όσο παίζει
+    r.e.pressPlayStop(); r.step (2); r.e.pieceSeek = 1.0; r.step (2); CHECK (P.playing && P.pos < 1.1);
+    CHECK (L.length() == len);
+    recTo (r, true); r.step (2); CHECK (! P.playing); recTo (r, false);
+    r.e.pressPlayStop(); r.step (2); CHECK (P.playing); tp[1]->got.clear(); r.e.setPiece (nullptr); r.step (2); CHECK (! P.playing);
+    bool on = false; for (const auto& e : tp[1]->got) on = on || (e.a & 0xf0) == 0x90; CHECK (! on);
+    // μετά το κομμάτι: μια νέα λούπα ακούγεται
+    r.e.pieceView = 0; r.e.tempo = 120.0; r.e.pressMain (1); r.step (2); r.on (70); r.step (20); r.off (70); const double q = now (r); to (r, q + 3); r.e.pressMain (1); to (r, q + 6); tp[1]->got.clear(); to (r, q + 12);
+    CHECK (tp[1]->got.size() >= 2 && r.e.loopsStopped.load() == 0 && r.e.loopStoppedOut[0].load() != 0);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_free_and_loop(); t_overdub_mute_switch(); t_shift_and_order(); t_save_and_midi();
+    t_free_and_loop(); t_overdub_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play();
     dir().deleteRecursively();
     std::printf ("%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     std::fflush (stdout); _exit (fails ? 1 : 0);
