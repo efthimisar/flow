@@ -22,6 +22,9 @@ public:
     static juce::Rectangle<float> recRect (const LoopGrid::Geo& q) { return { 40.0f * q.kx, 22.0f * q.ky, 196.0f * q.kx, 42.0f * q.ky }; }
     static int spanBars (double beats) { int s = 16; while ((double) (s * beatsPerBar) < beats && s < 1 << 14) s *= 2; return s; }
 
+    // όταν σταματήσει η λήψη απλώνεται σε όλο το πλάτος (ανά 4 μέτρα, τουλάχιστον 16)· λίγα ms μετά τη γραμμή του μέτρου δεν ανοίγουν νέο
+    static int fitBars (double beats) { return juce::jmax (16, 4 * (int) std::ceil ((beats - 0.5) / (4.0 * beatsPerBar))); }
+
     // από το χρονόμετρο της οθόνης, ακόμη και όταν φαίνεται άλλη προβολή
     void poll()
     {
@@ -39,7 +42,7 @@ public:
         const juce::Colour dark (0xff262220), white (0xfff3f4f6), dim (0xff968e86), panel (0xff3a332e);
         const auto& take = engine.linear;
         const int set = juce::jlimit (0, numBlocks / setSize - 1, engine.activeSet.load());
-        const int span = spanBars (take.length());
+        const int span = take.isOn() ? spanBars (take.length()) : fitBars (take.length());
 
         // το περιεχόμενο κρατιέται σε εικόνα και ξαναζωγραφίζεται έως 10 φορές το δευτερόλεπτο (πιο αραιά σε πολύ γεμάτο κομμάτι)· η γραμμή κινείται ομαλά από πάνω
         const float k = juce::jlimit (1.0f, 3.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
@@ -101,11 +104,11 @@ private:
     {
         const auto& take = engine.linear;
         const juce::Colour dark (0xff262220), base (0xff2d2926), white (0xfff3f4f6), dim (0xff968e86), faint (0xff5a514a);
-        const double org = take.originBeat(), now = take.endBeat(), beats = (double) (span * beatsPerBar);
+        const double org = take.originBeat(), now = juce::jmin (take.endBeat(), org + (double) (span * beatsPerBar)), beats = (double) (span * beatsPerBar);
         auto X = [&] (double beat) { return (laneX + laneW * (float) ((beat - org) / beats)) * q.kx; };
 
         const double off = take.barOffset();             // τα μέτρα είναι αυτά των λουπών: πριν από το 1 μένει ό,τι έπαιξες ως την πρώτη γραμμή
-        const int step = juce::jmax (1, span / 8);
+        int step = 1; while (span / step > 10) step *= 2;
         g.setFont (hobby::makeFont (face, 15.0f * fs));
         for (int bar = 0; bar <= span; bar += step)
         {
@@ -151,7 +154,7 @@ private:
 
             for (const auto& s : l.segs)
             {
-                const double e = s.open ? now : s.e;
+                const double e = juce::jmin (now, s.open ? now : s.e);
                 if (e <= s.s) continue;
                 const float gap = juce::jmin (1.0f, 0.08f * (float) (s.L > 0.0 ? s.L : 4.0) * laneW * q.kx / (float) beats);
                 if (s.rec)
