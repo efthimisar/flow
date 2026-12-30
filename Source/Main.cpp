@@ -1770,7 +1770,7 @@ private:
         const int b = autoRecBlock;
         autoRecBlock = -1;
         if (b < 0) return;
-        auto p = flow::ParamAutoLoop::fromRecording (std::move (autoRecEv), autoNow() - autoRecT0, autoNow());
+        auto p = flow::ParamAutoLoop::fromRecording (std::move (autoRecEv), autoNow() - autoRecT0, autoNow(), engine.tempo.load());
         autoRecEv.clear();
         if (! p.has) { setMessage (gr ("Params: nothing recorded")); flow::flowLog ("param automation: nothing recorded"); return; }
         flow::flowLog ("param automation: block " + String (b + 1) + ", " + String ((int) p.ev.size()) + " events, " + String (p.len, 2) + " s");
@@ -1834,7 +1834,7 @@ private:
             auto* pl = engine.getPlugin (b);
             if (pl == nullptr) continue;
             const auto& prms = pl->getParameters();
-            pa.tick (now, [&prms] (int idx, float v) { if (idx >= 0 && idx < prms.size()) prms[idx]->setValueNotifyingHost (v); });
+            pa.tick (now, engine.tempo.load(), [&prms] (int idx, float v) { if (idx >= 0 && idx < prms.size()) prms[idx]->setValueNotifyingHost (v); });
         }
     }
 
@@ -5386,6 +5386,7 @@ private:
             {
                 auto* ae = e->createNewChildElement ("ParamAuto");
                 ae->setAttribute ("len", paramAuto[(size_t) b].len);
+                if (paramAuto[(size_t) b].bpm > 0.0) ae->setAttribute ("bpm", paramAuto[(size_t) b].bpm);
                 ae->addTextElement (String (paramAuto[(size_t) b].toText()));
             }
             pluginElement (*e, "Instrument", engine.getPlugin (b), fresh);
@@ -5727,7 +5728,7 @@ private:
 
             paramAuto[(size_t) slot] = flow::ParamAutoLoop();
             if (auto* pe = e->getChildByName ("ParamAuto"))
-                paramAuto[(size_t) slot].fromText (pe->getDoubleAttribute ("len", 0.0), pe->getAllSubText().toStdString(), autoNow());
+                paramAuto[(size_t) slot].fromText (pe->getDoubleAttribute ("len", 0.0), pe->getAllSubText().toStdString(), autoNow(), pe->getDoubleAttribute ("bpm", 0.0));
             if (auto* ke = e->getChildByName ("Orb"))
             {
                 readKnobs (*ke, blockKnobs[(size_t) slot]);
