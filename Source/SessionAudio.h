@@ -2,7 +2,9 @@
 // Ο ήχος του Rec Audio-In loop στην αυτόματη αποθήκευση. Ζει σε δικό του αρχείο (έως ~46 MB) δίπλα στο Flow-session.xml, ώστε να γράφεται
 // μόνο όταν αλλάζει ο ήχος και όχι σε κάθε αποθήκευση. Κάθε αρχείο έχει μοναδικό όνομα και το session λέει ποιο είναι το δικό του.
 // Μορφή: "FLAL", έκδοση, μήκος, στρώσεις (int32), μετά ανά στρώση L και R σε int16.
+// Έκδοση 2: μετά τις στρώσεις το μήκος του loop σε beats (double), και πριν από κάθε στρώση το μήκος της (int32) και ο ρυθμός δειγματοληψίας της (double).
 #include <juce_core/juce_core.h>
+#include "AudioLoop.h"
 #include <cmath>
 #include <vector>
 
@@ -14,6 +16,7 @@ struct SessionAudio
     juce::String name;                                // κενό = δεν υπάρχει loop
     int length = 0;
     Layers layers;
+    AudioLoop::Timing timing;
 
     static constexpr const char* pattern = "Flow-session-audio-*.bin";
     static juce::String newName() { return "Flow-session-audio-" + juce::Uuid().toString() + ".bin"; }
@@ -25,10 +28,12 @@ struct SessionAudio
         {
             juce::FileOutputStream out (tmp.getFile(), 1 << 16);
             if (! out.openedOk()) return false;
-            out.write ("FLAL", 4); out.writeInt (1); out.writeInt (length); out.writeInt ((int) layers.size());
+            out.write ("FLAL", 4); out.writeInt (2); out.writeInt (length); out.writeInt ((int) layers.size()); out.writeDouble (timing.beats);
             std::vector<juce::int16> q;
-            for (const auto& v : layers)
+            for (size_t l = 0; l < layers.size(); ++l)
             {
+                const auto& v = layers[l];
+                out.writeInt ((int) (v.size() / 2)); out.writeDouble (l < timing.rates.size() ? timing.rates[l] : 0.0);
                 q.resize (v.size());
                 for (size_t i = 0; i < v.size(); ++i)
                     q[i] = (juce::int16) juce::ByteOrder::swapIfBigEndian ((juce::uint16) (juce::int16) std::lround (juce::jlimit (-1.0f, 1.0f, v[i]) * 32767.0f));
@@ -40,17 +45,24 @@ struct SessionAudio
         return tmp.overwriteTargetFileWithTemporary();
     }
 
-    static bool read (const juce::File& f, int& length, Layers& layers)
+    static bool read (const juce::File& f, int& length, Layers& layers, AudioLoop::Timing& timing)
     {
-        layers.clear(); length = 0;
+        layers.clear(); length = 0; timing = {};
         juce::FileInputStream in (f);
         char magic[4] {};
-        if (! in.openedOk() || in.read (magic, 4) != 4 || std::memcmp (magic, "FLAL", 4) != 0 || in.readInt() != 1) return false;
+        if (! in.openedOk() || in.read (magic, 4) != 4 || std::memcmp (magic, "FLAL", 4) != 0) return false;
+        const int version = in.readInt();
+        if (version != 1 && version != 2) return false;
         const int len = in.readInt(), n = in.readInt();
-        if (len <= 0 || n <= 0 || n > 16 || in.getTotalLength() != 16 + (juce::int64) len * 4 * n) return false;
-        std::vector<juce::int16> q ((size_t) len * 2);
+        if (len <= 0 || n <= 0 || n > 16) return false;
+        if (version == 2) timing.beats = in.readDouble();
+        std::vector<juce::int16> q;
         for (int l = 0; l < n; ++l)
         {
+            const int own = version == 2 ? in.readInt() : len;
+            if (version == 2) timing.rates.push_back (in.readDouble());
+            if (own <= 0 || (juce::int64) own * 4 > in.getNumBytesRemaining()) { layers.clear(); return false; }
+            q.resize ((size_t) own * 2);
             const int bytes = (int) (q.size() * sizeof (juce::int16));
             if (in.read (q.data(), bytes) != bytes) { layers.clear(); return false; }
             std::vector<float> v (q.size());

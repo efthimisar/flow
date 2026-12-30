@@ -105,6 +105,13 @@ int main (int argc, char** argv)
     m.restoreLastSession(); pump (800);
     OK (std::abs (e.linear.length() - beats) < 1e-6 && ! e.linear.lane (1).midi.empty());
     OK (sameAudio (2)); OK (e.slotFull[0][3] != 0);
+    {   // και μέσα σε αρχείο set: ο ήχος και το μήκος του σε beats
+        int n = 0; std::vector<std::vector<float>> v; flow::AudioLoop::Timing before, after;
+        e.audioLoop.snapshot (n, v, &before);
+        auto x = m.createSetXml (false, true); m.applySet (*x, {}); pump (800);
+        OK (sameAudio (2)); e.audioLoop.snapshot (n, v, &after);
+        OK (before.beats > 0.0 && std::abs (before.beats - after.beats) < 1e-6 && after.rates.size() == 2 && after.rates == before.rates);
+    }
     pump (400); OK (files() == 2);                     // του αντιγράφου και του τωρινού· τα παλιά σβήστηκαν
     m.newEmptySet(); OK (e.linear.length() <= 0.0); pump (7000);
     OK (files() == 1 && m.hasSessionBackup());          // άδειο set: μένει μόνο ο ήχος του αντιγράφου

@@ -5466,16 +5466,20 @@ private:
         }
         if (withLoops && withAudioLoop)   // Rec Audio-In loop: στρώσεις 16-bit μέσα στο αρχείο set
         {
-            int alen = 0; std::vector<std::vector<float>> alay;
-            if (engine.audioLoop.snapshot (alen, alay))
+            int alen = 0; std::vector<std::vector<float>> alay; flow::AudioLoop::Timing time;
+            if (engine.audioLoop.snapshot (alen, alay, &time))
             {
                 auto* ae = root->createNewChildElement ("AudioLoop");
                 ae->setAttribute ("len", alen);
-                for (auto& v : alay)
+                ae->setAttribute ("beats", time.beats);
+                for (size_t l = 0; l < alay.size(); ++l)
                 {
+                    const auto& v = alay[l];
                     std::vector<int16> q (v.size());
                     for (size_t i = 0; i < v.size(); ++i) q[i] = (int16) std::lround (jlimit (-1.0f, 1.0f, v[i]) * 32767.0f);
-                    ae->createNewChildElement ("Layer")->addTextElement (Base64::toBase64 (q.data(), q.size() * sizeof (int16)));
+                    auto* le = ae->createNewChildElement ("Layer");
+                    le->setAttribute ("rate", time.rates[l]);
+                    le->addTextElement (Base64::toBase64 (q.data(), q.size() * sizeof (int16)));
                 }
             }
         }
@@ -5679,21 +5683,24 @@ private:
                 if (safe == nullptr) return;
                 int len = 0;
                 std::vector<std::vector<float>> lay;
-                if (copy == nullptr) flow::SessionAudio::read (audioFile, len, lay);
+                flow::AudioLoop::Timing time;
+                if (copy == nullptr) flow::SessionAudio::read (audioFile, len, lay, time);
                 else
                 {
                     len = copy->getIntAttribute ("len", 0);
+                    time.beats = copy->getDoubleAttribute ("beats", 0.0);
                     for (auto* le : copy->getChildWithTagNameIterator ("Layer"))
                     {
                         MemoryOutputStream mo;
-                        if (! Base64::convertFromBase64 (mo, le->getAllSubText().trim()) || mo.getDataSize() != (size_t) len * 2 * sizeof (int16)) { lay.clear(); break; }
+                        if (! Base64::convertFromBase64 (mo, le->getAllSubText().trim()) || mo.getDataSize() == 0 || mo.getDataSize() % (2 * sizeof (int16)) != 0) { lay.clear(); break; }
                         const auto* q = static_cast<const int16*> (mo.getData());
-                        std::vector<float> v ((size_t) len * 2);
+                        std::vector<float> v (mo.getDataSize() / sizeof (int16));
+                        time.rates.push_back (le->getDoubleAttribute ("rate", 0.0));
                         for (size_t i = 0; i < v.size(); ++i) v[i] = (float) q[i] / 32767.0f;
                         lay.push_back (std::move (v));
                     }
                 }
-                const bool ok = ! lay.empty() && safe->engine.audioLoop.restore (len, lay);
+                const bool ok = ! lay.empty() && safe->engine.audioLoop.restore (len, lay, time);
                 flow::flowLog (String ("audio-in loop: restore ") + (ok ? "ok" : "failed") + ", layers " + String ((int) lay.size()) + ", length " + String (len));
                 if (ok) { safe->setMessage (gr ("Audio-In loop loaded (press play)")); safe->saveNow(); }
             });
@@ -5961,7 +5968,7 @@ private:
         if (v != audioSavedVer || audioWriteFailed.exchange (false))
         {
             audio = std::make_shared<flow::SessionAudio>();
-            if (engine.audioLoop.snapshot (audio->length, audio->layers)) audio->name = flow::SessionAudio::newName();
+            if (engine.audioLoop.snapshot (audio->length, audio->layers, &audio->timing)) audio->name = flow::SessionAudio::newName();
             audioName = audio->name;
             audioSavedVer = v;
         }
@@ -6635,7 +6642,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.78"; }
+    const String getApplicationVersion() override { return "0.90.79"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
