@@ -11,6 +11,7 @@
 #      όνομα           repo           zip του release           τι έχει μέσα το zip
 each() {
   "$1" "Flow"          Flow           Flow-macOS.zip            "Flow.app"
+  "$1" "Prisma Synth"  prisma-synth   Prisma-Synth-mac.zip      "Prisma Synth.vst3"
   "$1" "Nektar"        nectar         Nektar-macOS-arm64.zip    "Nektar.vst3"
   "$1" "Wave Drum"     wave-drum      Wave-Drum-mac.zip         "Wave Drum.vst3"
   "$1" "Tape Recorder" tape-recorder  TapeRecorder-macOS.zip    "Tape Recorder.vst3"
