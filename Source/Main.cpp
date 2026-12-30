@@ -1155,7 +1155,7 @@ private:
         std::array<uint8_t, 79> led {};
         const uint8_t low = 17 * 4, high = 17 * 4 + 3;   // άσπρο
         for (int i = 2; i <= 9; ++i) led[(size_t) i] = low;                                   // τα 8 πάνω από τις οθόνες
-        for (int i : { 10, 11, 12, 13, 15, 19, 20, 32, 33, 36, 39 }) led[(size_t) i] = low;   // encoder, SCALE, QUANTIZE, AUTO, σελίδες, PLUG-IN, MIDI
+        for (int i : { 10, 11, 12, 13, 15, 19, 20, 32, 33, 36, 37, 39 }) led[(size_t) i] = low;   // encoder, SCALE, QUANTIZE, AUTO, σελίδες, PLUG-IN, MIXER (37: κατά σειρά, να φανεί στο S88), MIDI
         if (s88PlugLayer())
         {
             led[36] = high;
@@ -1268,6 +1268,12 @@ private:
             flow::flowLog (String ("scale assist: ") + (on ? "on" : "off") + ", scale " + String (engine.followRoot.load()) + (engine.followType.load() == 0 ? " major" : " minor") + (known ? "" : " (not found yet)"));
             lastLights.fill (0xff);   // να ξαναστείλει τα φώτα
             updateLights (true);
+            return;
+        }
+        if (ctl == 8)   // κουμπί MIXER του S88 (8, δεξιά από το PLUG-IN): επόμενη προβολή (Performance → Loop view → …)
+        {
+            loopsView.onView ((loopsView.view + 1) % LoopsView::numViews);
+            flow::flowLog ("view: " + String (loopsView.view) + " (S88 button 8)");
             return;
         }
         if (ctl == 10) { keyScreens.reclaim(); return; }   // κουμπί MIDI του S88: ξαναπαίρνει τις οθόνες αν τις έχει πάρει το Komplete Kontrol
