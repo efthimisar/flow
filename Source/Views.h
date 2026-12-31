@@ -2022,9 +2022,9 @@ public:
     std::function<void (int, int)> onTranspose;   // (block, +1 / -1 / 0 = μηδενισμός): οκτάβες
     std::function<void (int, int)> onSemitone;    // (block, +1 / -1 / 0 = μηδενισμός): ημιτόνια 0..11 (κύκλος, χωρίς αλλαγή οκτάβας)
 
-    float z = 1.0f;   // όλη η οθόνη: πόσο παραπάνω μεγαλώνει η λωρίδα πάνω από τα πλήκτρα (αριθμοί, λειτουργίες, μπάρα έντασης)
+    float z = 1.0f;   // όλη η οθόνη: μέγεθος των κύκλων (αριθμοί, λειτουργίες) σε σχέση με τα πλήκτρα
     bool roomy = false;   // όλη η οθόνη: η μπάρα έντασης ξεχωρίζει από τα πλήκτρα (κενό από κάτω, πιο χοντρή, πιο φωτεινή)
-    float stripUnits() const { return roomy ? 55.0f : 39.0f; }   // από την κορυφή των αριθμών ως τα πλήκτρα
+    float stripUnits() const { return roomy ? 50.0f : 39.0f; }   // από την κορυφή των αριθμών ως τα πλήκτρα
     float barH() const       { return roomy ? 5.0f : 3.0f; }
     float barTop() const     { return keysY - (roomy ? 13.0f : 4.0f); }
     float specialTop() const { return barTop() - (roomy ? 11.0f : 9.0f); }   // η λωρίδα του ειδικού block, πάνω από την μπάρα
