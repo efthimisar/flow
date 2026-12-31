@@ -2023,7 +2023,11 @@ public:
     std::function<void (int, int)> onSemitone;    // (block, +1 / -1 / 0 = μηδενισμός): ημιτόνια 0..11 (κύκλος, χωρίς αλλαγή οκτάβας)
 
     float z = 1.0f;   // όλη η οθόνη: πόσο παραπάνω μεγαλώνει η λωρίδα πάνω από τα πλήκτρα (αριθμοί, λειτουργίες, μπάρα έντασης)
-    static constexpr float stripUnits = 39.0f;
+    bool roomy = false;   // όλη η οθόνη: η μπάρα έντασης ξεχωρίζει από τα πλήκτρα (κενό από κάτω, πιο χοντρή, πιο φωτεινή)
+    float stripUnits() const { return roomy ? 55.0f : 39.0f; }   // από την κορυφή των αριθμών ως τα πλήκτρα
+    float barH() const       { return roomy ? 5.0f : 3.0f; }
+    float barTop() const     { return keysY - (roomy ? 13.0f : 4.0f); }
+    float specialTop() const { return barTop() - (roomy ? 11.0f : 9.0f); }   // η λωρίδα του ειδικού block, πάνω από την μπάρα
 
     Colour keyLight (int b) const { return engine.blockOff[(size_t) b].load() != 0 ? Colour (0xff7a7168) : blockLight (b); }
     Colour keyDeep (int b) const  { return engine.blockOff[(size_t) b].load() != 0 ? Colour (0xff4f4944) : blockDeep (b); }
@@ -2043,7 +2047,7 @@ public:
         kw = (float) getWidth() - 28.0f;
         const float ww = kw / 52.0f;
         labelY = 12.0f;
-        keysY = labelY + stripUnits * z;   // 8 px παραπάνω: χώρος για τη λωρίδα του ειδικού block
+        keysY = labelY + stripUnits();   // 8 px παραπάνω: χώρος για τη λωρίδα του ειδικού block
 
         for (auto& s : spans) s = Span();
         struct CtlDot { Point<float> p; float r; int n; };
@@ -2150,11 +2154,11 @@ public:
                 {
                     const float al = engine.blockOff[(size_t) sb].load() != 0 ? 0.3f : (sb == sel ? 1.0f : 0.8f);
                     auto& specialRect = specialRects[(size_t) spi];
-                    specialRect = { noteL[(size_t) a], keysY - 13.0f * z, noteR[(size_t) c] - noteL[(size_t) a], 8.0f * z };
+                    specialRect = { noteL[(size_t) a], specialTop(), noteR[(size_t) c] - noteL[(size_t) a], 8.0f };
                     auto& ss = spans[(size_t) sb];   // το ειδικό block έχει δικό του κυκλάκι ★ (και τις λειτουργίες του) αριστερά στη λωρίδα
                     ss.used = true; ss.l = specialRect.getX(); ss.r = specialRect.getRight();
                     g.setColour (Colours::white.withAlpha (al));
-                    g.fillRoundedRectangle (specialRect, 4.0f * z);
+                    g.fillRoundedRectangle (specialRect, 4.0f);
                     for (int n : { a, c })
                     {
                         const bool blk = flow::isBlackKey (n);
@@ -2400,12 +2404,12 @@ public:
                 g.strokePath (xp, PathStrokeType (1.5f * z, PathStrokeType::curved, PathStrokeType::rounded));
             }
 
-            const Rectangle<float> bar (s.l + 0.006f * kw, keysY - 1.0f - 3.0f * z, width - 0.012f * kw, 3.0f * z);
+            const Rectangle<float> bar (s.l + 0.006f * kw, barTop(), width - 0.012f * kw, barH());
             barRect[(size_t) b] = bar;
             g.setColour (Colour (0xff3a3430));
-            g.fillRoundedRectangle (bar, 1.5f * z);
-            g.setColour (engine.blockOff[(size_t) b].load() != 0 ? Colour (0xff6a635c) : Colour (0xff9a948b));   // γκρι
-            g.fillRoundedRectangle (bar.withWidth (jmax (0.0f, bar.getWidth() * engine.gainOut[(size_t) b].load())), 1.5f * z);
+            g.fillRoundedRectangle (bar, barH() * 0.5f);
+            g.setColour (engine.blockOff[(size_t) b].load() != 0 ? Colour (0xff6a635c) : Colour (roomy ? 0xffd2cbc0 : 0xff9a948b));   // γκρι
+            g.fillRoundedRectangle (bar.withWidth (jmax (0.0f, bar.getWidth() * engine.gainOut[(size_t) b].load())), barH() * 0.5f);
         }
     }
 
@@ -2480,7 +2484,7 @@ public:
             const auto& s = spans[(size_t) b];
             if (inMenu && b != expanded) continue;   // πάνω στο ανοιχτό μενού ακούει μόνο το block του
             if (! s.used || (! (inMenu && b == expanded) && (p.x < s.l || p.x > s.r || p.y < labelY - 2.0f || p.y > keysY + 56.0f))) continue;
-            if (engine.isSp (b) && p.y >= keysY - 13.0f * z) continue;   // κάτω από τα κυκλάκια το ειδικό block δεν παίρνει κλικ (τα πλήκτρα ανήκουν στα κανονικά blocks)
+            if (engine.isSp (b) && p.y >= specialTop()) continue;   // κάτω από τα κυκλάκια το ειδικό block δεν παίρνει κλικ (τα πλήκτρα ανήκουν στα κανονικά blocks)
 
             const bool onBar = barRect[(size_t) b].expanded (0.0f, 6.0f).contains (p);
             const bool onTr = trRect[(size_t) b].expanded (2.0f).contains (p);

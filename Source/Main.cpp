@@ -679,8 +679,8 @@ private:
         const int cw = jmax (minContentW, W - 2 * sideM);
         // όλη η οθόνη: ολόκληρο το κομμάτι των πλήκτρων (αριθμοί, μπάρα έντασης, πλήκτρα) μεγαλώνει με ΕΝΑΝ συντελεστή, στις αναλογίες του κανονικού παραθύρου
         keysScale = loopsView.full ? jlimit (1.0f, 1.8f, (float) (cw - 10) / 1065.0f) : 1.0f;
-        keyboardView.z = loopsView.full ? 1.4f : 1.0f;   // και η λωρίδα με τους αριθμούς και τις εντάσεις λίγο ακόμα
-        const int keysH = 10 + roundToInt (((float) (MainComponent::keysH - 10) + KeyboardView::stripUnits * (keyboardView.z - 1.0f)) * keysScale);
+        keyboardView.roomy = loopsView.full; keyboardView.z = loopsView.full ? 1.15f : 1.0f;   // και η λωρίδα με τους αριθμούς και τις εντάσεις λίγο ακόμα
+        const int keysH = 10 + roundToInt (((float) (MainComponent::keysH - 10) + keyboardView.stripUnits() - 39.0f) * keysScale);
         const int contentH = jmax (minContentH(), H - chromeH());
         const int y0 = topH + headerBarH + gapPx;
 
