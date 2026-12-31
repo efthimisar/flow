@@ -21,9 +21,11 @@ public:
     struct Geo
     {
         float kx, ky, s;
-        juce::Rectangle<float> tile (int c, int r) const { return { (40.0f + 202.0f * (float) c) * kx, (122.0f + 63.5f * (float) r) * ky, 192.0f * kx, 56.0f * ky }; }
-        juce::Rectangle<float> row (int r) const        { return { 1262.0f * kx, (122.0f + 63.5f * (float) r) * ky, 92.0f * kx, 56.0f * ky }; }
-        juce::Rectangle<float> set (int i) const        { return { (1262.0f + 47.0f * (float) i) * kx, 75.0f * ky, 45.0f * kx, 30.0f * ky }; }
+        // διάταξη Maschine Jam: πάνω τα 1-8, στη μέση 8 × 8 pads, κάτω η σειρά A-H (6 blocks και η εναλλαγή set στις θέσεις G-H)
+        juce::Rectangle<float> tile (int c, int r) const { return { (68.0f + 162.0f * (float) c) * kx, (124.0f + 59.0f * (float) r) * ky, 152.0f * kx, 52.0f * ky }; }
+        juce::Rectangle<float> row (int r) const        { return { (68.0f + 162.0f * (float) r) * kx, 70.0f * ky, 152.0f * kx, 38.0f * ky }; }
+        juce::Rectangle<float> group (int c) const      { return { (68.0f + 162.0f * (float) c) * kx, 602.0f * ky, 152.0f * kx, 36.0f * ky }; }
+        juce::Rectangle<float> set (int i) const        { return group (setSize + i); }
     };
     static Geo geo (juce::Rectangle<int> r) { const float kx = (float) r.getWidth() / 1400.0f, ky = (float) r.getHeight() / 657.0f; return { kx, ky, juce::jmin (kx, ky) }; }
 
@@ -44,16 +46,16 @@ public:
             const auto ub = (size_t) b;
             const bool act = engine.active[ub].load() != 0;
             const juce::Colour col = light (b);
-            const auto t0 = q.tile (c, 0);
-            const float d = 30.0f * fs;
-            const juce::Rectangle<float> dot (t0.getX(), t0.getY() - 32.0f * q.ky - d * 0.5f, d, d);
+            const auto gr = q.group (c);
+            const float d = 28.0f * fs;
+            const juce::Rectangle<float> dot (gr.getX(), gr.getCentreY() - d * 0.5f, d, d);
             g.setColour (act ? col : base.brighter (0.1f)); g.fillEllipse (dot);
             g.setColour (act ? dark : faint); g.setFont (font (18.0f).boldened());
             g.drawText (juce::String (b + 1), dot, juce::Justification::centred, false);
             if (act && blockName)
             {
-                g.setColour (juce::Colour (0xffe6e0d8)); g.setFont (font (19.0f));
-                g.drawText (blockName (b), dot.withX (dot.getRight() + 8.0f * q.kx).withRight (t0.getRight()), juce::Justification::centredLeft, true);
+                g.setColour (juce::Colour (0xffe6e0d8)); g.setFont (font (18.0f));
+                g.drawText (blockName (b), dot.withX (dot.getRight() + 8.0f * q.kx).withRight (gr.getRight()), juce::Justification::centredLeft, true);
             }
 
             const int live = engine.liveRow[ub].load(), pend = engine.rowPend[ub].load(), st = engine.loopStateOut[ub].load();
@@ -66,20 +68,24 @@ public:
             }
         }
 
-        const int wait = pendingRow ? pendingRow() : -1;
-        for (int r = 0; r < numRows; ++r)
+        for (int c = setSize; c < 8; ++c)   // G-H: δεν έχουν block
+            for (int r = 0; r < numRows; ++r) { g.setColour (base.withAlpha (0.45f)); g.fillRoundedRectangle (q.tile (c, r), 9.0f * q.s); }
+
+        const int wait = pendingRow ? pendingRow() : -1, cur = engine.sceneIndexNow.load();
+        for (int r = 0; r < numRows; ++r)   // 1-8 πάνω, όπως στο Jam. Το κάθε ένα βάζει τη ΣΕΙΡΑ του, γι' αυτό ο ίδιος αριθμός φαίνεται και αριστερά της
         {
             bool any = false;
             for (int b = 0; b < numBlocks && ! any; ++b) any = engine.active[(size_t) b].load() != 0 && engine.tileHasLoop (b, r);
             const auto t = q.row (r);
-            const float cr = 9.0f * q.s;
-            g.setColour (any ? panel : base); g.fillRoundedRectangle (t, cr);
-            if (r == wait) { g.setColour (blink ? white : dim); g.drawRoundedRectangle (t.reduced (1.5f), cr, 2.5f * q.s); }
-            g.setColour (any ? white : faint);
-            triangle (g, { t.getX() + t.getWidth() * 0.31f, t.getCentreY() }, 8.0f * fs);
-            g.setFont (font (20.0f).boldened());
-            g.drawText (juce::String (r + 1), t.withTrimmedLeft (t.getWidth() * 0.5f), juce::Justification::centred, false);
-            if (any) hot.push_back ({ t.expanded (4.0f * q.kx, 3.0f * q.ky), [this, r] { if (onRow) onRow (r); } });
+            const float cr = 8.0f * q.s;
+            const bool on = any && (r == wait ? blink : r == cur && wait < 0);
+            g.setColour (on ? white : any ? panel : base); g.fillRoundedRectangle (t, cr);
+            g.setColour (on ? dark : any ? white : faint); g.setFont (font (20.0f).boldened());
+            g.drawText (juce::String (r + 1), t, juce::Justification::centred, false);
+            const auto t0 = q.tile (0, r);
+            g.setColour (any && r == cur ? white : any ? dim : faint); g.setFont (font (18.0f).boldened());
+            g.drawText (juce::String (r + 1), t0.withX (34.0f * q.kx).withWidth (22.0f * q.kx), juce::Justification::centred, false);
+            if (any) hot.push_back ({ t.expanded (4.0f * q.kx, 6.0f * q.ky), [this, r] { if (onRow) onRow (r); } });
         }
 
         for (int i = 0; i < numBlocks / setSize; ++i)   // 1–6 / 7–12: το ίδιο set με το sustain, άρα πλήκτρα και πετάλια πάνε μαζί
@@ -141,7 +147,7 @@ private:
         auto notes = [&] (juce::Colour c)
         {
             g.setColour (c);
-            const float x0 = t.getX() + 14.0f * q.kx, w = 130.0f * q.kx, h = juce::jmax (2.0f, 4.5f * q.ky), y0 = t.getY() + 9.0f * q.ky, hh = t.getHeight() - 18.0f * q.ky - h;
+            const float x0 = t.getX() + 14.0f * q.kx, w = t.getWidth() - 62.0f * q.kx, h = juce::jmax (2.0f, 4.5f * q.ky), y0 = t.getY() + 9.0f * q.ky, hh = t.getHeight() - 18.0f * q.ky - h;
             for (const auto& n : tiles[ub][(size_t) x.r].notes)
             {
                 const float nx = juce::jlimit (0.0f, 1.0f, n.x);
