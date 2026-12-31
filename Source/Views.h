@@ -870,17 +870,16 @@ public:
         for (int b = 0; b < flow::numBlocks; ++b)
         {
             const int st = engine.loopStateOut[(size_t) b].load();
-            if (engine.active[(size_t) b].load() != 0 && (st == flow::loopPlay || st == flow::loopOver))
+            if (engine.active[(size_t) b].load() != 0 && st == flow::loopPlay)
                 cycleBeats = jmax (cycleBeats, engine.loopBeatsOut[(size_t) b].load());
         }
 
         int recording = -1;
-        bool overdubbing = false;
         for (int b = 0; b < flow::numBlocks; ++b)
         {
             if (engine.active[(size_t) b].load() == 0) continue;
             const int st = engine.loopStateOut[(size_t) b].load();
-            if (st == flow::loopRec || st == flow::loopOver) { recording = b; overdubbing = st == flow::loopOver; break; }
+            if (st == flow::loopRec) { recording = b; break; }
         }
 
         // ενδείξεις εγγραφής: εμφανίζονται κάτω, στη λωρίδα, μόνο όσο γράφει κάτι
@@ -946,7 +945,7 @@ public:
             const float corner = jmin (6.0f, lh * 0.3f);
             const int state = engine.loopStateOut[(size_t) b].load();
 
-            if (state == flow::loopPlay || state == flow::loopOver)
+            if (state == flow::loopPlay)
             {
                 const double L = jmax (0.25, engine.loopBeatsOut[(size_t) b].load());
                 const int layers = engine.loopLayersOut[(size_t) b].load();
@@ -982,11 +981,6 @@ public:
                     {
                         g.setColour (Colours::white.withAlpha (0.28f));
                         g.fillRect (seg.getX() + corner, seg.getY() + 0.5f, seg.getWidth() - 2.0f * corner, 1.0f);
-                    }
-                    if (state == flow::loopOver)
-                    {
-                        g.setColour (hobby::kPeach);
-                        g.drawRoundedRectangle (seg.expanded (1.0f), corner + 1.0f, 1.5f);
                     }
                 }
             }
@@ -1107,10 +1101,10 @@ public:
                 g.setFont (hobby::makeFont (typeface, 14.0f));
                 if (recording >= 0)
                 {
-                    const String t = String (overdubbing ? "OVERDUB " : "REC LOOP ") + String (recording + 1);
+                    const String t = String ("REC LOOP ") + String (recording + 1);
                     g.setColour (hobby::kRed.withAlpha (0.4f + 0.6f * pl));
                     g.fillEllipse (x0, sy + sh * 0.5f - 4.0f, 8.0f, 8.0f);
-                    g.setColour (overdubbing ? hobby::kPeach : hobby::kRed);
+                    g.setColour (hobby::kRed);
                     g.drawText (t, Rectangle<float> (x0 + 14.0f, sy, 110.0f, sh), Justification::centredLeft, false);
                     x0 += 130.0f;
                 }
@@ -1387,10 +1381,10 @@ public:
             const int st = valid ? engine.loopStateOut[(size_t) sel].load() : flow::loopOff;
             const double L = valid ? jmax (0.0, engine.loopBeatsOut[(size_t) sel].load()) : 0.0;
             const int layers = valid ? engine.loopLayersOut[(size_t) sel].load() : 0;
-            const bool playing = st == flow::loopPlay || st == flow::loopOver;
-            const bool recLoop = st == flow::loopRec, over = st == flow::loopOver;
+            const bool playing = st == flow::loopPlay;
+            const bool recLoop = st == flow::loopRec;
             const bool muted = valid && (engine.blockOff[(size_t) sel].load() != 0 || engine.loopStoppedOut[(size_t) sel].load() != 0);
-            Colour base = ! valid ? trackC : muted ? Colour (0xff4a4a52) : recLoop ? hobby::kRed : over ? Colour (0xffe8883a) : blockLight (sel);
+            Colour base = ! valid ? trackC : muted ? Colour (0xff4a4a52) : recLoop ? hobby::kRed : blockLight (sel);
             // παλμός με το tempo: ο πρώτος χτύπος κάθε μέτρου πιο έντονος
             const double bt = std::floor (jmax (0.0, now) + 1.0e-9), frac = jmax (0.0, now - bt);
             const bool barStart = std::fmod (bt, flow::beatsPerBar) < 1.0e-6;
@@ -1459,16 +1453,16 @@ public:
             {
                 g.setFont (hobby::makeFont (typeface, 20.0f * s).boldened());
                 g.setColour ((recLoop || waiting) ? hobby::kRed.withAlpha (0.25f + 0.75f * decay * decay * (barStart ? 1.0f : 0.8f)) : dimC);   // το «Rec» αναβοσβήνει με το tempo όσο γράφεται η λούπα
-                g.drawText (! valid ? String ("-") : (recLoop || waiting) ? String (over ? "Overdub" : "Rec") : String ("ready"), Rectangle<float> (cx - r, cy - 16.0f * s, 2.0f * r, 32.0f * s), Justification::centred, false);
+                g.drawText (! valid ? String ("-") : (recLoop || waiting) ? String ("Rec") : String ("ready"), Rectangle<float> (cx - r, cy - 16.0f * s, 2.0f * r, 32.0f * s), Justification::centred, false);
             }
             g.setColour (dimC); g.setFont (hobby::makeFont (typeface, 12.0f * s).boldened());
             if (valid) g.drawText ("Block " + String (sel + 1), Rectangle<float> (cx - r, cy - r - lw - 26.0f * s, 2.0f * r, 18.0f * s), Justification::centred, false);
             g.setFont (hobby::makeFont (typeface, 11.0f * s));
             g.drawText ("axis " + String (axisBars) + " bars", Rectangle<float> (cx - r, cy + r + lw * 0.5f + 8.0f * s, 2.0f * r, 16.0f * s), Justification::centred, false);
-            if (recLoop || over)
+            if (recLoop)
             {
-                g.setColour (over ? hobby::kPeach : hobby::kRed);
-                g.drawText (over ? "Overdub (Rec MIDI loop)" : "Rec MIDI loop", Rectangle<float> (cx - r, cy + r + lw * 0.5f + 26.0f * s, 2.0f * r, 16.0f * s), Justification::centred, false);
+                g.setColour (hobby::kRed);
+                g.drawText ("Rec MIDI loop", Rectangle<float> (cx - r, cy + r + lw * 0.5f + 26.0f * s, 2.0f * r, 16.0f * s), Justification::centred, false);
             }
         }
 

@@ -66,9 +66,9 @@ static void t_free_and_loop()
     recTo (r, false);
 }
 
-static void t_overdub_mute_switch()
+static void t_mute_switch()
 {
-    std::printf ("overdub, σίγαση, αλλαγή πλακιδίου, ακύρωση εγγραφής\n");
+    std::printf ("σίγαση, αλλαγή πλακιδίου, ακύρωση εγγραφής\n");
     Rig r; r.add (0, 36, 59); r.e.recorder.setFolder (dir());
     r.e.setSlot (0, 1, mk (40, 4)); r.e.setSlot (0, 2, mk (45, 8));
     recTo (r, true); auto& L = r.e.linear;
@@ -80,16 +80,16 @@ static void t_overdub_mute_switch()
     CHECK (L.lane (0).segs[1].notes.size() == 8 && L.lane (0).segs[1].notes[0].note == 45);
     r.e.pressMute (0); r.step (3); poll (r); CHECK (! L.lane (0).segs.back().open);
     r.e.pressMute (0); r.step (3); poll (r); CHECK (L.lane (0).segs.back().open && L.lane (0).segs.size() == 3);
-    r.e.pressMain (0); r.step (2); r.on (50); r.step (20); r.off (50); r.step (2); poll (r);   // overdub: η νότα φαίνεται πάνω από τη λούπα
-    CHECK (r.e.loopStateOut[0].load() == loopOver && L.lane (0).notes.size() == 1 && L.lane (0).segs.back().open);
-    r.e.pressMain (0); to (r, now (r) + 5);
-    CHECK (r.e.loopLayersOut[0].load() == 2 && L.lane (0).segs.back().notes.size() > 8 && L.lane (0).notes.size() == 1);
+    r.e.pressMain (0); r.step (2); r.on (50); r.step (20); r.off (50); r.step (2); poll (r);   // δεν υπάρχει overdub: το πάτημα δεν αλλάζει τίποτα (και όσο παίζει η λούπα, το block μένει σιωπηλό στο live)
+    CHECK (r.e.loopStateOut[0].load() == loopPlay && L.lane (0).notes.empty() && L.lane (0).segs.back().open);
+    to (r, now (r) + 5);
+    CHECK (r.e.loopLayersOut[0].load() == 1 && L.lane (0).segs.back().notes.size() == 8 && L.lane (0).notes.empty());
     r.e.pressUndo (0); to (r, now (r) + 2); CHECK (! L.lane (0).segs.back().open);
     const size_t n = L.lane (0).segs.size();
     r.e.blocks[0].autoPaused = false; r.e.pressMain (0); r.step (2); r.on (52); r.step (20); r.off (52); r.step (2); poll (r);
     CHECK (L.lane (0).segs.back().rec);
     r.e.pressUndo (0); to (r, now (r) + 2);
-    CHECK (L.lane (0).segs.size() == n && L.lane (0).notes.size() == 2);   // ακυρώθηκε: μένει ό,τι ακούστηκε, ως ελεύθερο παίξιμο
+    CHECK (L.lane (0).segs.size() == n && L.lane (0).notes.size() == 1);   // ακυρώθηκε: μένει ό,τι ακούστηκε, ως ελεύθερο παίξιμο
     recTo (r, false);
 }
 
@@ -233,7 +233,7 @@ static void t_play()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_free_and_loop(); t_overdub_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play();
+    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play();
     dir().deleteRecursively();
     std::printf ("%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     std::fflush (stdout); _exit (fails ? 1 : 0);

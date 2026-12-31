@@ -124,9 +124,9 @@ private:
         const juce::Colour dark (0xff262220), base (0xff2d2926), white (0xfff3f4f6);
         const float cr = 9.0f * q.s;
         const bool loop = x.act && engine.tileHasLoop (x.b, x.r);
-        const bool rec = x.live && x.st == loopRec, over = x.live && x.st == loopOver;
+        const bool rec = x.live && x.st == loopRec;
         const bool stopped = engine.loopsStopped.load() != 0 || engine.loopStoppedOut[ub].load() != 0;
-        const bool playing = loop && x.live && ! stopped && (x.st == loopPlay || over);
+        const bool playing = loop && x.live && ! stopped && x.st == loopPlay;
         const bool leaving = playing && engine.loopStopPendOut[ub].load() != 0;
         const bool pad = x.act && engine.padBlock.load() == x.b && engine.padRow.load() == x.r;
         const juce::Rectangle<float> num (t.withTrimmedLeft (t.getWidth() * 0.78f).withTrimmedRight (13.0f * q.kx));
@@ -149,12 +149,13 @@ private:
             }
         };
 
-        if (rec || (x.pend && x.pendRec) || (x.live && x.act && engine.startFromOut[ub].load() >= 0.0))
+        if (rec || (x.pend && x.pendRec))
         {
-            const double from = engine.recStartBeatOut[ub].load();
-            fill (rec || x.blink ? hobby::kRed : base);
-            if (rec && from >= 0.0 && x.now > from) bars (white, std::ceil ((x.now - from) / beatsPerBar) * beatsPerBar);
-            dot (t.getCentre(), 8.0f * fs, rec || x.blink ? white : hobby::kRed);
+            const int len = rec ? engine.recBarsOut[ub].load() : 0;   // γράφει: το μήκος προς το οποίο πάει. 0 = περιμένει (το μέτρο ή την πρώτη νότα)
+            const bool lit = len > 0 || x.blink;
+            fill (lit ? hobby::kRed : base);
+            if (len > 0) bars (white, len * beatsPerBar);
+            dot (t.getCentre(), 8.0f * fs, lit ? white : hobby::kRed);
             return;
         }
         if (pad) { fill (white); dot (t.getCentre(), 8.0f * fs, hobby::kRed); return; }
@@ -176,7 +177,7 @@ private:
                 notes (dark.withAlpha (0.75f));
                 g.setColour (juce::Colours::white); g.fillRect (juce::jmin (px, t.getRight() - 3.0f), t.getY(), 3.0f * juce::jmax (0.7f, q.s), t.getHeight());
             }
-            if (over) dot (right, 7.0f * fs, hobby::kRed); else bars (dark, L);   // overdub: κόκκινη τελεία στη θέση του αριθμού
+            bars (dark, L);
             return;
         }
         fill (base); fill (col.withAlpha (x.pend ? 0.30f : 0.20f));

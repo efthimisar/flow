@@ -44,9 +44,8 @@ namespace flow
     constexpr int maxLoopBars = 16;     // μέγιστο μήκος MIDI loop
     constexpr double beatsPerBar = 4.0;
 
-    enum LoopState { loopOff = 0, loopRec = 1, loopPlay = 2, loopOver = 3 };
+    enum LoopState { loopOff = 0, loopRec = 1, loopPlay = 2 };
     constexpr int maxLayers = 32;
-    constexpr int maxOverdubLayers = 3;   // όριο: 3 στρώματα ανά λούπα (το 1ο + 2 overdub), το καθένα με δικό του μήκος και τρόπο επανάληψης
     // κουμπιά που ανατίθενται σε πετάλι ή πλήκτρο (MIDI learn)
     enum Control { ctlHold = 0, ctlRec, ctlUndo, ctlStop, ctlTape, ctlMetro, ctlPanic, ctlScenePrev, ctlSceneNext, ctlMute, ctlSpecial, numControls };
 
@@ -220,7 +219,7 @@ namespace flow
                 loopMuteOut[b] = 0;
                 loopTapsOut[b] = 0;
                 liveRow[b] = 0; rowPend[b] = -1; rowPendRec[b] = 0;
-                cmdMain[b] = 0; cmdUndo[b] = 0; cmdStop[b] = 0; cmdMute[b] = 0; rerecReq[b] = 0; loopStoppedOut[b] = 0; loopStopPendOut[b] = 0;
+                cmdMain[b] = 0; cmdUndo[b] = 0; cmdStop[b] = 0; cmdMute[b] = 0; loopStoppedOut[b] = 0; loopStopPendOut[b] = 0;
             }
             for (int i = 0; i < numControls; ++i) mapCode[i] = 0;
             owner.fill (-1);
@@ -234,8 +233,10 @@ namespace flow
         std::array<std::atomic<uint64_t>, numBlocks * 2> latchBits;   // πλήκτρα που κρατιούνται από το Latch (και νότες συγχορδίας), για την οθόνη
         std::array<std::atomic<int>, numBlocks> active, emptyZone, zoneState, zoneFirst, zoneSeq, lo, hi, holdMode, arpMode, curveMode, transpose, blockOff, chordMode, chordType, chordMinor, chordTonic, pcMaskOut, bassOut,
                                                 volMap, loopStateOut, loopLayersOut, loopMuteOut, loopTapsOut,
-                                                cmdMain, cmdUndo, cmdStop, cmdMute, rerecReq, loopStoppedOut, loopStopPendOut;
+                                                cmdMain, cmdUndo, cmdStop, cmdMute, loopStoppedOut, loopStopPendOut;
         std::array<std::atomic<double>, numBlocks> loopBeatsOut, recStartBeatOut, loopAnchorOut;
+        std::array<std::atomic<int>, numBlocks> recBarsOut {};   // όσο γράφει: σε πόσα μέτρα πάει να κλείσει (1, 2, 4, 8, 16) · 0 = δεν γράφει ή περιμένει την πρώτη νότα
+        std::atomic<int> recFull { 0 };                          // ανεβαίνει όταν το Rec MIDI loop δεν βρήκε άδεια θέση στη στήλη
         std::array<std::atomic<double>, numBlocks> startAtOut, startFromOut;   // οθόνη: η εγγραφή περιμένει τη γραμμή startAtOut· πατήθηκε στο startFromOut (-1 = δεν περιμένει)
         std::atomic<double> cycleAnchorOut { 0.0 };   // αρχή του κύκλου (της μεγαλύτερης λούπας) για την οθόνη
         std::array<std::atomic<float>, numBlocks> volPos, gainOut;
@@ -419,10 +420,8 @@ namespace flow
 
         // tempo και quantize (global)
         std::atomic<double> tempo { 110.0 };
-        std::atomic<int> loopFit { 0 };   // 0 Free: κάθε λούπα κρατά το μήκος που παίχτηκε. 1 Fit: χωράει ακέραιες φορές στον κύκλο (μεγαλύτερη λούπα)
-        std::atomic<int> startQ { 1 }, lengthQ { 2 }, snapQ { 2 };   // startQ/lengthQ: 0 Off, 1 Beat, 2 Bar. snapQ: 0 Off, 1 = 1/8, 2 = 1/16
+        std::atomic<int> snapQ { 2 };   // 0 Off, 1 = 1/8, 2 = 1/16
         std::atomic<int> tapRequest { 0 };
-        std::atomic<int> afterFirst { 0 };      // μετά το πρώτο loop: 0 = Play, 1 = Overdub
         std::atomic<int> statCalls { 0 }, statOver { 0 }, statOverFull { 0 };   // μετρήσεις callback ήχου (διαβάζονται κάθε λίγα δευτερόλεπτα από το Main)
         std::atomic<float> statMaxCb { 0.0f }, statMaxLock { 0.0f }, statBudget { 0.0f };
         std::array<std::atomic<float>, numBlocks> statBlockMax;   // μέγιστος χρόνος (plugin + FX) ανά block σε δευτερόλεπτα, μέσα στο παράθυρο μέτρησης
@@ -470,9 +469,6 @@ namespace flow
         // ποιο block γράφει το Rec MIDI loop: όποιο ηχογραφεί ήδη, αλλιώς (πετάλι) το τελευταίο που έπαιξες, αλλιώς το επιλεγμένο
         int recTarget (bool fromPedal) const
         {
-            for (int b = 0; b < numBlocks; ++b)   // block που περιμένει τη γραμμή του start quantize: το επόμενο πάτημα το ακυρώνει
-                if (active[(size_t) b].load() != 0 && startFromOut[(size_t) b].load() >= 0.0)
-                    return b;
             for (int b = 0; b < numBlocks; ++b)
                 if (active[(size_t) b].load() != 0 && loopStateOut[(size_t) b].load() == loopRec)
                     return b;
@@ -483,7 +479,11 @@ namespace flow
         }
 
         void pressMain (int b) { if (b >= 0) ++cmdMain[(size_t) b]; }
-        void pressUndo (int b) { ++cmdUndo[(size_t) b]; }
+        void pressUndo (int b)
+        {
+            if (rowPendRec[(size_t) b].load() != 0) { rowPend[(size_t) b] = -1; rowPendRec[(size_t) b] = 0; return; }   // εγγραφή που περιμένει το μέτρο: ακυρώνεται, η λούπα που παίζει μένει
+            ++cmdUndo[(size_t) b];
+        }
         void pressStop (int b) { ++cmdStop[(size_t) b]; }
         void pressMute (int b) { ++cmdMute[(size_t) b]; }
         // Play όλων των λουπών με ένα πάτημα, γρήγορο διπλό πάτημα = Stop όλων (ξαναπαίζουν συγχρονισμένες στη φάση τους)
@@ -498,8 +498,6 @@ namespace flow
         std::atomic<int> tapeDbgGen { 0 }, tapeDbgTaps { 0 }, tapeDbgBranch { 0 }, tapeDbgLoops { 0 };   // για το Flow-log: τι αποφάσισε το μπλε κουμπί
         std::atomic<double> tapeDbgBeat { 0.0 }, tapeDbgCyc { 0.0 }, tapeDbgAnc { 0.0 };
         std::atomic<double> stopAllAt { -1.0 };   // beat όπου θα σταματήσουν όλες οι λούπες (-1 = κανένα Stop σε αναμονή)
-        void pressOverdub (int b) { if (b >= 0) rerecReq[(size_t) b] = 1; }   // overdub (μέχρι 2 στρώματα) ή κλείσιμό του
-        void pressReRec (int b) { if (b >= 0) rerecReq[(size_t) b] = 1; }   // ξαναγράφω: σβήνει τη λούπα του block και ξεκινά νέα εγγραφή
         void tapFromUi()       { ++tapRequest; }
         void panic()           { ++panicCount; }
 
@@ -1100,7 +1098,7 @@ namespace flow
             for (const auto& B : blocks)
             {
                 if (B.plugin == nullptr) continue;
-                const bool on = (B.loopState == loopPlay || B.loopState == loopOver) && B.loopBeats > 0.0 && ! B.userStopped && loopsStopped.load() == 0;
+                const bool on = B.loopState == loopPlay && B.loopBeats > 0.0 && ! B.userStopped && loopsStopped.load() == 0;
                 if (on && B.loopBeats > best) { best = B.loopBeats; ref = B.loopAnchor; any = true; }
             }
             if (! any)
@@ -1125,7 +1123,7 @@ namespace flow
             const auto ub = (size_t) b;
             if (B.plugin == nullptr) return;
             const bool live = liveRow[ub].load() == r;
-            if (live && (B.loopState == loopRec || B.loopState == loopOver || startFromOut[ub].load() >= 0.0)) { pressMain (b); return; }   // κλείνει, ή ακυρώνει εγγραφή που περιμένει
+            if (live && B.loopState == loopRec) { pressMain (b); return; }   // κλείνει
             if (live && B.nLayers > 0)
             {
                 if (rowPend[ub].load() == r) rowPend[ub] = -1;                        // περίμενε να ξαναμπεί: ακύρωση
@@ -1239,7 +1237,7 @@ namespace flow
             if (x.empty() || T.plugin == nullptr || ! slots[(size_t) b2][(size_t) r2].empty()) return false;
             if (liveRow[(size_t) b2].load() == r2)
             {   // η ζωντανή γραμμή της στήλης είναι άδεια: το αντίγραφο μπαίνει εκεί σταματημένο
-                if (T.nLayers > 0 || T.loopState != loopOff || startFromOut[(size_t) b2].load() >= 0.0) return false;
+                if (T.nLayers > 0 || T.loopState != loopOff) return false;
                 exchange (T, x);
                 T.loopState = loopPlay; T.userStopped = true; T.stopped = true; T.seenPlayAll = playAllGen.load(); T.loopAnchor = 0.0; T.stopLoopAt = -1.0; T.playAt = -1.0;
                 loopLayersOut[(size_t) b2] = T.nLayers;
@@ -1261,22 +1259,16 @@ namespace flow
             return on == 0 ? 0 : leaving == on ? 2 : 1;
         }
 
-        // Rec MIDI loop (κουμπί οθόνης, S88, πετάλι). Σειρά: ό,τι γράφει ήδη κλείνει → το άσπρο πλακίδιο → όπως πάντα, το block που έπαιξες / επέλεξες
+        // Rec MIDI loop (κουμπί οθόνης, Jam, πετάλι). Σειρά: ό,τι γράφει κλείνει → ό,τι περιμένει να γράψει ακυρώνεται → η άσπρη θέση → το block που έπαιξες / επέλεξες
         void pressRec (bool fromPedal)
         {
-            bool busy = false;
             for (int b = 0; b < numBlocks; ++b)
-                if (active[(size_t) b].load() != 0 && (startFromOut[(size_t) b].load() >= 0.0 || loopStateOut[(size_t) b].load() == loopRec || loopStateOut[(size_t) b].load() == loopOver)) busy = true;
-            if (! busy)
-            {
-                for (int b = 0; b < numBlocks; ++b)
-                    if (rowPend[(size_t) b].load() >= 0 && rowPendRec[(size_t) b].load() != 0) { rowPend[(size_t) b] = -1; rowPendRec[(size_t) b] = 0; return; }   // περίμενε να γράψει: ακύρωση
-                if (padBlock.load() >= 0) { recordPad(); return; }
-            }
+                if (active[(size_t) b].load() != 0 && loopStateOut[(size_t) b].load() == loopRec) { pressMain (b); return; }
+            for (int b = 0; b < numBlocks; ++b)
+                if (rowPend[(size_t) b].load() >= 0 && rowPendRec[(size_t) b].load() != 0) { rowPend[(size_t) b] = -1; rowPendRec[(size_t) b] = 0; return; }
+            if (padBlock.load() >= 0) { recordPad(); return; }
             const int t = recTarget (fromPedal);
-            if (t < 0) return;
-            if (loopStateOut[(size_t) t].load() == loopPlay && loopLayersOut[(size_t) t].load() >= maxOverdubLayers) return;   // μέχρι 3 στρώματα
-            pressMain (t);
+            if (t >= 0) recordFrom (t, liveRow[(size_t) t].load());
         }
 
         void recordPad()
@@ -1284,8 +1276,21 @@ namespace flow
             const int b = padBlock.load(), r = padRow.load();
             clearPad();
             if (b < 0 || b >= numBlocks || r < 0 || r >= numRows || active[(size_t) b].load() == 0) return;
-            rowPendRec[(size_t) b] = 1;
-            rowPend[(size_t) b] = r;
+            recordFrom (b, r);
+        }
+
+        // γράφει στη θέση r της στήλης ή, αν έχει ήδη λούπα, στην επόμενη άδεια από κάτω (μετά από πάνω). Ποτέ πάνω σε λούπα. Ξεκινά στο μέτρο, βλ. rowsProcess
+        void recordFrom (int b, int r)
+        {
+            for (int i = 0; i < numRows; ++i)
+            {
+                const int q = (r + i) % numRows;
+                if (tileHasLoop (b, q)) continue;
+                rowPendRec[(size_t) b] = 1;
+                rowPend[(size_t) b] = q;
+                return;
+            }
+            ++recFull;
         }
 
         // στην αρχή κάθε buffer: ποια πλακίδια μπαίνουν τώρα. Όταν δεν ακούγεται τίποτα, δεν υπάρχει μέτρο να περιμένει κανείς: μπαίνουν αμέσως
@@ -1297,18 +1302,20 @@ namespace flow
             {
                 const auto ub = (size_t) b;
                 const int r = rowPend[ub].load();
-                if (r < 0) continue;
+                if (r < 0) { startAtOut[ub] = -1.0; startFromOut[ub] = -1.0; continue; }
                 auto& B = blocks[ub];
                 if (B.plugin == nullptr) { rowPend[ub] = -1; rowPendRec[ub] = 0; continue; }
                 const bool rec = rowPendRec[ub].load() != 0;
-                const bool own = (B.loopState == loopPlay || B.loopState == loopOver) && ! B.userStopped && loopsStopped.load() == 0;
-                const double at = (rec ? own : playing) ? line : beat0;
+                const bool grid = playing || (rec && metroOn.load());   // η εγγραφή περιμένει πάντα το μέτρο: των λουπών που ακούγονται, αλλιώς του μετρονόμου
+                const double at = grid ? std::max (line, beat0) : beat0;
+                startAtOut[ub] = rec && grid ? line : -1.0; startFromOut[ub] = rec && grid ? line - (double) beatsPerBar : -1.0;
                 if (at >= beat1) continue;
                 if (loopsStopped.load() != 0)   // ήταν όλες σταματημένες: ξεκινά μόνο αυτή, οι άλλες μένουν σταματημένες
                 {
                     wakeOne();
                 }
-                B.swRow = r; B.swAt = at; B.swRec = rec;
+                B.swRow = r; B.swAt = at; B.swRec = rec; B.swGrid = grid;
+                startAtOut[ub] = -1.0; startFromOut[ub] = -1.0;
                 rowPend[ub] = -1; rowPendRec[ub] = 0;
             }
         }
@@ -1328,9 +1335,8 @@ namespace flow
             if (row < 0 || row >= numRows) return;
             const auto ub = (size_t) b;
             if (B.loopState == loopRec) finishRecording (B, at);
-            else if (B.loopState == loopOver) finishOverdub (B, at);
             cutLoopNotes (B);
-            B.rec.clear(); B.recOpen.reset(); B.stopAt = -1.0; B.stopLoopAt = -1.0; B.startAt = -1.0; B.recAwaitFirst = false; B.taps = 0; B.undoTaps = 0; B.stopTaps = 0;
+            B.rec.clear(); B.recOpen.reset(); B.stopAt = -1.0; B.stopLoopAt = -1.0; B.recAwaitFirst = false; B.taps = 0; B.undoTaps = 0; B.stopTaps = 0;
             const int old = liveRow[ub].load();
             if (old != row)
             {
@@ -1348,11 +1354,11 @@ namespace flow
             }
             B.loopState = B.nLayers > 0 ? loopPlay : loopOff;
             if (B.nLayers == 0) B.playAt = -1.0;
-            if (rec)
+            if (rec && B.nLayers == 0)   // ποτέ πάνω σε λούπα
             {
-                B.wantMode = juce::jlimit (0, 2, repeatMode[ub].load());
+                B.curMode = juce::jlimit (0, 2, repeatMode[ub].load());
                 B.hist.clear(); B.autoPaused = false;
-                loopMain (B, at);
+                beginRecordingAt (B, at, B.swGrid);
             }
             ++slotVer; ++changeCount;
         }
@@ -1406,7 +1412,7 @@ namespace flow
                 {
                     const unsigned all = (1u << juce::jlimit (0, maxLayers, B.nLayers)) - 1u;
                     if (B.loopState == loopRec) { st.kind = 1; st.a = B.recStart; }
-                    else if ((B.loopState == loopPlay || B.loopState == loopOver) && B.nLayers > 0 && B.loopBeats > 0.0 && ! B.stopped && ! B.userStopped
+                    else if (B.loopState == loopPlay && B.nLayers > 0 && B.loopBeats > 0.0 && ! B.stopped && ! B.userStopped
                              && loopsStopped.load() == 0 && blockOff[(size_t) b].load() == 0 && (B.muteMask & all) != all)
                     {
                         bool cyc = false; double once = -1.0;   // once / hold: παίζει μία φορά από το layerStart, δεν επαναλαμβάνεται
@@ -1501,7 +1507,7 @@ namespace flow
                 const bool stopped = loopsStopped.load() != 0, pend = stopAllAt.load() >= 0.0;
                 bool anyLoop = false, anyUserStopped = false;
                 for (const auto& B : blocks)
-                    if (B.plugin != nullptr && B.loopBeats > 0.0 && (B.loopState == loopPlay || B.loopState == loopOver))
+                    if (B.plugin != nullptr && B.loopBeats > 0.0 && B.loopState == loopPlay)
                     { anyLoop = true; if (B.userStopped) anyUserStopped = true; }
                 stopAllAt = -1.0;
                 int branch = 0;
@@ -1983,8 +1989,8 @@ namespace flow
             for (auto& B : blocks)
             {
                 if (B.plugin == nullptr) continue;
-                if (B.loopState == loopPlay || B.loopState == loopOver) longest = std::max (longest, B.loopBeats);
-                if (B.loopState == loopRec) longest = std::max (longest, beat1 - B.recStart);
+                if (B.loopState == loopPlay) longest = std::max (longest, B.loopBeats);
+                if (B.loopState == loopRec && ! B.recAwaitFirst) longest = std::max (longest, beat1 - B.recStart);
             }
             metroCycleOut = playCycle();
             cycleAnchorOut = playCycleAnchor();
@@ -2045,8 +2051,8 @@ namespace flow
             std::array<int, maxLayers> layerMode {};        // 0 loop, 1 once, 2 hold at end
             std::array<double, maxLayers> layerStart {};    // once/hold: beat που ξεκίνησε το τρέχον παίξιμο (<0 = δεν παίζει)
             std::array<double, maxLayers> layerArm {};      // once/hold: προγραμματισμένη εκκίνηση (beat), -2 = στο επόμενο μέτρο, <0 = καμία
-            int curMode = 0, wantMode = 0, seenChord = 0;
-            int swRow = -1; double swAt = 0.0; bool swRec = false;   // Loop view: αλλαγή γραμμής σε αυτόν τον buffer
+            int curMode = 0, seenChord = 0;
+            int swRow = -1; double swAt = 0.0; bool swRec = false, swGrid = false;   // Loop view: αλλαγή γραμμής σε αυτόν τον buffer
             int nLayers = 0;
             unsigned muteMask = 0;
             int seenMain = 0, seenUndo = 0, seenStop = 0, seenMute = 0, seenPanic = 0, taps = 0;
@@ -2074,8 +2080,6 @@ namespace flow
             int loopState = loopOff;
             double recStart = 0.0, loopBeats = 0.0;
             bool recAwaitFirst = false;   // η αρχή της λούπας ορίζεται από την πρώτη νότα: περιμένουμε να παιχτεί
-            double startFrom = -1.0;   // beat του πατήματος που περιμένει
-            double startAt = -1.0;   // εγγραφή λούπας που περιμένει τη γραμμή του start quantize (-1 = καμία)
             double stopLoopAt = -1.0, playAt = -1.0;   // στοπ στο τέλος της λούπας / επανεκκίνηση από την αρχή της στο επόμενο μέτρο (-1 = καμία)
             double loopAnchor = 0.0;   // beat όπου ξεκινά η λούπα: η εγγραφή ξεκίνησε εκεί και το τέλος της οδηγεί πάλι εκεί
             bool panicPending = false;
@@ -2097,7 +2101,7 @@ namespace flow
                 rec.clear();
                 for (auto& l : layerEv) l.clear();
                 layerMode.fill (0); layerStart.fill (-1.0); layerArm.fill (-1.0); curMode = 0;
-                nLayers = 0; muteMask = 0; taps = 0; lastTap = 0; stopped = false; userStopped = false; undoTaps = 0; stopTaps = 0; stopLoopAt = -1.0; playAt = -1.0; startAt = -1.0; stopTapValid = false; loopSusMask = 0; loopBendMask = 0;
+                nLayers = 0; muteMask = 0; taps = 0; lastTap = 0; stopped = false; userStopped = false; undoTaps = 0; stopTaps = 0; stopLoopAt = -1.0; playAt = -1.0; stopTapValid = false; loopSusMask = 0; loopBendMask = 0;
                 out.clear(); cut.clear(); swRow = -1; swRec = false;
             }
         };
@@ -2456,7 +2460,7 @@ namespace flow
         {
             double c = 0.0;
             for (const auto& B : blocks)
-                if (B.plugin != nullptr && (B.loopState == loopPlay || B.loopState == loopOver))
+                if (B.plugin != nullptr && B.loopState == loopPlay)
                     c = std::max (c, B.loopBeats);
             return c >= beatsPerBar - 1.0e-6 ? c : (double) beatsPerBar;
         }
@@ -2465,7 +2469,7 @@ namespace flow
         {
             double c = 0.0, a = 0.0;
             for (const auto& B : blocks)
-                if (B.plugin != nullptr && (B.loopState == loopPlay || B.loopState == loopOver) && B.loopBeats > c) { c = B.loopBeats; a = B.loopAnchor; }
+                if (B.plugin != nullptr && B.loopState == loopPlay && B.loopBeats > c) { c = B.loopBeats; a = B.loopAnchor; }
             return a;
         }
 
@@ -3288,7 +3292,8 @@ private:
         void emitNote (Block& B, int b, int pos, bool on, int note, int vel)
         {
             // όσο υπάρχει λούπα, το block μένει σιωπηλό στο live: ακούγεται μόνο η λούπα
-            if (B.loopState == loopPlay && B.nLayers > 0 && liveSilent[(size_t) b].load() != 0)
+            // (όχι όταν περιμένει να γράψει νέα: ο παίκτης ακούει τι παίζει, και η πρώτη νότα λίγο πριν το μέτρο γράφεται)
+            if (B.loopState == loopPlay && B.nLayers > 0 && liveSilent[(size_t) b].load() != 0 && rowPendRec[(size_t) b].load() == 0)
             {
                 if (on || ! B.sounding[(size_t) note]) return;
             }
@@ -3318,11 +3323,11 @@ private:
                 if (B.hist.size() > 12000) B.hist.erase (B.hist.begin(), B.hist.begin() + 3000);
             }
 
-            if (B.loopState == loopRec || B.loopState == loopOver)
+            if (B.loopState == loopRec)
             {
                 B.rec.push_back ({ blkBeat0 + (double) pos * blkBps, on, note, vel });
                 B.recOpen.set ((size_t) note, on);
-                if (on && B.recAwaitFirst) { B.recAwaitFirst = false; B.recStart = snapAnchor (B, blkBeat0 + (double) pos * blkBps, B.loopState == loopOver); }
+                if (on && B.recAwaitFirst) { B.recAwaitFirst = false; B.recStart = snapAnchor (B, blkBeat0 + (double) pos * blkBps); }
             }
             else if (B.loopState == loopOff || B.loopState == loopPlay)
             {
@@ -3551,6 +3556,20 @@ private:
             // χωρίς τέντωμα: οι νότες μένουν εκεί που τις έπαιξες. Αν σταμάτησες πριν το τέλος του μέτρου, η λούπα συμπληρώνεται με παύση.
             const double warp = 1.0; juce::ignoreUnused (rawElapsed);
 
+            {   // πάτημα λίγο μετά το τέλος: ό,τι άρχισε μετά το μήκος φεύγει, ό,τι κρατιόταν στο τέλος (νότα, sustain) τελειώνει εκεί
+                bool late = false, sus = false;
+                size_t w = 0;
+                for (size_t i = 0; i < B.rec.size(); ++i)
+                {
+                    const auto e = B.rec[i];
+                    if (e.phase - B.recStart >= len) { late = true; continue; }
+                    if (! e.isRaw) B.recOpen.set ((size_t) juce::jlimit (0, 127, e.note), e.on);
+                    else if ((e.note & 0xf0) == 0xb0 && e.vel == 64) sus = e.d2 >= 64;
+                    B.rec[w++] = e;
+                }
+                B.rec.resize (w);
+                if (late && sus) B.rec.push_back ({ B.recStart + len - 1.0e-4, true, 0xb0, 64, true, 0 });
+            }
             for (int n = 0; n < 128; ++n)    // νότες που κρατιούνται όταν τελειώνει η ηχογράφηση σταματούν στο τέλος
                 if (B.recOpen[(size_t) n])
                     B.rec.push_back ({ B.recStart + elapsed - 1.0e-4, false, n, 0 });
@@ -3663,46 +3682,26 @@ private:
             return true;
         }
 
-        // μήκος ενός layer από τον χρόνο που ηχογραφήθηκε, με το Length quantize
-        double quantizedLength (double elapsed) const
+        // Μήκος λούπας: πάντα 1, 2, 4, 8 ή 16 μέτρα (σε beats). Μεγαλώνει όσο γράφεις.
+        static double lengthAfter (double elapsed)    // το μήκος προς το οποίο πάει η εγγραφή
         {
-            const int lq = lengthQ.load();
-            double beats;
-            if (lq == 1)      beats = std::max (1.0, std::round (elapsed));
-            else if (lq == 2) beats = std::max (1.0, std::round (elapsed / beatsPerBar)) * beatsPerBar;
-            else              beats = std::max (1.0, std::ceil (elapsed / beatsPerBar - 1.0e-9)) * beatsPerBar;
-            return std::min (beats, maxLoopBars * beatsPerBar);
+            double l = beatsPerBar;
+            while (l <= elapsed + 1.0e-6 && l < (double) maxLoopBars * beatsPerBar) l *= 2.0;
+            return l;
         }
-
-        // μήκος νέας λούπας: όλες οι λούπες πρέπει να χωράνε ακέραιες φορές στον κύκλο (τον μεγαλύτερο)
-        double loopLengthFor (const Block& self, double elapsed) const
+        static double lengthBefore (double elapsed)   // το μήκος που έχει ήδη συμπληρωθεί (0 = ούτε ένα μέτρο)
         {
-            double cycle = 0.0;
-            for (const auto& o : blocks)
-                if (&o != &self && o.nLayers > 0)
-                    cycle = std::max (cycle, o.loopBeats);
-
-            if (cycle <= 0.0 || loopFit.load() == 0) return quantizedLength (elapsed);   // πρώτη λούπα ορίζει το πλέγμα· Free: κρατά το μήκος που παίχτηκε
-
-            const int cBars = std::max (1, (int) std::lround (cycle / beatsPerBar));
-            const double barsE = elapsed / beatsPerBar;
-
-            if (barsE >= (double) cBars)       // μεγαλύτερη από τον κύκλο: ακέραιο πολλαπλάσιο του
-            {
-                const int maxN = std::max (1, maxLoopBars / cBars);
-                const int n = juce::jlimit (1, maxN, (int) std::lround (barsE / (double) cBars));
-                return (double) (n * cBars) * beatsPerBar;
-            }
-
-            int best = cBars;                  // μικρότερη: το κοντινότερο μήκος που χωράει ακριβώς στον κύκλο
-            double bestD = 1.0e9;
-            for (int d = cBars; d >= 1; --d)
-            {
-                if (cBars % d != 0) continue;
-                const double dd = std::abs ((double) d - barsE);
-                if (dd < bestD - 1.0e-9) { bestD = dd; best = d; }
-            }
-            return (double) best * beatsPerBar;
+            if (elapsed + 1.0e-6 < (double) beatsPerBar) return 0.0;
+            double l = beatsPerBar;
+            while (2.0 * l <= elapsed + 1.0e-6 && l < (double) maxLoopBars * beatsPerBar) l *= 2.0;
+            return l;
+        }
+        // λίγο μετά από ένα μήκος (μέχρι ένα μέτρο, για 1 και 2 μέτρα μέχρι μισό) κρατιέται αυτό, αλλιώς το επόμενο
+        static double lengthFor (double elapsed)
+        {
+            const double l = lengthBefore (elapsed);
+            const double late = l <= 2.0 * beatsPerBar ? 0.5 * beatsPerBar : (double) beatsPerBar;
+            return l > 0.0 && elapsed - l <= late + 1.0e-6 ? l : lengthAfter (elapsed);
         }
 
         // όταν τελειώνει η εγγραφή λούπας, το latch (LM / LP / AL) του block σβήνει: παίζει μόνο η λούπα
@@ -3713,38 +3712,21 @@ private:
                 holdMode[(size_t) idx] = 0;
         }
 
-        void finishRecording (Block& B, double beatNow, bool allowOverdub = true)
+        // now = κλείνει στο μήκος που έχει ήδη συμπληρωθεί. Η λούπα συνεχίζει στη φάση της: η αρχή της είναι εκεί που ξεκίνησε η εγγραφή
+        void finishRecording (Block& B, double beatNow, bool now = false)
         {
-            // η λούπα ξεκινά στην αρχή του grid (εκεί που ξεκίνησε η εγγραφή): η σιωπή πριν την πρώτη νότα μένει και το τέλος της οδηγεί πάλι στην αρχή
-
-            const double elapsed = beatNow - B.recStart;
-            if (elapsed <= 0.0) { stopLoop (B); return; }   // ακυρώθηκε πριν αρχίσει (start quantize)
-
-            const double beats = loopLengthFor (B, elapsed);
-            juce::ignoreUnused (allowOverdub);
-
-            if (commitLayer (B, beatNow, beats))
+            const double elapsed = beatNow - B.recStart, done = lengthBefore (elapsed);
+            const bool empty = B.recAwaitFirst || elapsed <= 0.0;
+            B.stopAt = -1.0; B.recAwaitFirst = false;
+            if (! empty && commitLayer (B, beatNow, now && done > 0.0 ? done : lengthFor (elapsed)))
             {
                 B.loopState = loopPlay;
                 holdOffAfterLoop (B);
             }
-            else
-            {
-                stopLoop (B);
-            }
+            else stopLoop (B);   // δεν παίχτηκε τίποτα
         }
 
-        // κάθε layer έχει δικό του ελεύθερο μήκος: αν είναι μεγαλύτερο από το loop, το loop μεγαλώνει και τα άλλα επαναλαμβάνονται
-        void finishOverdub (Block& B, double beatNow)
-        {
-            // κάθε στρώμα έχει το δικό του μήκος (π.χ. 1ο = 2 μέτρα, 2ο = 4 μέτρα), όπως και η πρώτη λούπα. Το μεγαλύτερο ορίζει τον κύκλο του block.
-            const double elapsed = std::max (1.0e-6, beatNow - B.recStart);
-            commitLayer (B, beatNow, loopLengthFor (B, elapsed));
-            B.stopAt = -1.0;
-            B.loopState = loopPlay;
-        }
-
-        // Start quantize: πλέγμα αναφοράς για την αρχή της εγγραφής. false = δεν υπάρχει πλέγμα (πρώτη λούπα χωρίς μετρονόμο)
+        // πλέγμα αναφοράς για την πρώτη νότα όταν δεν υπάρχει μέτρο να περιμένει κανείς. false = δεν υπάρχει πλέγμα (πρώτη λούπα χωρίς μετρονόμο)
         bool startGridRef (const Block& self, double& ref) const
         {
             for (const auto& o : blocks)
@@ -3753,81 +3735,44 @@ private:
             return false;
         }
 
-        // η αρχή της λούπας: το beat (ή το μέτρο των άλλων λούπων) που είναι πιο κοντά στην πρώτη νότα που παίζεις.
-        // Χωρίς άλλες λούπες η μονάδα είναι το beat: ο παίκτης ακούει beats, δεν ξέρει πού ξεκινά το μέτρο
-        double snapAnchor (const Block& B, double noteBeat, bool overdub) const
+        // η αρχή της λούπας: το beat που είναι πιο κοντά στην πρώτη νότα που παίζεις
+        double snapAnchor (const Block& B, double noteBeat) const
         {
-            const int q = startQ.load();
-            if (q == 0) return noteBeat;
             double ref = 0.0;
-            bool others = overdub;
-            bool have = overdub;
-            if (overdub) ref = B.loopAnchor;
-            else
-            {
-                have = startGridRef (B, ref);
-                for (const auto& o : blocks) if (&o != &B && o.nLayers > 0) others = true;
-            }
-            if (! have) return noteBeat;   // κανένα πλέγμα (ούτε μετρονόμος): η αρχή είναι η νότα όπως παίχτηκε
-            const double unit = (others && q == 2) ? (double) beatsPerBar : 1.0;
-            return ref + std::round ((noteBeat - ref) / unit) * unit;
+            return startGridRef (B, ref) ? ref + std::round (noteBeat - ref) : noteBeat;   // κανένα πλέγμα: η αρχή είναι η νότα όπως παίχτηκε
         }
 
-        // η εγγραφή ξεκινά αμέσως στο πάτημα. Νότες λίγο πριν το πάτημα μπαίνουν και αυτές. Η αρχή της λούπας ορίζεται από την πρώτη νότα
-        void beginRecordingAt (Block& B, double press, bool over)
+        // onBar: ξεκινά ακριβώς στο μέτρο at, και οι νότες λίγο πριν από αυτό (μέχρι 1/16) μπαίνουν μέσα. Αλλιώς δεν υπάρχει μέτρο: η αρχή είναι η πρώτη νότα
+        void beginRecordingAt (Block& B, double at, bool onBar)
         {
             B.rec.clear();
             B.recOpen.reset();
-            B.recStart = press;
-            B.recAwaitFirst = true;
+            B.stopAt = -1.0;
+            B.recStart = at;
+            B.recAwaitFirst = ! onBar;
             for (const auto& pe : B.preRec)
-                if (pe.phase >= press - 0.25)
+                if (pe.phase >= at - 0.25)
                 {
                     B.rec.push_back (pe);
                     B.recOpen.set ((size_t) pe.note, pe.on);
                 }
             B.preRec.clear();
-            for (const auto& e : B.rec)
-                if (e.on && ! e.isRaw) { B.recStart = snapAnchor (B, e.phase, over); B.recAwaitFirst = false; break; }
-            if (! over && loopsStopped.load() != 0) { wakeOne(); B.userStopped = false; }   // αλλιώς η νέα λούπα θα έκλεινε σιωπηλή (Stop όλων, ή Play του Linear πριν)
-            B.loopState = over ? loopOver : loopRec;
+            if (! onBar)
+                for (const auto& e : B.rec)
+                    if (e.on && ! e.isRaw) { B.recStart = snapAnchor (B, e.phase); B.recAwaitFirst = false; break; }
+            if (loopsStopped.load() != 0) { wakeOne(); B.userStopped = false; }   // αλλιώς η νέα λούπα θα έκλεινε σιωπηλή (Stop όλων, ή Play του Linear πριν)
+            B.loopState = loopRec;
         }
 
-        void loopMain (Block& B, double beat)
+        // Rec στο block που γράφει: κλείνει αμέσως αν μόλις πέρασε ένα μήκος, αλλιώς συνεχίζει ως το επόμενο. Δεύτερο πάτημα όσο συνεχίζει: κρατά το μικρότερο
+        void loopMain (Block& B, int b, double beat)
         {
-            switch (B.loopState)
-            {
-                case loopOff:
-                {
-                    B.curMode = B.wantMode;
-                    beginRecordingAt (B, beat, false);
-                    break;
-                }
-                case loopRec:
-                {
-                    // το τέλος περιμένει την επόμενη γραμμή μέτρου. Αν πατήσεις λίγο μετά τη γραμμή (μέχρι μισό beat), κλείνει στη γραμμή που μόλις πέρασε.
-                    const double prev = B.recStart + std::floor ((beat - B.recStart) / beatsPerBar + 1.0e-9) * beatsPerBar;   // μέτρα από την αρχή της λούπας
-                    if (B.stopAt >= 0.0 || beat - prev <= 0.5) { B.stopAt = -1.0; finishRecording (B, beat); }
-                    else B.stopAt = prev + beatsPerBar;
-                    break;
-                }
-                case loopPlay:
-                    if (B.nLayers < maxOverdubLayers)   // overdub: μέχρι 3 στρώματα συνολικά, το καθένα με δικό του μήκος και τρόπο επανάληψης
-                    {
-                        B.curMode = B.wantMode;
-                        beginRecordingAt (B, beat, true);
-                    }
-                    break;
-                case loopOver:
-                {
-                    // όπως στην πρώτη λούπα: το τέλος περιμένει την επόμενη γραμμή μέτρου (πάτημα λίγο μετά τη γραμμή, μέχρι μισό beat, κλείνει σε αυτήν)
-                    const double prev = B.recStart + std::floor ((beat - B.recStart) / beatsPerBar + 1.0e-9) * beatsPerBar;
-                    if (B.stopAt >= 0.0 || beat - prev <= 0.5) { B.stopAt = -1.0; finishOverdub (B, beat); }
-                    else B.stopAt = prev + beatsPerBar;
-                    break;
-                }
-                default: break;
-            }
+            if (B.loopState == loopOff) { recordFrom (b, liveRow[(size_t) b].load()); return; }
+            if (B.loopState != loopRec) return;
+            const double elapsed = beat - B.recStart, len = lengthFor (elapsed);
+            if (B.recAwaitFirst || len <= elapsed + 1.0e-6) finishRecording (B, beat);
+            else if (B.stopAt < 0.0) B.stopAt = B.recStart + len;
+            else if (lengthBefore (elapsed) > 0.0) finishRecording (B, beat, true);
         }
 
         // σβήσιμο της λούπας του block (κάθε block έχει μία λούπα)
@@ -4060,7 +4005,7 @@ private:
             if (adopt) pendingBeatShift += delta;   // το ρολόι ευθυγραμμίζεται στο πρώτο σου πλήκτρο
             const double bStartFinal = bAligned;
 
-            const double len = loopLengthFor (B, 4.0 * beatsPerBar);
+            const double len = 4.0 * beatsPerBar;
             const double winSec = (len / (4.0 * beatsPerBar)) * 4.0 * D;
             const double tStartSec = (double) hit.tStart / sr;
             const double beatsPerSec = (4.0 * beatsPerBar) / (4.0 * D);   // 16 beats ανά 4D
@@ -4216,7 +4161,7 @@ private:
             const double T = hit.cycleT;
             const double tS = (double) hit.tStart / sr;
             const double edge = 0.05;
-            const double A = hit.adopt ? beatRaw (hit.tStart) + adoptShift : snapAnchor (B, beatRaw (hit.tStart), false);
+            const double A = hit.adopt ? beatRaw (hit.tStart) + adoptShift : snapAnchor (B, beatRaw (hit.tStart));
 
             // ο τελευταίος κύκλος, αντιγραμμένος m φορές
             struct CE { double rel; bool on; int note, vel; };
@@ -4387,22 +4332,20 @@ private:
             // ---- loop: εντολές (κουμπιά ή πετάλια)
             const int64_t tapWindow = (int64_t) (sr * 0.7);
 
-            if (B.stopAt >= 0.0 && (B.loopState == loopRec || B.loopState == loopOver) && beat1 >= B.stopAt - 1.0e-9)
+            if (B.loopState == loopRec && ! B.recAwaitFirst && B.stopAt < 0.0 && beat1 >= B.recStart + (double) maxLoopBars * beatsPerBar)
+                B.stopAt = B.recStart + (double) maxLoopBars * beatsPerBar;   // το πάτημα ξεχάστηκε: κλείνει μόνη της στα 16 (βλ. stopAt)
+            if (B.stopAt >= 0.0 && B.loopState == loopRec && beat1 >= B.stopAt - 1.0e-9)
             {
                 const double t = B.stopAt;
                 B.stopAt = -1.0;
-                if (B.loopState == loopRec) finishRecording (B, t);
-                else finishOverdub (B, t);
+                finishRecording (B, t);
             }
-
-            rerecReq[(size_t) b] = 0;
 
             for (int cm = cmdMain[(size_t) b].load(); B.seenMain != cm; )
             {
                 ++B.seenMain;
                 if (B.autoPaused) { B.autoPaused = false; B.hist.clear(); B.lastDetect = 0; }
-                B.wantMode = juce::jlimit (0, 2, repeatMode[(size_t) b].load());
-                loopMain (B, beat0);
+                loopMain (B, b, beat0);
             }
 
             {   // ✕: ένα πάτημα = σβήσιμο της λούπας, γρήγορο διπλό πάτημα = σβήσιμο μόνο του overdub (του τελευταίου στρώματος)
@@ -4427,13 +4370,8 @@ private:
                         B.loopBeats = 0.0;
                         for (int l = 0; l < B.nLayers; ++l) B.loopBeats = std::max (B.loopBeats, B.layerBeats[(size_t) l]);
                     }
-                    else if (B.loopState == loopOver)   // σβήσιμο όσο γράφεται overdub: το αναιρεί, η λούπα συνεχίζει
-                    {
-                        B.rec.clear(); B.recOpen.reset(); B.loopState = loopPlay;
-                    }
                     else
                     {
-                        B.startAt = -1.0;
                         loopUndo (B);    // σβήσιμο της λούπας του block
                         B.hist.clear(); B.autoReady = false; B.autoPaused = true;
                     }
@@ -4504,16 +4442,11 @@ private:
             }
             juce::ignoreUnused (tapWindow);
 
-            if (B.loopState == loopRec && (beat0 - B.recStart) >= maxLoopBars * beatsPerBar)
-                finishRecording (B, beat0);
-            else if (B.loopState == loopOver && (beat0 - B.recStart) >= (double) maxLoopBars * beatsPerBar)
-                finishOverdub (B, beat0);
-
             {   // once / hold at end: εκκινήσεις (στο επόμενο μέτρο) και αλλαγή συγχορδίας
                 const int cg = chordGen.load();
                 const bool chordChanged = cg != B.seenChord;
                 B.seenChord = cg;
-                if ((B.loopState == loopPlay || B.loopState == loopOver) && B.loopBeats > 0.0 && ! B.stopped)
+                if (B.loopState == loopPlay && B.loopBeats > 0.0 && ! B.stopped)
                 {
                     bool cut = false;
                     for (int l = 0; l < B.nLayers; ++l)
@@ -4562,7 +4495,7 @@ private:
                 }
             }
 
-            if ((B.loopState == loopPlay || B.loopState == loopOver) && B.loopBeats > 0.0 && ! B.stopped)
+            if (B.loopState == loopPlay && B.loopBeats > 0.0 && ! B.stopped)
             {
                 const double L0 = B.loopBeats;
                 for (int layer = 0; layer < B.nLayers; ++layer)
@@ -4585,7 +4518,7 @@ private:
                     if (B.layerMode[ul] == 0)   // loop: συνεχής επανάληψη
                     {
                         for (const auto& e : B.layerEv[ul])
-                            for (double m = std::floor ((beat0 - B.loopAnchor) / L); m <= std::floor ((beat1 - 1.0e-9 - B.loopAnchor) / L); m += 1.0)
+                            for (double m = std::floor ((beat0 - B.loopAnchor) / L); m <= std::floor ((beat1 - B.loopAnchor) / L); m += 1.0)   // χωρίς ανοχή: νότα ακριβώς στο όριο δύο buffers δεν χάνεται
                             {
                                 const double x = B.loopAnchor + m * L + e.phase;
                                 if (x >= beat0 && x < beat1 && (B.stopLoopAt < 0.0 || x < B.stopLoopAt - 1.0e-9) && (stopAllAt.load() < 0.0 || x < stopAllAt.load() - 1.0e-9) && (B.playAt < 0.0 || x >= B.playAt - 1.0e-9)) push (x, e);
@@ -4685,7 +4618,7 @@ private:
                     {
                         const auto& rm = inRaw[(size_t) b][(size_t) a.rawIndex];
                         B.out.addEvent (rm, a.pos);
-                        if ((B.loopState == loopRec || B.loopState == loopOver) && ! (rm.isController() && rm.getControllerNumber() >= 120))
+                        if (B.loopState == loopRec && ! (rm.isController() && rm.getControllerNumber() >= 120))
                         {
                             const auto* d = rm.getRawData();
                             const int sz = rm.getRawDataSize();
@@ -4775,7 +4708,7 @@ private:
             if (hold == 3 && B.alOpen && B.alEnd < ge)
                 alClose (B, b, (int) juce::jlimit<int64_t> (0, numSamples - 1, B.alEnd - gs), hold, arp);
 
-            if (autoLoop.load() != 0 && B.loopState == loopOff && arp == 0 && ! B.autoPaused)
+            if (autoLoop.load() != 0 && B.loopState == loopOff && arp == 0 && ! B.autoPaused && rowPendRec[(size_t) b].load() == 0)
                 autoLoopStep (B, b, gs + numSamples, sr, beat1);
             else
             {
@@ -4786,15 +4719,15 @@ private:
 
             autoPausedOut[(size_t) b] = B.autoPaused ? 1 : 0;
             loopStateOut[b] = B.loopState;
-            loopBeatsOut[b] = (B.loopState == loopPlay || B.loopState == loopOver) ? B.loopBeats : 0.0;
+            loopBeatsOut[b] = B.loopState == loopPlay ? B.loopBeats : 0.0;
             loopAnchorOut[b] = B.loopAnchor;
             loopLayersOut[b] = B.nLayers;
             loopMuteOut[b]   = (int) B.muteMask;
             loopTapsOut[b]   = B.taps;
             loopStoppedOut[b] = B.stopped ? 1 : 0;
             loopStopPendOut[b] = B.stopLoopAt >= 0.0 ? 1 : 0;
-            startAtOut[b] = B.startAt; startFromOut[b] = B.startAt >= 0.0 ? B.startFrom : -1.0;
-            recStartBeatOut[b] = B.recStart;
+            recStartBeatOut[b] = B.recAwaitFirst ? beat1 : B.recStart;
+            recBarsOut[b] = B.loopState != loopRec || B.recAwaitFirst ? 0 : (int) std::lround ((B.stopAt >= 0.0 ? B.stopAt - B.recStart : lengthAfter (beat1 - B.recStart)) / beatsPerBar);
 
         }
 

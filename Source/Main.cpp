@@ -83,9 +83,9 @@ public:
         audioInTile.setTooltip (gr ("Audio in: sound arriving at the audio device (e.g. iPad). The circles 1, 2, 3 and the + are in the panel header. On/Off, input pair and level are in Settings > Audio in"));
         fxTile.setTooltip (gr ("FX: chain of audio effects after the instrument. The circles 1, 2, 3 and the + are in the panel header. Right-click: add"));
         folderTile.setTooltip (gr ("Settings: sets, audio and MIDI, master volume, Rec Audio folder, Link, Panic"));
-        recTile.setTooltip ("Rec MIDI loop: " + gr ("records the loop of the selected block (the number inside the circle). Press again = end. If the block already has a loop, it starts an overdub (up to 2 layers); press again to end it. Right-click: quantize and pedal"));
-        undoTile.setTooltip (gr ("Delete loop: one press deletes the loop of the selected block, a quick double press deletes only the last overdub"));
-        stopTile.setTooltip ("Rec MIDI loop: " + gr ("one press = stop (at the end of the loop) / play (from the start of the loop) of the selected block; press again before the end cancels the stop. Quick double press = mute / unmute only the second layer (overdub)"));
+        recTile.setTooltip ("Rec MIDI loop: " + gr ("records the loop of the selected block (the number inside the circle). It waits for the next bar; press again = the loop closes at 1, 2, 4, 8 or 16 bars and plays. If the block already has a loop, it records in the next empty slot below. Right-click: quantize and pedal"));
+        undoTile.setTooltip (gr ("Delete loop: one press deletes the loop of the selected block, a quick double press deletes only the last layer of an old loop"));
+        stopTile.setTooltip ("Rec MIDI loop: " + gr ("one press = stop (at the end of the loop) / play (from the start of the loop) of the selected block; press again before the end cancels the stop. Quick double press = mute / unmute only the second layer of an old loop"));
         tapeTile.setTooltip (gr ("All loops: one press = stop right away (or play all if they are stopped). Quick double press = stop at the end of the longest loop; the same again cancels. Linear view: plays the recorded piece from the line, press again = stop. Rec Audio: key A#0"));
         metroTile.setTooltip (gr ("Metronome (M key). Plays in mono on a separate output. Right-click: sound, output, key/pedal"));
 
@@ -118,7 +118,7 @@ public:
             if (learnClick (flow::ctlRec)) return;
             engine.pressRec (false);   // άσπρο πλακίδιο του Loop view, αλλιώς το επιλεγμένο block
         };
-        loopsView.onView = [this] (int v) { loopsView.setView (v); if (auto* us = properties.getUserSettings()) us->setValue ("view", v); };
+        loopsView.onView = [this] (int v) { loopsView.setView (v); };   // δεν αποθηκεύεται: το Flow ανοίγει πάντα στο Performance
         loopsView.onFull = [this] { requestFull (! loopsView.full); };
         loopsView.grid.blockName = [this] (int b) { auto* p = engine.getPlugin (b); return p != nullptr ? p->getName() : String(); };
         loopsView.grid.pendingRow = [this] { return sceneTarget; };
@@ -294,7 +294,6 @@ public:
 
         windowSizeMode = jlimit (0, 3, settings->getIntValue ("windowSize", 1));
         autoOrbImage();   // νέο (άδειο) set: τυχαία εικόνα από το φάκελο Music/Flow/Orb, αν υπάρχει
-        loopsView.setView (settings->getIntValue ("view", 0));
         loopsView.setOrbMode (false);   // η κύρια οθόνη δείχνει πάντα: loop του block, orb, Smart + Follow
 
         const String savedFolder = settings->getValue ("tapeFolder");
@@ -4429,22 +4428,14 @@ private:
     void showRecMenu()
     {
         const int code = engine.mapCode[flow::ctlRec].load();
-        const int sq = engine.startQ.load(), lq = engine.lengthQ.load(), nq = engine.snapQ.load();
+        const int nq = engine.snapQ.load();
 
-        PopupMenu startMenu, lenMenu, snapMenu;
-        startMenu.addItem (10, gr ("\xe2\x8a\x98"), true, sq == 0);
-        startMenu.addItem (11, gr ("\xe2\x99\xa9"), true, sq == 1);
-        startMenu.addItem (12, gr ("\xe2\x99\xa9\xe2\x99\xa9\xe2\x99\xa9\xe2\x99\xa9"), true, sq == 2);
-        lenMenu.addItem (20, gr ("\xe2\x8a\x98"), true, lq == 0);
-        lenMenu.addItem (21, gr ("\xe2\x99\xa9"), true, lq == 1);
-        lenMenu.addItem (22, gr ("\xe2\x99\xa9\xe2\x99\xa9\xe2\x99\xa9\xe2\x99\xa9"), true, lq == 2);
+        PopupMenu snapMenu;
         snapMenu.addItem (30, gr ("\xe2\x8a\x98"), true, nq == 0);
         snapMenu.addItem (31, "1/8", true, nq == 1);
         snapMenu.addItem (32, "1/16", true, nq == 2);
 
         PopupMenu menu;
-        menu.addSubMenu (gr ("\xe2\x96\xb6|"), startMenu);
-        menu.addSubMenu (gr ("\xe2\x86\x94"), lenMenu);
         menu.addSubMenu (gr ("\xe2\x99\xaf"), snapMenu);
         PopupMenu autoMenu;
         autoMenu.addItem (70, gr ("\xe2\x8a\x98"), true, engine.autoLoop.load() == 0);
@@ -4465,8 +4456,6 @@ private:
         {
             if (safe == nullptr || r == 0) return;
             auto& e = safe->engine;
-            if (r >= 10 && r <= 12) e.startQ = r - 10;
-            if (r >= 20 && r <= 22) e.lengthQ = r - 20;
             if (r >= 30 && r <= 32) e.snapQ = r - 30;
             if (r >= 70 && r <= 71) e.autoLoop = r - 70;
             if (r >= 60 && r <= 62) e.tapMs = r == 60 ? 500 : r == 61 ? 700 : 1000;
@@ -4875,12 +4864,6 @@ private:
         h.panicAssign = [this] { startPedalLearn (flow::ctlPanic); };
         h.panicRemove = [this] { engine.mapCode[flow::ctlPanic] = 0; saveNow(); };
         h.panicCodeText = [this]() -> String { const int c = engine.mapCode[flow::ctlPanic].load(); return c != 0 ? pedalCodeText (c) : String(); };
-        h.startQGet = [this] { return engine.startQ.load(); };
-        h.startQSet = [this] (int v) { engine.startQ = v; saveNow(); };
-        h.lengthQGet = [this] { return engine.lengthQ.load(); };
-        h.lengthQSet = [this] (int v) { engine.lengthQ = v; saveNow(); };
-        h.loopFitGet = [this] { return engine.loopFit.load(); };
-        h.loopFitSet = [this] (int v) { engine.loopFit = v; saveNow(); };
         h.tapMsGet = [this] { return engine.tapMs.load(); };
         h.tapMsSet = [this] (int v) { engine.tapMs = v; saveNow(); };
         h.smartBlocks = [this]
@@ -5053,10 +5036,7 @@ private:
         auto root = std::make_unique<XmlElement> ("FlowSet");
         root->setAttribute ("version", 2);   // 1: 16 blocks (έως 0.36), 2: 9 blocks
         root->setAttribute ("tempo", engine.tempo.load());
-        root->setAttribute ("startQ", engine.startQ.load());
-        root->setAttribute ("lengthQ", engine.lengthQ.load());
         root->setAttribute ("snapQ", engine.snapQ.load());
-        root->setAttribute ("loopFit", engine.loopFit.load());
         root->setAttribute ("tapMs", engine.tapMs.load());
         root->setAttribute ("autoLoop", engine.autoLoop.load());
         root->setAttribute ("recAuto", engine.recorder.isAuto() ? 1 : 0);
@@ -5342,10 +5322,7 @@ private:
         };
 
         engine.tempo = jlimit (40.0, 240.0, root.getDoubleAttribute ("tempo", 110.0));
-        engine.startQ = jlimit (0, 2, root.getIntAttribute ("startQ", 1));
-        engine.lengthQ = jlimit (0, 2, root.getIntAttribute ("lengthQ", 2));
         engine.snapQ = jlimit (0, 2, root.getIntAttribute ("snapQ", 2));
-        engine.loopFit = jlimit (0, 1, root.getIntAttribute ("loopFit", 0));
         engine.tapMs = jlimit (300, 1500, root.getIntAttribute ("tapMs", 500));
         engine.recorder.setAuto (root.getIntAttribute ("recAuto", 0) != 0);
         engine.autoLoop = jlimit (0, 2, root.getIntAttribute ("autoLoop", 0));   // 2 (On Rec, παλιό) → 1
@@ -5959,6 +5936,7 @@ private:
         messageTicks = 450;   // 15 δευτερόλεπτα για να προλάβεις να φτάσεις στο πετάλι (πριν ήταν 2)
     }
 
+    int seenRecFull = 0;
     void setMessage (const String& m) { message = m; messageTicks = 60; }
 
     void refreshAll()
@@ -6001,9 +5979,9 @@ private:
         const int recBlock = valid ? sel + 1 : 0;
         Colour recColour = dimGrey;
         bool recFilled = false;
-        if (loop == flow::loopRec)       { recColour = hobby::mix (dimGrey, hobby::kRed, 0.5f + 0.5f * hobby::pulse (t * 1.5)); recFilled = true; }
+        const bool recWait = valid && engine.rowPendRec[(size_t) sel].load() != 0;
+        if (loop == flow::loopRec || recWait) { recColour = hobby::mix (dimGrey, hobby::kRed, 0.5f + 0.5f * hobby::pulse (t * 1.5)); recFilled = true; }
         else if (loop == flow::loopPlay) { recColour = tileWhite; recFilled = true; }
-        else if (loop == flow::loopOver) { recColour = hobby::kPeach; recFilled = true; }
         recTile.setNumber (recBlock, recFilled);
         recTile.setIconColour (recColour);
 
@@ -6279,6 +6257,7 @@ private:
             engine.volMoveDirty = 0;
             ++engine.changeCount;   // το πετάλι σταμάτησε: σώζεται μία φορά
         }
+        if (const int rf = engine.recFull.load(); rf != seenRecFull) { seenRecFull = rf; setMessage ("Rec MIDI loop: no empty slot in this column"); }
         const int cc = engine.changeCount.load();
         if (cc != lastChange) { lastChange = cc; dirty = true; }
         if (++loopCheckTicks >= 30) { loopCheckTicks = 0; if (! dirty && loopsUnsaved()) dirty = true; }   // κάθε 1 δλ: νέα ή αλλαγμένη λούπα (MIDI, πλακίδιο, Rec Audio-In)
@@ -6403,7 +6382,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.83"; }
+    const String getApplicationVersion() override { return "0.90.84"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

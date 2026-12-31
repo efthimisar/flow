@@ -1,4 +1,4 @@
-// Headless tests για τα πλακίδια του Loop view (Engine: pressTile, launchRow, pressRec, σκηνές). Χρησιμοποιεί το Rig του engine_tests.cpp.
+// Headless tests για τα λούπες του Loop view (Engine: pressTile, launchRow, pressRec, σκηνές). Χρησιμοποιεί το Rig του engine_tests.cpp.
 #define main engine_tests_main
 #include "engine_tests.cpp"
 #undef main
@@ -94,11 +94,11 @@ static void t_record_pad()
     r.on (42); r.step (10); r.off (42);
     to (r, r.e.blocks[0].recStart + 3.0); r.e.pressTile (0, 4); to (r, r.e.blocks[0].recStart + 4.5);   // κλείνει με το ίδιο πλακίδιο
     CHECK (r.e.loopStateOut[0].load() == loopPlay && r.e.tileHasLoop (0, 4));
-    // χωρίς άσπρο πλακίδιο: όπως πριν, overdub στο block που έπαιξες
+    // χωρίς άσπρη θέση, ενώ παίζει λούπα: ποτέ από πάνω, στην επόμενη άδεια από κάτω, στο μέτρο. Ξανά πριν το μέτρο = ακύρωση
     r.on (41); r.off (41); r.e.pressRec (true); r.step (3);
-    CHECK (r.e.loopStateOut[0].load() == loopOver && row (r, 0) == 4);
+    CHECK (r.e.loopStateOut[0].load() == loopPlay && row (r, 0) == 4 && r.e.rowPend[0].load() == 5 && r.e.rowPendRec[0].load() == 1);
     r.e.pressRec (true); to (r, now (r) + 5.0);
-    CHECK (r.e.loopStateOut[0].load() == loopPlay);
+    CHECK (r.e.loopStateOut[0].load() == loopPlay && row (r, 0) == 4 && r.e.loopLayersOut[0].load() == 1);
     // αλλαγή πλακιδίου ενώ γράφει: κλείνει και κρατιέται
     r.e.pressTile (0, 5); r.e.pressRec (true); to (r, now (r) + 5.0);
     r.on (43); r.step (10); r.off (43);
@@ -106,6 +106,107 @@ static void t_record_pad()
     r.e.pressTile (0, 3); to (r, now (r) + 9.0);
     CHECK (row (r, 0) == 3 && r.e.tileHasLoop (0, 5) && r.e.tileHasLoop (0, 4));
     CHECK (hung (r.fk[0]) <= 1);
+}
+
+static void note (Rig& r, int n, double at, double len = 0.3) { to (r, at); r.on (n); to (r, at + len); r.off (n); }
+// γράφει μία νότα ανά μέτρο και πατά Rec στα presses (beats από την αρχή). Επιστρέφει την αρχή της εγγραφής
+static double take (Rig& r, std::vector<double> presses, double until)
+{
+    r.e.pressRec (true); r.step (2);
+    const double s = now (r); r.on (40); r.step (4); r.off (40);
+    const double st = r.e.blocks[0].recStart; CHECK (std::abs (st - s) < 0.05);
+    size_t k = 0;
+    for (int bar = 1; bar < 17 && 4.0 * bar < until; ++bar)
+    {
+        for (; k < presses.size() && presses[k] < 4.0 * bar; ++k) { to (r, st + presses[k]); r.e.pressRec (true); }
+        note (r, 40 + bar % 8, st + 4.0 * bar);
+    }
+    for (; k < presses.size(); ++k) { to (r, st + presses[k]); r.e.pressRec (true); }
+    to (r, st + until);
+    return st;
+}
+
+static void t_lengths()
+{
+    std::printf ("μήκος λούπας: 1, 2, 4, 8, 16 μέτρα, στη φάση της, χωρίς νότα που κολλάει\n");
+    struct T { std::vector<double> press; double until; double before; double beats; };   // before: στιγμή που γράφει ακόμα (0 = καμία)
+    const T all[] { { { 3.0 }, 4.1, 3.9, 4 }, { { 5.8 }, 6.0, 0, 4 }, { { 6.5 }, 8.1, 7.9, 8 }, { { 9.9 }, 10.1, 0, 8 },
+                    { { 11.0 }, 16.1, 15.9, 16 }, { { 19.5 }, 19.7, 0, 16 }, { { 22.0 }, 32.1, 31.9, 32 }, { { 22.0, 26.0 }, 26.2, 25.9, 16 },
+                    { { 35.0 }, 35.2, 0, 32 }, { { 54.0 }, 64.1, 63.9, 64 }, { {}, 64.1, 63.9, 64 }, { { 2.0, 2.5 }, 4.1, 3.9, 4 } };
+    for (const auto& t : all)
+    {
+        Rig r; r.add (0, 36, 59);
+        if (t.before > 0) { Rig q; q.add (0, 36, 59); auto p = t.press; if (p.size() > 1 && p.back() > t.before) {} take (q, p, t.press.size() > 1 && t.press.back() > 20 ? 25.9 : t.before); CHECK (q.e.loopStateOut[0].load() == loopRec); }
+        const double st = take (r, t.press, t.until);
+        CHECK (r.e.loopStateOut[0].load() == loopPlay);
+        CHECK (std::abs (r.e.blocks[0].loopBeats - t.beats) < 1e-9 && std::abs (r.e.blocks[0].loopAnchor - st) < 1e-9);
+        CHECK (r.e.blocks[0].layerEv[0].size() == (size_t) (t.beats / 2));   // μία νότα ανά μέτρο (on + off), τίποτα από το μετά
+        // στον επόμενο κύκλο η πρώτη νότα ακούγεται ακριβώς στην αρχή του
+        const double n = st + t.beats * std::ceil ((now (r) - st) / t.beats);
+        to (r, n - 0.1); const int c = r.fk[0]->ons (40); to (r, n + 0.1); CHECK (r.fk[0]->ons (40) == c + 1);
+        CHECK (hung (r.fk[0]) <= 1); to (r, n + 1.0); CHECK (hung (r.fk[0]) == 0);
+    }
+    {   // νότα που κρατιέται πάνω από το τέλος και αφήνεται μετά: η λούπα τη σταματά στο τέλος της
+        Rig r; r.add (0, 36, 59); r.e.pressRec (true); r.step (2); r.on (40); r.step (4); r.off (40); const double st = r.e.blocks[0].recStart;
+        to (r, st + 3.0); r.on (45); to (r, st + 4.5); r.off (45); to (r, st + 5.0); r.e.pressRec (true); r.step (2);
+        CHECK (r.e.loopStateOut[0].load() == loopPlay && r.e.blocks[0].loopBeats == 4.0 && r.e.blocks[0].layerEv[0].size() == 4);
+        to (r, st + 14.5); CHECK (hung (r.fk[0]) == 0);
+    }
+    {   // ο αριθμός στην οθόνη μεγαλώνει
+        Rig r; r.add (0, 36, 59); r.e.pressRec (true); r.step (3); CHECK (r.e.recBarsOut[0].load() == 0);   // περιμένει την πρώτη νότα
+        r.on (40); r.step (2); const double st = r.e.blocks[0].recStart; r.off (40);
+        for (auto [at, n] : { std::pair<double, int> { 2, 1 }, { 5, 2 }, { 9, 4 }, { 17, 8 }, { 33, 16 } }) { to (r, st + at); CHECK (r.e.recBarsOut[0].load() == n); }
+    }
+    {   // δεν παίχτηκε τίποτα: δεν μένει λούπα, ούτε εγγραφή που κρέμεται
+        Rig r; r.add (0, 36, 59); r.e.pressRec (true); to (r, 5.0); CHECK (r.e.loopStateOut[0].load() == loopRec);
+        r.e.pressRec (true); r.step (2); CHECK (r.e.loopStateOut[0].load() == loopOff && ! r.e.tileHasLoop (0, 0));
+    }
+}
+
+static void t_rec_waits()
+{
+    std::printf ("Rec MIDI loop: περιμένει το μέτρο (άλλης στήλης, μετρονόμου), πάει στην επόμενη άδεια, ποτέ πάνω σε λούπα\n");
+    {
+        Rig r; r.add (0, 36, 59); r.add (1, 60, 83); r.e.setSlot (0, 1, mk (40, 4));
+        to (r, 1.3); r.e.pressTile (0, 1); r.step (2); const double a = r.e.blocks[0].loopAnchor;
+        r.on (70); r.off (70);
+        to (r, a + 1.0); r.e.pressRec (true); r.step (2);
+        CHECK (r.e.loopStateOut[1].load() == loopOff && r.e.rowPendRec[1].load() == 1 && std::abs (r.e.startAtOut[1].load() - (a + 4)) < 1e-6);
+        r.e.pressRec (true); to (r, a + 4.5); CHECK (r.e.loopStateOut[1].load() == loopOff && r.e.startFromOut[1].load() < 0.0);   // ακύρωση
+        r.e.pressRec (true); to (r, a + 7.9); r.on (72); to (r, a + 8.1); r.off (72);     // η πρώτη νότα λίγο πριν το μέτρο
+        CHECK (r.e.loopStateOut[1].load() == loopRec && std::abs (r.e.blocks[1].recStart - (a + 8.0)) < 1e-9);
+        to (r, a + 10.2); r.on (74); r.step (5); r.off (74); r.e.pressRec (true); to (r, a + 12.1);
+        CHECK (r.e.loopStateOut[1].load() == loopPlay && r.e.blocks[1].loopBeats == 4.0 && std::abs (r.e.blocks[1].loopAnchor - (a + 8.0)) < 1e-9);
+        CHECK (r.e.blocks[1].layerEv[0].size() == 4);
+        // το block παίζει ήδη: η επόμενη άδεια από κάτω, η παλιά παίζει ως το μέτρο και μένει
+        r.e.pressRec (true); to (r, a + 15.0); CHECK (row (r, 1) == 0 && r.e.loopStateOut[1].load() == loopPlay);
+        to (r, a + 15.9); r.on (76); r.step (1); CHECK (r.fk[1]->ons (76) == 1); to (r, a + 16.05); r.off (76);
+        to (r, a + 16.1); CHECK (row (r, 1) == 1 && r.e.loopStateOut[1].load() == loopRec && r.e.tileHasLoop (1, 0) && r.e.blocks[1].rec.size() == 2);
+        r.e.pressUndo (1); to (r, now (r) + 1.5); CHECK (r.e.loopStateOut[1].load() == loopOff && r.e.tileHasLoop (1, 0));
+    }
+    {   // μετρονόμος, τίποτα δεν παίζει
+        Rig r; r.add (0, 36, 59); r.e.metroOn = true; to (r, 5.3); r.e.pressRec (true); to (r, 7.9); CHECK (r.e.loopStateOut[0].load() == loopOff);
+        to (r, 8.1); CHECK (r.e.loopStateOut[0].load() == loopRec && std::abs (r.e.blocks[0].recStart - 8.0) < 1e-9);
+        note (r, 40, 9.0); CHECK (std::abs (r.e.blocks[0].recStart - 8.0) < 1e-9);          // η παύση στην αρχή μένει
+        r.e.pressRec (true); to (r, 12.1); CHECK (r.e.loopStateOut[0].load() == loopPlay && r.e.blocks[0].loopAnchor == 8.0 && std::abs (r.e.blocks[0].layerEv[0][0].phase - 1.0) < 0.05);
+    }
+    {   // γεμάτη στήλη: δεν γράφει τίποτα, το λέει. Μόνο από πάνω άδεια: πάει εκεί
+        Rig r; r.add (0, 36, 59); for (int i = 1; i < numRows; ++i) r.e.setSlot (0, i, mk (40, 4));
+        r.e.pressTile (0, 7); r.step (2); CHECK (row (r, 0) == 7);
+        const double a = r.e.blocks[0].loopAnchor;
+        r.e.pressRec (true); to (r, a + 4.1); CHECK (row (r, 0) == 0 && r.e.loopStateOut[0].load() == loopRec);
+        r.on (41); r.step (5); r.off (41); r.e.pressRec (true); to (r, a + 8.1); CHECK (r.e.loopStateOut[0].load() == loopPlay);
+        const int f = r.e.recFull.load(); r.e.pressRec (true); to (r, a + 13.0);
+        CHECK (r.e.recFull.load() == f + 1 && row (r, 0) == 0 && r.e.loopLayersOut[0].load() == 1);
+        for (int i = 0; i < numRows; ++i) CHECK (r.e.tileHasLoop (0, i));
+    }
+    {   // παλιό σετ με στρώσεις: παίζει όπως πριν, το Rec δεν προσθέτει άλλη
+        Rig r; r.add (0, 36, 59); auto x = mk (40, 4); x.nLayers = 2; x.layers[1] = mk (45, 8).layers[0]; x.lbeats[1] = 8; x.beats = 8; r.e.setSlot (0, 1, x);
+        r.e.pressTile (0, 1); r.step (2); const double a = r.e.blocks[0].loopAnchor; to (r, a + 7.9);
+        CHECK (r.fk[0]->ons (40) == 8 && r.fk[0]->ons (45) == 8 && r.e.loopLayersOut[0].load() == 2);
+        r.e.pressRec (true); to (r, a + 8.1); CHECK (row (r, 0) == 2 && r.e.loopStateOut[0].load() == loopRec);
+        CHECK (hung (r.fk[0]) == 0);
+    }
 }
 
 static void t_rows()
@@ -187,7 +288,7 @@ static void t_xml()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_launch(); t_cut_long_note(); t_record_pad(); t_rows(); t_stop_row(); t_scene_from_stop(); t_xml();
+    t_launch(); t_cut_long_note(); t_record_pad(); t_lengths(); t_rec_waits(); t_rows(); t_stop_row(); t_scene_from_stop(); t_xml();
     std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }

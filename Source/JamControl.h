@@ -133,7 +133,7 @@ private:
     bool recLoop() const
     {
         for (int b = 0; b < numBlocks; ++b)
-            if (active (b) && (engine.loopStateOut[(size_t) b].load() == loopRec || engine.loopStateOut[(size_t) b].load() == loopOver)) return true;
+            if (active (b) && engine.loopStateOut[(size_t) b].load() == loopRec) return true;
         return false;
     }
     void say (const char* t) { if (onMessage) onMessage (juce::String::fromUTF8 (t)); }
@@ -261,7 +261,7 @@ private:
     {
         const auto ub = (size_t) b;
         const int st = engine.loopStateOut[ub].load();
-        if ((st != loopPlay && st != loopOver) || engine.loopLayersOut[ub].load() <= 0 || engine.loopsStopped.load() != 0 || engine.loopStoppedOut[ub].load() != 0) return 0;
+        if (st != loopPlay || engine.loopLayersOut[ub].load() <= 0 || engine.loopsStopped.load() != 0 || engine.loopStoppedOut[ub].load() != 0) return 0;
         return engine.loopStopPendOut[ub].load() != 0 ? 2 : 1;
     }
 
@@ -271,12 +271,11 @@ private:
         const bool live = engine.liveRow[ub].load() == r, pend = engine.rowPend[ub].load() == r;
         const int st = engine.loopStateOut[ub].load();
         if (live && st == loopRec) return blink() ? red : off;
-        if ((pend && engine.rowPendRec[ub].load() != 0) || (live && engine.startFromOut[ub].load() >= 0.0)) return blink() ? red : redDim;   // θα γράψει από το μέτρο
+        if (pend && engine.rowPendRec[ub].load() != 0) return blink() ? red : redDim;   // θα γράψει από το μέτρο
         if (engine.padBlock.load() == b && engine.padRow.load() == r) return redDim;                                                       // εδώ θα γράψει το πετάλι
         if (! engine.tileHasLoop (b, r)) return off;
         const uint8_t col = colour (hueOf (b), 0);   // σταματημένη: το χρώμα του block χαμηλά
         if (dupBlock == b && dupRow == r) return blink() ? white : col;
-        if (live && st == loopOver) return blink() ? red : white;
         if (pend) return blink() ? colour (hueOf (b), 2) : off;
         const int p = live ? playing (b) : 0;
         if (p == 2) return blink() ? white : col;

@@ -81,8 +81,8 @@ public:
         std::function<void()> scanPlugins;   // νέα σάρωση plugins
         std::function<bool()> scanBusy;
         std::function<juce::String()> panicCodeText;   // κενό = δεν έχει ανατεθεί
-        std::function<int()> startQGet, lengthQGet, tapMsGet, snapQGet, loopFitGet;
-        std::function<void (int)> startQSet, lengthQSet, tapMsSet, snapQSet, loopFitSet;
+        std::function<int()> tapMsGet, snapQGet;
+        std::function<void (int)> tapMsSet, snapQSet;
         std::function<int()> autoLoopGet;
         std::function<void (int)> autoLoopSet;
         std::function<std::vector<SmartBlock>()> smartBlocks;
@@ -1061,15 +1061,11 @@ private:
     {
         const int x1 = 40, x2 = juce::jmax (440, getWidth() / 2 + 10);
         const int tapMs = host.tapMsGet ? host.tapMsGet() : 500;
-        chipRow (g, x1, 76, "Loop length", "Fit: loops fit whole times in the longest loop. Free: keeps the length you played", { "Fit", "Free" },
-                 host.loopFitGet ? 1 - host.loopFitGet() : 1, [this] (int v) { if (host.loopFitSet) host.loopFitSet (v == 0 ? 1 : 0); });
-        chipRow (g, x2, 76, "Length quantize", "The loop length snaps to whole beats or bars", { "Off", "Beat", "Bar" },
-                 host.lengthQGet ? host.lengthQGet() : 0, [this] (int v) { if (host.lengthQSet) host.lengthQSet (v); });
-        chipRow (g, x1, 200, "Pedal press wait", "Time window for repeated pedal presses", { "0.5 s", "0.7 s", "1.0 s" },
+        chipRow (g, x1, 76, "Pedal press wait", "Time window for repeated pedal presses", { "0.5 s", "0.7 s", "1.0 s" },
                  tapMs < 600 ? 0 : tapMs < 900 ? 1 : 2, [this] (int v) { if (host.tapMsSet) host.tapMsSet (v == 0 ? 500 : v == 1 ? 700 : 1000); });
-        chipRow (g, x1, 324, "Auto loop", "Auto: a rhythm that repeats every bar. Phrase: a pattern you repeat 3 times", { "Off", "Auto", "Phrase" },
+        chipRow (g, x1, 200, "Auto loop", "Auto: a rhythm that repeats every bar. Phrase: a pattern you repeat 3 times", { "Off", "Auto", "Phrase" },
                  host.autoLoopGet ? host.autoLoopGet() : 0, [this] (int v) { if (host.autoLoopSet) host.autoLoopSet (v); });
-        chipRow (g, x2, 200, "Note quantize", "The notes you play snap to the grid", { "Off", "1/8", "1/16" },
+        chipRow (g, x2, 76, "Note quantize", "The notes you play snap to the grid", { "Off", "1/8", "1/16" },
                  host.snapQGet ? host.snapQGet() : 0, [this] (int v) { if (host.snapQSet) host.snapQSet (v); });
     }
 
