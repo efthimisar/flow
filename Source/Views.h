@@ -2022,6 +2022,9 @@ public:
     std::function<void (int, int)> onTranspose;   // (block, +1 / -1 / 0 = μηδενισμός): οκτάβες
     std::function<void (int, int)> onSemitone;    // (block, +1 / -1 / 0 = μηδενισμός): ημιτόνια 0..11 (κύκλος, χωρίς αλλαγή οκτάβας)
 
+    float z = 1.0f;   // όλη η οθόνη: πόσο παραπάνω μεγαλώνει η λωρίδα πάνω από τα πλήκτρα (αριθμοί, λειτουργίες, μπάρα έντασης)
+    static constexpr float stripUnits = 39.0f;
+
     Colour keyLight (int b) const { return engine.blockOff[(size_t) b].load() != 0 ? Colour (0xff7a7168) : blockLight (b); }
     Colour keyDeep (int b) const  { return engine.blockOff[(size_t) b].load() != 0 ? Colour (0xff4f4944) : blockDeep (b); }
 
@@ -2040,7 +2043,7 @@ public:
         kw = (float) getWidth() - 28.0f;
         const float ww = kw / 52.0f;
         labelY = 12.0f;
-        keysY = labelY + 39.0f;   // 8 px παραπάνω: χώρος για τη λωρίδα του ειδικού block
+        keysY = labelY + stripUnits * z;   // 8 px παραπάνω: χώρος για τη λωρίδα του ειδικού block
 
         for (auto& s : spans) s = Span();
         struct CtlDot { Point<float> p; float r; int n; };
@@ -2147,11 +2150,11 @@ public:
                 {
                     const float al = engine.blockOff[(size_t) sb].load() != 0 ? 0.3f : (sb == sel ? 1.0f : 0.8f);
                     auto& specialRect = specialRects[(size_t) spi];
-                    specialRect = { noteL[(size_t) a], keysY - 13.0f, noteR[(size_t) c] - noteL[(size_t) a], 8.0f };
+                    specialRect = { noteL[(size_t) a], keysY - 13.0f * z, noteR[(size_t) c] - noteL[(size_t) a], 8.0f * z };
                     auto& ss = spans[(size_t) sb];   // το ειδικό block έχει δικό του κυκλάκι ★ (και τις λειτουργίες του) αριστερά στη λωρίδα
                     ss.used = true; ss.l = specialRect.getX(); ss.r = specialRect.getRight();
                     g.setColour (Colours::white.withAlpha (al));
-                    g.fillRoundedRectangle (specialRect, 4.0f);
+                    g.fillRoundedRectangle (specialRect, 4.0f * z);
                     for (int n : { a, c })
                     {
                         const bool blk = flow::isBlackKey (n);
@@ -2162,9 +2165,9 @@ public:
         }
 
         // πάνω από κάθε ζώνη: κυκλάκια. Από κάτω τους: γραμμή έντασης.
-        constexpr float D = 22.0f, gap = 4.0f;
-        const auto numFont = hobby::makeFont (typeface, 13.0f);
-        const auto smallFont = hobby::makeFont (typeface, 11.0f);
+        const float D = 22.0f * z, gap = 4.0f * z;
+        const auto numFont = hobby::makeFont (typeface, 13.0f * z);
+        const auto smallFont = hobby::makeFont (typeface, 11.0f * z);
 
         if (sel != lastSelSeen)   // όταν επιλέγεται άλλο block, κλείνει το μενού του ανοιχτού
         {
@@ -2223,7 +2226,7 @@ public:
             g.setColour (col.withMultipliedAlpha (alpha));
             g.fillEllipse (numRect[(size_t) b]);
             g.setColour (hobby::kScreen);
-            g.setFont (isSpecial ? hobby::makeFont (typeface, 10.5f) : numFont);
+            g.setFont (isSpecial ? hobby::makeFont (typeface, 10.5f * z) : numFont);
             g.drawText (isSpecial ? String ("SP") : String (b + 1), numRect[(size_t) b], Justification::centred, false);
             x += D + gap;
 
@@ -2239,7 +2242,7 @@ public:
                 if (cmode == 1) txt = names[jlimit (0, flow::numChordTypes - 1, engine.chordType[(size_t) b].load())];
                 else if (engine.chordTonic[(size_t) b].load() < 0) txt = "?";
                 else txt = engine.chordMinor[(size_t) b].load() != 0 ? "min" : "maj";
-                g.setFont (txt.length() > 3 ? hobby::makeFont (typeface, 9.0f) : smallFont);
+                g.setFont (txt.length() > 3 ? hobby::makeFont (typeface, 9.0f * z) : smallFont);
                 g.drawText (txt, cr, Justification::centred, false);
                 x += D + gap;
             }
@@ -2269,7 +2272,7 @@ public:
                 g.setGradientFill (ColourGradient (Colour (0xff46403b), 0.0f, br.getY(), Colour (0xff2a2623), 0.0f, br.getBottom(), false));
                 g.fillEllipse (br);
                 g.setColour (col);
-                g.strokePath (curvePath (engine.curveMode[(size_t) b].load(), br), PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
+                g.strokePath (curvePath (engine.curveMode[(size_t) b].load(), br, z), PathStrokeType (1.6f * z, PathStrokeType::curved, PathStrokeType::rounded));
                 x += D + gap;
             }
 
@@ -2310,7 +2313,7 @@ public:
                 g.setFont (smallFont);
                 g.drawText (String::fromUTF8 ("\xe2\x99\xaa"), sr2, Justification::centred, false);
                 if (silent)
-                    g.drawLine (sr2.getX() + 5.0f, sr2.getBottom() - 5.0f, sr2.getRight() - 5.0f, sr2.getY() + 5.0f, 1.6f);
+                    g.drawLine (sr2.getX() + 5.0f * z, sr2.getBottom() - 5.0f * z, sr2.getRight() - 5.0f * z, sr2.getY() + 5.0f * z, 1.6f * z);
                 x += D + gap;
             }
 
@@ -2335,7 +2338,7 @@ public:
                 g.setColour (col.withMultipliedAlpha (alpha * (isSpecial ? 0.4f : 0.16f)));
                 g.fillEllipse (pr);
                 g.setColour (col.withMultipliedAlpha (isSpecial ? alpha : 0.7f));
-                g.setFont (hobby::makeFont (typeface, 10.0f));
+                g.setFont (hobby::makeFont (typeface, 10.0f * z));
                 g.drawText ("SP", pr, Justification::centred, false);
                 x += D + gap;
             }
@@ -2349,7 +2352,7 @@ public:
                 g.setColour (col.withMultipliedAlpha (alpha * (mfOn ? 0.4f : 0.16f)));
                 g.fillEllipse (mr);
                 g.setColour (col.withMultipliedAlpha (mfOn ? alpha : 0.7f));
-                g.setFont (hobby::makeFont (typeface, 10.0f));
+                g.setFont (hobby::makeFont (typeface, 10.0f * z));
                 g.drawText ("MF", mr, Justification::centred, false);
                 x += D + gap;
             }
@@ -2363,7 +2366,7 @@ public:
                 g.setColour (col.withMultipliedAlpha (alpha * (fOn ? 0.4f : 0.16f)));
                 g.fillEllipse (fr);
                 g.setColour (col.withMultipliedAlpha (fOn ? alpha : 0.7f));
-                g.setFont (hobby::makeFont (typeface, 11.0f));
+                g.setFont (hobby::makeFont (typeface, 11.0f * z));
                 g.drawText ("f", fr, Justification::centred, false);
                 x += D + gap;
             }
@@ -2392,17 +2395,17 @@ public:
                 g.fillEllipse (xr);
                 g.setColour (xc);
                 Path xp;
-                xp.startNewSubPath (xr.getCentreX() - 3.5f, xr.getCentreY() - 3.5f); xp.lineTo (xr.getCentreX() + 3.5f, xr.getCentreY() + 3.5f);
-                xp.startNewSubPath (xr.getCentreX() + 3.5f, xr.getCentreY() - 3.5f); xp.lineTo (xr.getCentreX() - 3.5f, xr.getCentreY() + 3.5f);
-                g.strokePath (xp, PathStrokeType (1.5f, PathStrokeType::curved, PathStrokeType::rounded));
+                xp.startNewSubPath (xr.getCentreX() - 3.5f * z, xr.getCentreY() - 3.5f * z); xp.lineTo (xr.getCentreX() + 3.5f * z, xr.getCentreY() + 3.5f * z);
+                xp.startNewSubPath (xr.getCentreX() + 3.5f * z, xr.getCentreY() - 3.5f * z); xp.lineTo (xr.getCentreX() - 3.5f * z, xr.getCentreY() + 3.5f * z);
+                g.strokePath (xp, PathStrokeType (1.5f * z, PathStrokeType::curved, PathStrokeType::rounded));
             }
 
-            const Rectangle<float> bar (s.l + 0.006f * kw, keysY - 4.0f, width - 0.012f * kw, 3.0f);
+            const Rectangle<float> bar (s.l + 0.006f * kw, keysY - 1.0f - 3.0f * z, width - 0.012f * kw, 3.0f * z);
             barRect[(size_t) b] = bar;
             g.setColour (Colour (0xff3a3430));
-            g.fillRoundedRectangle (bar, 1.5f);
+            g.fillRoundedRectangle (bar, 1.5f * z);
             g.setColour (engine.blockOff[(size_t) b].load() != 0 ? Colour (0xff6a635c) : Colour (0xff9a948b));   // γκρι
-            g.fillRoundedRectangle (bar.withWidth (jmax (0.0f, bar.getWidth() * engine.gainOut[(size_t) b].load())), 1.5f);
+            g.fillRoundedRectangle (bar.withWidth (jmax (0.0f, bar.getWidth() * engine.gainOut[(size_t) b].load())), 1.5f * z);
         }
     }
 
@@ -2477,7 +2480,7 @@ public:
             const auto& s = spans[(size_t) b];
             if (inMenu && b != expanded) continue;   // πάνω στο ανοιχτό μενού ακούει μόνο το block του
             if (! s.used || (! (inMenu && b == expanded) && (p.x < s.l || p.x > s.r || p.y < labelY - 2.0f || p.y > keysY + 56.0f))) continue;
-            if (engine.isSp (b) && p.y >= keysY - 13.0f) continue;   // κάτω από τα κυκλάκια το ειδικό block δεν παίρνει κλικ (τα πλήκτρα ανήκουν στα κανονικά blocks)
+            if (engine.isSp (b) && p.y >= keysY - 13.0f * z) continue;   // κάτω από τα κυκλάκια το ειδικό block δεν παίρνει κλικ (τα πλήκτρα ανήκουν στα κανονικά blocks)
 
             const bool onBar = barRect[(size_t) b].expanded (0.0f, 6.0f).contains (p);
             const bool onTr = trRect[(size_t) b].expanded (2.0f).contains (p);
@@ -2590,7 +2593,7 @@ private:
         return best;
     }
 
-    static Path curvePath (int c, Rectangle<float> r)
+    static Path curvePath (int c, Rectangle<float> r, float z)
     {
         Path p;
         switch (c)
@@ -2602,7 +2605,7 @@ private:
             case 5:  p.startNewSubPath (4.0f, 11.0f); p.cubicTo (14.0f, 11.0f, 17.0f, 9.0f, 18.0f, 3.0f); break;
             default: p.startNewSubPath (4.0f, 11.0f); p.lineTo (18.0f, 3.0f); break;
         }
-        p.applyTransform (AffineTransform::translation (r.getCentreX() - 11.0f, r.getCentreY() - 7.0f));
+        p.applyTransform (AffineTransform::translation (-11.0f, -7.0f).scaled (z).translated (r.getCentre()));
         return p;
     }
 
