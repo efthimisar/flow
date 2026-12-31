@@ -1035,8 +1035,6 @@ namespace flow
 
         // ---- σκηνές: το UI ζητά αλλαγή με sceneRequestSwap· στο επόμενο μέτρο το thread ήχου κάνει swap των ρυθμίσεων και των λούπων.
         // Μετά την αλλαγή το SceneData περιέχει την προηγούμενη κατάσταση (το UI την κρατά για τη σκηνή που φεύγει).
-        std::atomic<int> stripSeq { 0 }, stripFirst { 0 };
-        juce::uint32 stripLastMs = 0;
         std::atomic<SceneData*> scenePend { nullptr };
         std::atomic<int> sceneDone { 0 };
         std::atomic<int> sceneIndexReq { 0 }, sceneIndexNow { 0 };   // Rec Audio: ποια σκηνή ζητήθηκε / ισχύει (το UI γράφει το πρώτο)
@@ -2883,13 +2881,7 @@ private:
                 }
                 else if (msg.isController() || msg.isPitchWheel() || msg.isChannelPressure())
                 {
-                    if (msg.isController() && msg.getControllerNumber() == 11)   // touch strip του S88 (CC 11): επιλέγει σκηνή, δεν περνά στα plugins
-                    {
-                        const auto nowMs = juce::Time::getMillisecondCounter();
-                        if (nowMs - stripLastMs > 300) { stripFirst = msg.getControllerValue(); ++stripSeq; }   // μετράει μόνο η θέση της αρχής του αγγίγματος
-                        stripLastMs = nowMs;
-                    }
-                    else
+                    if (! (msg.isController() && msg.getControllerNumber() == 11))   // touch strip του S88 (CC 11): δεν κάνει τίποτα και δεν περνά στα plugins
                         for (int b = 0; b < numBlocks; ++b)
                             if (active[(size_t) b].load() != 0)
                                 pushRaw (b, pos, msg);

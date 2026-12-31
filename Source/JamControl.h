@@ -20,7 +20,7 @@ public:
     // ό,τι ανήκει στο παράθυρο (Main)
     std::function<void (int)> onSelect, onRow, onSet, onBlockOff;   // block · ▶ σκηνής · set 0/1 · σίγαση block
     std::function<void()> onNextView, onRecAudio, onEdited;         // επόμενη προβολή · Rec Audio · άλλαξε λούπα (να σωθεί)
-    std::function<void (bool)> onQuantize;                          // πάτημα / άφημα, όπως το κουμπί QUANTIZE του S88
+    std::function<void (bool)> onQuantize;                          // πάτημα / άφημα, κουμπί GRID
     std::function<void (const juce::String&)> onMessage;
     std::function<int()> pendingRow;                                // σκηνή που περιμένει το μέτρο, -1 καμία
     std::function<bool()> linearShown;                              // η οθόνη δείχνει Linear
