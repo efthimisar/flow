@@ -729,6 +729,7 @@ private:
         folderTile.setBounds (rightX, ty, 52, 52);
     }
 
+public:   // τα χρησιμοποιεί το MainWindow
     // Όλη η οθόνη ⇄ παράθυρο. Το παράθυρο το αλλάζει το MainWindow, εδώ μένει μόνο η επιλογή. Ασύγχρονα: το native παράθυρο ξαναφτιάχνεται και δεν γίνεται μέσα στο ίδιο κλικ
     std::function<void (bool)> onFullWindow;
     bool wantsFull() { auto* us = properties.getUserSettings(); return us == nullptr || us->getBoolValue ("fullScreen", true); }   // ανοίγει γεμάτο, εκτός αν την τελευταία φορά έμεινε σε παράθυρο
@@ -753,6 +754,7 @@ private:
     }
 
     void raisePlugins() { keepPluginsInFront(); for (auto& kv : pluginWindows) if (kv.second != nullptr) kv.second->toFront (false); }
+private:
 
     void refreshSize()
     {
