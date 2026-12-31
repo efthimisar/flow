@@ -666,17 +666,20 @@ private:
     //==========================================================================
     // γεωμετρία παραθύρου: μία στήλη (κεφαλίδα, οθόνη loops, κουμπιά, πλήκτρα). Τα plugin ανοίγουν σε δικά τους παράθυρα.
     static constexpr int topH = 14, botH = 14, gapPx = 8, sideM = 11, headerBarH = 34;
-    static constexpr int minLoopsH = 230, stripH = 72, keysH = 120, fullKeysH = 160, minContentW = 800, defaultLoopsH = 340;
+    static constexpr int minLoopsH = 230, stripH = 72, keysH = 120, minContentW = 800, defaultLoopsH = 340;
     static constexpr int minContentH() { return minLoopsH + gapPx + stripH + gapPx + keysH; }
     static constexpr int chromeH() { return topH + headerBarH + gapPx + botH; }
     static constexpr int minWinW() { return minContentW + 2 * sideM; }
     static constexpr int minWinH() { return chromeH() + minContentH(); }
     static constexpr int defaultWinH() { return chromeH() + defaultLoopsH + gapPx + stripH + gapPx + keysH; }
 
+    float keysScale = 1.0f;
     void layoutFor (int W, int H)
     {
-        const int keysH = loopsView.full ? fullKeysH : MainComponent::keysH;   // όλη η οθόνη: ψηλότερα πλήκτρα
         const int cw = jmax (minContentW, W - 2 * sideM);
+        // όλη η οθόνη: ολόκληρο το κομμάτι των πλήκτρων (αριθμοί, μπάρα έντασης, πλήκτρα) μεγαλώνει με ΕΝΑΝ συντελεστή, στις αναλογίες του κανονικού παραθύρου
+        keysScale = loopsView.full ? jlimit (1.0f, 1.8f, (float) (cw - 10) / 1065.0f) : 1.0f;
+        const int keysH = 10 + roundToInt ((float) (MainComponent::keysH - 10) * keysScale);
         const int contentH = jmax (minContentH(), H - chromeH());
         const int y0 = topH + headerBarH + gapPx;
 
@@ -689,7 +692,11 @@ private:
     void placeChildren()
     {
         loopsView.setBounds (loopsBezel.reduced (5));
-        keyboardView.setBounds (keysBezel.reduced (5));
+        {
+            const auto k = keysBezel.reduced (5);
+            keyboardView.setTransform (AffineTransform::scale (keysScale).translated (k.getPosition()));
+            keyboardView.setBounds (0, 0, roundToInt ((float) k.getWidth() / keysScale), roundToInt ((float) k.getHeight() / keysScale));
+        }
         audioPanel.setBounds (loopsBezel.reduced (5));
         settingsScreen.setBounds (loopsBezel.reduced (5));
 

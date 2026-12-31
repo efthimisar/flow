@@ -2042,8 +2042,6 @@ public:
         labelY = 12.0f;
         keysY = labelY + 39.0f;   // 8 px παραπάνω: χώρος για τη λωρίδα του ειδικού block
 
-        const float wk = jmax (56.0f, (float) getHeight() - keysY - 3.0f), bk = wk * 34.0f / 56.0f;   // ύψος πλήκτρων: γεμίζουν τον χώρο (56 / 34 στο κανονικό παράθυρο)
-
         for (auto& s : spans) s = Span();
         struct CtlDot { Point<float> p; float r; int n; };
         std::vector<CtlDot> ctlDots;
@@ -2083,15 +2081,15 @@ public:
 
             if (black)
             {
-                blackRects.push_back ({ l, keysY, r - l, bk });
+                blackRects.push_back ({ l, keysY, r - l, 34.0f });
                 const bool ctl = flow::isControlKey (n);
-                if (ctl) ctlDots.push_back ({ { (l + r) * 0.5f, keysY + bk * 0.5f }, jmin ((r - l) * 0.32f, 6.0f), n });
+                if (ctl) ctlDots.push_back ({ { (l + r) * 0.5f, keysY + 17.0f }, jmin ((r - l) * 0.32f, 6.0f), n });
                 Colour c = ctl ? hobby::kScreen.brighter (0.12f) : litKey ? Colours::white : switchKey ? switchOrange.darker (0.25f) : (b >= 0 ? keyDeep (b) : (isFirst ? blockDeep (cb) : freeBlack));
                 blackCols.push_back (c.withMultipliedAlpha (alpha));
             }
             else
             {
-                const Rectangle<float> kr (l, keysY, r - l, wk);
+                const Rectangle<float> kr (l, keysY, r - l, 56.0f);
                 const bool ctlKey = flow::isControlKey (n);   // A0 (tap), A#0 (Rec Audio), B0 (Follow), C8 (Phrase): σκούρα πλήκτρα ελέγχου
                 Colour c = ctlKey ? hobby::kScreen.brighter (0.12f) : litKey ? Colours::white : switchKey ? switchOrange : (b >= 0 ? keyLight (b) : (isFirst ? blockLight (cb) : freeWhite));
                 const Colour cc = c.withMultipliedAlpha (alpha);
@@ -2135,7 +2133,7 @@ public:
 
         g.setColour (hobby::kScreen);
         for (auto sx : seps)
-            g.fillRect (sx - 1.0f, keysY, 2.0f, wk);
+            g.fillRect (sx - 1.0f, keysY, 2.0f, 56.0f);
 
         // ειδικό block: άσπρη λωρίδα πάνω από τα πλήκτρα της ζώνης του, και λευκό περίγραμμα στο πρώτο και στο τελευταίο πλήκτρο
         specialRects[0] = specialRects[1] = {}; menuBg = {};
@@ -2157,7 +2155,7 @@ public:
                     for (int n : { a, c })
                     {
                         const bool blk = flow::isBlackKey (n);
-                        g.drawRoundedRectangle (Rectangle<float> (noteL[(size_t) n], keysY, noteR[(size_t) n] - noteL[(size_t) n], blk ? bk : wk).reduced (1.0f), 3.0f, 2.0f);
+                        g.drawRoundedRectangle (Rectangle<float> (noteL[(size_t) n], keysY, noteR[(size_t) n] - noteL[(size_t) n], blk ? 34.0f : 56.0f).reduced (1.0f), 3.0f, 2.0f);
                     }
                 }
             }
@@ -2478,7 +2476,7 @@ public:
         {
             const auto& s = spans[(size_t) b];
             if (inMenu && b != expanded) continue;   // πάνω στο ανοιχτό μενού ακούει μόνο το block του
-            if (! s.used || (! (inMenu && b == expanded) && (p.x < s.l || p.x > s.r || p.y < labelY - 2.0f || p.y > (float) getHeight() - 3.0f))) continue;
+            if (! s.used || (! (inMenu && b == expanded) && (p.x < s.l || p.x > s.r || p.y < labelY - 2.0f || p.y > keysY + 56.0f))) continue;
             if (engine.isSp (b) && p.y >= keysY - 13.0f) continue;   // κάτω από τα κυκλάκια το ειδικό block δεν παίρνει κλικ (τα πλήκτρα ανήκουν στα κανονικά blocks)
 
             const bool onBar = barRect[(size_t) b].expanded (0.0f, 6.0f).contains (p);
