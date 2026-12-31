@@ -92,6 +92,24 @@ static void t_clear_copy()
     const int before = p.r.fk[0]->ons (40); p.to (p.now() + 5.0); CHECK (p.r.fk[0]->ons (40) == before);
 }
 
+static void t_cross()
+{
+    std::printf ("STEP: ο σταυρός διορθώνει τη νότα\n");
+    Pad p; p.r.add (0, 36, 59); p.send();
+    p.tap (J::kUp); p.tap (J::kLeft); CHECK (p.edits == 0);                                                      // έξω από το STEP δεν κάνει τίποτα
+    p.r.e.setSlot (0, 1, mk (40, 32)); p.pad (1, 0); p.r.step (3); p.tap (J::kStep); p.r.e.pressPlayStop(); p.to (p.now() + 3.0); p.draw (10000);
+    for (int l : { 5, 6, 7, 8 }) CHECK (p.j.keys[(size_t) l] != 0);
+    LoopNoteRef c; std::vector<LoopNoteRef> v; p.turn (1); CHECK (p.j.stepCursor (c) && c.start == 1.0); const double dur = c.dur;
+    p.tap (J::kUp); p.tap (J::kUp); p.tap (J::kDown); CHECK (p.j.stepCursor (c) && c.note == 41 && c.start == 1.0);
+    p.tap (J::kRight); p.draw (10000); CHECK (p.j.stepCursor (c) && c.start == 1.25 && c.note == 41 && std::abs (c.dur - dur) < 1.0e-6 && p.led (0, 5) == J::white && p.led (0, 4) != J::white);
+    p.tap (J::kLeft); p.tap (J::kLeft); CHECK (p.j.stepCursor (c) && c.start == 0.75);
+    p.tap (J::kDown); for (int i = 0; i < 3; ++i) p.tap (J::kLeft);                                              // στο 0 έχει ίδια νότα: την προσπερνά, και γυρίζει στο τέλος
+    CHECK (p.j.stepCursor (c) && c.start == 31.75 && c.note == 40 && p.j.stepPage() == 1);
+    p.tap (J::kRight); CHECK (p.j.stepCursor (c) && c.start == 0.25 && p.j.stepPage() == 0);
+    p.r.e.getLoopNotes (0, v); CHECK (v.size() == 32); for (auto& x : v) CHECK (std::abs (x.dur - dur) < 1.0e-6);
+    p.tap (J::kStep); const int e = p.edits; p.tap (J::kUp); CHECK (p.edits == e); p.draw (10000); CHECK (p.j.keys[5] == 0);
+}
+
 static void t_step()
 {
     std::printf ("STEP: βήματα, κέρσορας, ύψος, σελίδες\n");
@@ -153,7 +171,7 @@ static void t_reports()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_loops(); t_rec(); t_clear_copy(); t_step(); t_linear(); t_reports();
+    t_loops(); t_rec(); t_clear_copy(); t_step(); t_cross(); t_linear(); t_reports();
     std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }

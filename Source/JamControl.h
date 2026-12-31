@@ -4,7 +4,7 @@
 // Διάταξη των reports: github.com/tijnisfijn/maschine-jam-midi (PROTOCOL.md, MIT) και cabl (MIT). Εδώ είναι μόνο τα στοιχεία του πρωτοκόλλου, όχι κώδικας.
 //
 //   Λούπες   στήλες 1-6 = blocks, 7 = ▶ σκηνής, 8 = ■ σκηνής · κουμπιά 1-6 = ■ του block
-//   STEP     τα 64 pads = 4 μέτρα σε 1/16 της λούπας του επιλεγμένου block · encoder = κέρσορας, πατημένος = ύψος νότας
+//   STEP     τα 64 pads = 4 μέτρα σε 1/16 της λούπας του επιλεγμένου block · encoder = ποια νότα, σταυρός ▲▼ = ύψος, ◄► = 1/16 νωρίτερα / αργότερα
 //   Linear   σειρές 1-6 = blocks, 8 στήλες = όλο το κομμάτι · όσο γράφει το Rec Audio τα pads μένουν λούπες
 #include "Engine.h"
 
@@ -120,7 +120,7 @@ private:
     int encLast = -1;
     juce::uint32 now = 0;
 
-    enum Led { ledSong = 0, ledStep = 1, ledClear = 3, ledDup = 4, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33, ledMute = 35 };
+    enum Led { ledSong = 0, ledStep = 1, ledClear = 3, ledDup = 4, ledUp = 5, ledLeft = 6, ledRight = 7, ledDown = 8, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33, ledMute = 35 };
     static constexpr uint8_t on = 36, full = 127;
     uint8_t& key (Led l) { return keys[(size_t) l]; }
     uint8_t& pad (int r, int c) { return pads[(size_t) (8 + r * 8 + c)]; }
@@ -169,6 +169,10 @@ private:
             case kRec: if (linearShown && linearShown()) { if (onRecAudio) onRecAudio(); } else engine.pressRec (true); break;   // στο Linear Rec Audio, αλλιώς ό,τι το πετάλι Rec MIDI loop
             case kPrev: if (onSet) onSet (0); break;
             case kNext: if (onSet) onSet (1); break;
+            case kUp:    if (m == modeStep) pitch (1); break;
+            case kDown:  if (m == modeStep) pitch (-1); break;
+            case kLeft:  if (m == modeStep) nudge (-1); break;
+            case kRight: if (m == modeStep) nudge (1); break;
             case kTempo: if (m == modeLoops) engine.tapFromUi(); break;
             default: break;
         }
@@ -391,6 +395,28 @@ private:
         edited();
     }
 
+    // σταυρός ◄►: η νότα πάει ένα 1/16 νωρίτερα ή αργότερα (γύρω γύρω στη λούπα), και η σελίδα την ακολουθεί
+    void nudge (int d)
+    {
+        refresh();
+        LoopNoteRef n, moved;
+        if (! stepCursor (n)) return;
+        // δεν σταματά πάνω σε άλλη νότα ίδιου ύψους: την προσπερνά, αλλιώς ο κέρσορας θα έπιανε μετά την άλλη
+        const int total = totalSteps(), at = stepOf (n);
+        auto taken = [&] (int step)
+        {
+            for (int i = 0; i < (int) notes.size(); ++i)
+                if (i != cursor && notes[(size_t) i].layer == n.layer && notes[(size_t) i].note == n.note && stepOf (notes[(size_t) i]) == step) return true;
+            return false;
+        };
+        int k = d;
+        while (std::abs (k) < total && taken (((at + k) % total + total) % total)) k += d;
+        if (std::abs (k) >= total || ! engine.editLoopNote (stepBlock(), n, 0, k * stepBeats, false, &moved)) return;
+        setCursor (moved);
+        if (stepCursor (moved)) page = stepOf (moved) / pageSteps;
+        edited();
+    }
+
     void renderStep()
     {
         refresh();
@@ -410,7 +436,8 @@ private:
             put (head, whiteDim);
         }
         for (const auto& q : hits) put (q.step, colour (h, q.step == head ? 3 : 2));
-        LoopNoteRef c; if (stepCursor (c)) put (stepOf (c), white);
+        LoopNoteRef c;
+        if (stepCursor (c)) { put (stepOf (c), white); for (auto l : { ledUp, ledDown, ledLeft, ledRight }) key (l) = on; }
     }
 
     //==================== Linear ====================
