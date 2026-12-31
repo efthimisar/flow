@@ -704,7 +704,7 @@ namespace flow
                 if ((act == 1 || act == 2) && B.loopState == loopPlay && B.nLayers > 0)
                 {
                     if (act == 1) B.muteMask |= 1u; else B.muteMask &= ~1u;
-                    cutLoopNotes (B);
+                    cutFromUi (B);
                 }
                 else if (act == 3 || act == 4)
                 {
@@ -840,7 +840,7 @@ namespace flow
             const juce::ScopedLock sl (lock);
             auto& B = blocks[(size_t) b];
             if (B.plugin == nullptr) return;
-            cutLoopNotes (B);
+            cutFromUi (B);
             B.rec.clear(); B.recOpen.reset();
             for (auto& l : B.layerEv) l.clear();
             B.nLayers = juce::jmin ((int) snap.layers.size(), maxLayers);
@@ -917,7 +917,7 @@ namespace flow
             hist.push_back (std::move (snap));
             if (hist.size() > 24) hist.erase (hist.begin());
 
-            cutLoopNotes (B);   // να μη μείνει κολλημένη η νότα που παίζει αυτή τη στιγμή
+            cutFromUi (B);   // να μη μείνει κολλημένη η νότα που παίζει αυτή τη στιγμή
             auto wrap = [L] (double x) { x = std::fmod (x, L); if (x < 0.0) x += L; return x; };
             if (del)
             {
@@ -931,6 +931,44 @@ namespace flow
             ev[(size_t) iOn].note += dSemi;
             if (iOff >= 0) { ev[(size_t) iOff].phase = wrap (ev[(size_t) iOff].phase + dBeats); ev[(size_t) iOff].note += dSemi; }
             if (newRef) { *newRef = r; newRef->start = ev[(size_t) iOn].phase; newRef->note = ev[(size_t) iOn].note; }
+            ++changeCount;
+            return true;
+        }
+
+        // κάθε πόσα beats επαναλαμβάνεται κάθε στρώση (0 = παίζει μία φορά)
+        std::vector<double> loopLayerCycles (int b)
+        {
+            std::vector<double> v;
+            const juce::ScopedLock sl (lock);
+            const auto& B = blocks[(size_t) b];
+            for (int l = 0; l < B.nLayers; ++l) v.push_back (B.layerMode[(size_t) l] != 0 ? 0.0 : B.layerBeats[(size_t) l] > 0.0 ? B.layerBeats[(size_t) l] : B.loopBeats);
+            return v;
+        }
+
+        // νέα νότα στη λούπα που ζει στο block (STEP του Jam). Μπαίνει στη μεγαλύτερη στρώση που επαναλαμβάνεται, ώστε να ακούγεται μία φορά σε κάθε κύκλο
+        bool addLoopNote (int b, double start, double dur, int note, int vel, LoopNoteRef* newRef = nullptr)
+        {
+            if (b < 0 || b >= numBlocks || note < 0 || note > 127) return false;
+            const juce::ScopedLock sl (lock);
+            auto& B = blocks[(size_t) b];
+            if (B.nLayers == 0 || B.loopBeats <= 0.0 || B.loopState != loopPlay) return false;
+            int best = -1;
+            for (int l = 0; l < B.nLayers; ++l)
+                if (B.layerMode[(size_t) l] == 0 && (best < 0 || B.layerBeats[(size_t) l] > B.layerBeats[(size_t) best])) best = l;
+            if (best < 0) best = 0;
+            const double L = B.layerBeats[(size_t) best] > 0.0 ? B.layerBeats[(size_t) best] : B.loopBeats;
+            if (start < 0.0 || start >= L) return false;
+            auto& hist = editHist[(size_t) b];
+            EditSnap snap; snap.n = B.nLayers;
+            for (int l = 0; l < B.nLayers; ++l) snap.layers.push_back (B.layerEv[(size_t) l]);
+            hist.push_back (std::move (snap));
+            if (hist.size() > 24) hist.erase (hist.begin());
+            cutFromUi (B);
+            auto& ev = B.layerEv[(size_t) best];
+            dur = juce::jlimit (0.05, L * 0.98, dur);
+            ev.push_back ({ start, true, note, juce::jlimit (1, 127, vel) });
+            ev.push_back ({ std::fmod (start + dur, L), false, note, 0 });
+            if (newRef) *newRef = { best, start, dur, note };
             ++changeCount;
             return true;
         }
@@ -965,7 +1003,7 @@ namespace flow
             hist.push_back (std::move (snap));
             if (hist.size() > 24) hist.erase (hist.begin());
 
-            cutLoopNotes (B);
+            cutFromUi (B);
             for (const auto& m : moves)
             {
                 const double L = B.layerBeats[(size_t) m.l] > 0.0 ? B.layerBeats[(size_t) m.l] : B.loopBeats;
@@ -987,7 +1025,7 @@ namespace flow
             if (hist.empty()) return false;
             EditSnap snap = std::move (hist.back()); hist.pop_back();
             if (snap.n != B.nLayers) { hist.clear(); return false; }   // η λούπα άλλαξε από αλλού (νέο layer κ.λπ.): το παλιό ιστορικό δεν ισχύει
-            cutLoopNotes (B);
+            cutFromUi (B);
             for (int l = 0; l < snap.n; ++l) B.layerEv[(size_t) l] = std::move (snap.layers[(size_t) l]);
             ++changeCount;
             return true;
@@ -1148,6 +1186,70 @@ namespace flow
                 if (rowPend[(size_t) b].load() == r) { rowPend[(size_t) b] = -1; rowPendRec[(size_t) b] = 0; }
                 if (liveRow[(size_t) b].load() == r && B.loopState == loopPlay && ! B.userStopped && loopsStopped.load() == 0) B.stopLoopAt = undo ? -1.0 : line;
             }
+        }
+
+        // ■ μιας στήλης (κουμπιά 1-6 του Jam): ό,τι παίζει στο block σταματά στο επόμενο μέτρο, ό,τι περίμενε ακυρώνεται. Ξανά πριν το μέτρο = ακύρωση
+        void stopBlock (int b)
+        {
+            if (b < 0 || b >= numBlocks) return;
+            const juce::ScopedLock sl (lock);
+            auto& B = blocks[(size_t) b];
+            if (B.plugin == nullptr) return;
+            rowPend[(size_t) b] = -1; rowPendRec[(size_t) b] = 0;
+            if (B.loopState == loopPlay && B.nLayers > 0 && ! B.userStopped && loopsStopped.load() == 0)
+                B.stopLoopAt = B.stopLoopAt >= 0.0 ? -1.0 : nextBarLine (beatPosOut.load());
+        }
+
+        // σβήνει τη λούπα ενός πλακιδίου (CLEAR + pad). Μια εγγραφή που τρέχει δεν πειράζεται
+        bool clearTile (int b, int r)
+        {
+            if (b < 0 || b >= numBlocks || r < 0 || r >= numRows) return false;
+            const juce::ScopedLock sl (lock);
+            auto& B = blocks[(size_t) b];
+            if (liveRow[(size_t) b].load() == r)
+            {
+                if (B.nLayers <= 0 || B.loopState != loopPlay) return false;
+                cutFromUi (B); stopLoop (B); B.stopLoopAt = -1.0; B.userStopped = false;
+                loopLayersOut[(size_t) b] = 0; loopStateOut[(size_t) b] = loopOff;
+                editHist[(size_t) b].clear();
+            }
+            else
+            {
+                if (slots[(size_t) b][(size_t) r].empty()) return false;
+                slots[(size_t) b][(size_t) r].clear(); slotFull[(size_t) b][(size_t) r] = 0;
+            }
+            if (rowPend[(size_t) b].load() == r) { rowPend[(size_t) b] = -1; rowPendRec[(size_t) b] = 0; }
+            ++slotVer; ++changeCount;
+            return true;
+        }
+
+        // αντίγραφο μιας λούπας σε άδειο πλακίδιο (DUPLICATE). Δεν γράφει ποτέ πάνω σε άλλη λούπα
+        bool copyTile (int b, int r, int b2, int r2)
+        {
+            for (int v : { b, b2 }) if (v < 0 || v >= numBlocks) return false;
+            for (int v : { r, r2 }) if (v < 0 || v >= numRows) return false;
+            const juce::ScopedLock sl (lock);
+            const auto& B = blocks[(size_t) b]; auto& T = blocks[(size_t) b2];
+            LoopSlot x;
+            if (liveRow[(size_t) b].load() == r)
+            {
+                if (B.nLayers <= 0 || B.loopState != loopPlay) return false;
+                x.nLayers = B.nLayers; x.beats = B.loopBeats; x.mute = B.muteMask; x.lbeats = B.layerBeats; x.lmode = B.layerMode;
+                for (int l = 0; l < B.nLayers; ++l) x.layers[(size_t) l] = B.layerEv[(size_t) l];
+            }
+            else x = slots[(size_t) b][(size_t) r];
+            if (x.empty() || T.plugin == nullptr || ! slots[(size_t) b2][(size_t) r2].empty()) return false;
+            if (liveRow[(size_t) b2].load() == r2)
+            {   // η ζωντανή γραμμή της στήλης είναι άδεια: το αντίγραφο μπαίνει εκεί σταματημένο
+                if (T.nLayers > 0 || T.loopState != loopOff || startFromOut[(size_t) b2].load() >= 0.0) return false;
+                exchange (T, x);
+                T.loopState = loopPlay; T.userStopped = true; T.stopped = true; T.seenPlayAll = playAllGen.load(); T.loopAnchor = 0.0; T.stopLoopAt = -1.0; T.playAt = -1.0;
+                loopLayersOut[(size_t) b2] = T.nLayers;
+            }
+            else { std::swap (slots[(size_t) b2][(size_t) r2], x); slotFull[(size_t) b2][(size_t) r2] = 1; }
+            if (padBlock.load() == b2 && padRow.load() == r2) clearPad();
+            ++slotVer; ++changeCount;
+            return true;
         }
 
         // 0 = δεν παίζει τίποτα στη γραμμή · 1 = παίζει · 2 = όλα όσα παίζουν περιμένουν το μέτρο για να σταματήσουν
@@ -1923,7 +2025,7 @@ namespace flow
             PluginPtr plugin, midiFx;
             std::vector<PluginPtr> fx;
             juce::AudioBuffer<float> scratch, mfxScratch;
-            juce::MidiBuffer out;
+            juce::MidiBuffer out, cut;
             int followKey = -1;   // κατάσταση Follow που ισχύει για τις νότες που ηχούν (αλλάζει → οι κρατημένες νότες ξαναπαίζονται)
             std::bitset<128> pressed, latched, sounding, loopSounding, recOpen;
             std::bitset<128> liveOutHeld, loopOutHeld;   // ποια νότες εξόδου κρατά το live και ποιες η λούπα: το noteOff της μίας πηγής δεν κόβει τη νότα της άλλης
@@ -1998,7 +2100,7 @@ namespace flow
                 for (auto& l : layerEv) l.clear();
                 layerMode.fill (0); layerStart.fill (-1.0); layerArm.fill (-1.0); curMode = 0;
                 nLayers = 0; muteMask = 0; taps = 0; lastTap = 0; stopped = false; userStopped = false; undoTaps = 0; stopTaps = 0; stopLoopAt = -1.0; playAt = -1.0; startAt = -1.0; stopTapValid = false; loopSusMask = 0; loopBendMask = 0;
-                out.clear(); swRow = -1; swRec = false;
+                out.clear(); cut.clear(); swRow = -1; swRec = false;
             }
         };
 
@@ -3420,6 +3522,15 @@ private:
             B.loopBendMask = 0;
         }
 
+        // το ίδιο από το message thread (με το lock): το B.out αδειάζει στην αρχή του επόμενου buffer, άρα τα note-off περιμένουν στο B.cut
+        void cutFromUi (Block& B)
+        {
+            B.out.clear();
+            cutLoopNotes (B);
+            B.cut.addEvents (B.out, 0, -1, 0);
+            B.out.clear();
+        }
+
         void stopLoop (Block& B)
         {
             B.stopAt = -1.0;
@@ -4207,6 +4318,7 @@ private:
         {
             Block& B = blocks[(size_t) b];
             B.out.clear();
+            if (! B.cut.isEmpty()) { B.out.addEvents (B.cut, 0, -1, 0); B.cut.clear(); }   // note-off από αλλαγές της οθόνης, του S88 ή του Jam
             curGs = gs;
 
             const double beat0 = blkBeat0;

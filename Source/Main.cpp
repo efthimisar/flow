@@ -6,7 +6,8 @@
 #include "SessionAudio.h"
 #include "LinearXml.h"
 #include "KeyLights.h"
-#include "JamProbe.h"
+#include "JamDevice.h"
+#include "JamControl.h"
 #include "ParamAuto.h"
 #include "S88Art.h"
 #include "KeyScreens.h"
@@ -101,6 +102,7 @@ public:
         };
         addChildComponent (settingsScreen);
         setupSettingsScreen();
+        setupJam();
 
         blockTile.onClick = [this] { if (learnClick (flow::ctlSpecial)) return; startZoneFirst(); };   // zones first: το Block ορίζει πάντα πρώτα τη ζώνη, μετά το VST βάζει plugin στη ζώνη
         vstTile.onClick = [this] { onVstClick(); };
@@ -347,6 +349,7 @@ public:
 
     ~MainComponent() override
     {
+        jamDevice.onConnection = nullptr; jamDevice.stop();
         if (keyScreens.isOn()) submitS88Logo();   // το Flow κλείνει: μένει το λογότυπο στις οθόνες (το stop() της keyScreens το στέλνει πριν κλείσει)
         stopKnobLearn();
         lightsPump.stopTimer();
@@ -1158,7 +1161,33 @@ private:
     // ◎ φωτάκι: πετάλι. 1ο πάτημα = ανάθεση (πράσινο): πάτα ένα κουμπί της εφαρμογής και μετά το πετάλι. 2ο = διαγραφή ανάθεσης (κόκκινο). 3ο = κλείνει.
     // ---- φώτα πλήκτρων Komplete Kontrol MK2: κάθε block παίρνει το χρώμα του, το ειδικό block ανάβει άσπρο στο πρώτο και στο τελευταίο πλήκτρο
     KeyLights keyLights;
-    JamProbe jamProbe;   // Maschine Jam: μόνο καταγραφή στο Flow-log (πρώτο βήμα για τον έλεγχο λουπών/σκηνών από το Jam)
+    // Maschine Jam: ο controller του Loop view και του Linear
+    JamDevice jamDevice;
+    flow::JamControl jam { engine };
+    void setupJam()
+    {
+        jam.onSelect = [this] (int b) { selectBlock (b); };
+        jam.onRow = [this] (int r) { launchRow (r); };
+        jam.onSet = [this] (int i) { loopsView.grid.onSet (i); };
+        jam.onBlockOff = [this] (int b) { toggleBlockOff (b); };
+        jam.onNextView = [this] { loopsView.onView ((loopsView.view + 1) % LoopsView::numViews); flow::flowLog ("view: " + String (loopsView.view) + " (Jam SONG)"); };
+        jam.onRecAudio = [this] { engine.recorder.pressButton(); };
+        jam.onEdited = [this] { saveNow(); refreshAll(); };
+        jam.onQuantize = [this] (bool down) { s88QuantizeButton (down); };
+        jam.onMessage = [this] (const String& m) { setMessage (m); };
+        jam.pendingRow = [this] { return sceneTarget; };
+        jam.linearShown = [this] { return loopsView.view == LoopsView::viewLinear; };
+        jam.hue = [] (int b) { return blockHue (b); };
+        jamDevice.logger = [] (const String& m) { flow::flowLog (m); };
+        jamDevice.onReport = [this] (const uint8_t* d, int n) { jam.report (d, n, Time::getMillisecondCounter()); jamLights(); };
+        jamDevice.onConnection = [this] (bool on) { jam.disconnected(); setMessage (on ? gr ("Maschine Jam connected") : gr ("Maschine Jam disconnected")); if (on) jamLights(); };
+    }
+    void jamLights()
+    {
+        if (! jamDevice.isConnected()) return;
+        jam.render (Time::getMillisecondCounter());
+        jamDevice.setLights (jam.keys.data(), jam.pads.data(), jam.strips.data());
+    }
     KeyScreens keyScreens;
     // Το Komplete Kontrol plugin γράφει κι αυτό φώτα. Γρήγορο ρολόι (200 Hz) ξαναστέλνει τα δικά μας μόλις έρθει νότα και για ~1 s μετά.
     CriticalSection lightsLock;
@@ -3088,11 +3117,10 @@ private:
         if (on)
         {
             keyLights.setInputLogger ([] (const String& s) { flow::flowLog (s); });
-            if (! jamProbe.isOn())
+            if (! jamDevice.isOn())
             {
-                jamProbe.setLogger ([] (const String& s) { flow::flowLog (s); });
-                jamProbe.start();
-                flow::flowLog ("Jam probe: " + jamProbe.getStatus());
+                jamDevice.start();
+                flow::flowLog ("Jam: " + jamDevice.getStatus());
             }
             keyLights.onControl = [this] (int ctl, int v) { handleS88Control (ctl, v); };
             bool ok;
@@ -3116,7 +3144,7 @@ private:
         else
         {
             lightsRetryAt = 0;
-            jamProbe.stop();
+            jamDevice.stop();
             lightsPump.stopTimer();
             { const ScopedLock sl (lightsLock); keyLights.stop(); }
             if (keyScreens.isOn()) submitS88Logo();   // το Flow κλείνει: μένει το λογότυπο στις οθόνες
@@ -6384,6 +6412,7 @@ private:
         knobTick();
 
         loopsView.linear.poll (loopsView.view == LoopsView::viewLinear);
+        jamLights();
         loopsView.repaintDynamic();
         keyboardView.repaint();
     }
@@ -6690,7 +6719,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.81"; }
+    const String getApplicationVersion() override { return "0.90.82"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

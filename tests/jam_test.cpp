@@ -1,0 +1,159 @@
+// Headless tests για το Maschine Jam (JamControl): στέλνει ψεύτικα reports πλήκτρων στην πραγματική Engine και διαβάζει τα φωτάκια. Δεν ελέγχει τη σύνδεση USB.
+#define main engine_tests_main
+#include "engine_tests.cpp"
+#undef main
+#include "../Source/JamControl.h"
+
+using J = JamControl;
+static LoopSlot mk (int note, double beats)
+{
+    LoopSlot x; x.nLayers = 1; x.beats = beats; x.lbeats[0] = beats;
+    for (int i = 0; i < (int) beats; ++i) { x.layers[0].push_back ({ (double) i, true, note, 100 }); x.layers[0].push_back ({ i + 0.5, false, note, 0 }); }
+    return x;
+}
+struct Pad
+{
+    Rig r; J j { r.e }; uint8_t d[17] { 1 }; juce::uint32 ms = 1000;
+    int view = 0, rows = -1, views = 0, recs = 0, edits = 0, quant = 0, offB = -1; juce::String msg;
+    Pad()
+    {
+        j.onSelect = [this] (int b) { r.e.selectedBlock = b; }; j.onRow = [this] (int x) { rows = x; r.e.launchRow (x); };
+        j.onSet = [this] (int s) { r.e.activeSet = s; }; j.onBlockOff = [this] (int b) { offB = b; };
+        j.onNextView = [this] { ++views; view = (view + 1) % 3; }; j.onRecAudio = [this] { ++recs; };
+        j.onEdited = [this] { ++edits; }; j.onQuantize = [this] (bool x) { quant += x ? 1 : 10; };
+        j.linearShown = [this] { return view == 2; }; j.hue = [] (int b) { return b % 6 + 1; }; j.onMessage = [this] (const juce::String& s) { msg = s; };
+    }
+    void raw (int n, bool on) { if (on) d[2 + n / 8] |= (uint8_t) (1 << (n % 8)); else d[2 + n / 8] &= (uint8_t) ~(1 << (n % 8)); }
+    void send() { ms += 20; j.report (d, 17, ms); }
+    void set (int n, bool on) { raw (n, on); send(); }
+    void tap (int n) { set (n, true); set (n, false); }
+    void pad (int row, int col) { tap (J::kPad1 + row * 8 + col); }
+    void turn (int t) { d[1] = (uint8_t) ((d[1] + t) & 15); send(); }
+    int led (int row, int col) { return j.pads[(size_t) (8 + row * 8 + col)]; }
+    void draw (juce::uint32 at) { j.render (at); }          // at: πολλαπλάσιο του 500 = φάση «αναμμένο», +250 = «σβηστό»
+    void to (double beat) { while (r.e.beatPosOut.load() < beat) r.step (1); }
+    double now() { return r.e.beatPosOut.load(); }
+};
+
+static void t_loops()
+{
+    std::printf ("Loop view: χρώματα, launch, stop ανά block, scenes\n");
+    Pad p; p.r.add (0, 36, 59); p.r.add (1, 60, 83);
+    p.r.e.setSlot (0, 1, mk (40, 4)); p.r.e.setSlot (1, 1, mk (70, 4)); p.r.e.setSlot (0, 2, mk (45, 4)); p.send(); p.r.step (2);
+    p.draw (10000);
+    CHECK (p.led (1, 0) == J::colour (1, 1) && p.led (1, 1) == J::colour (2, 1) && p.led (0, 0) == 0);       // χρώμα του block, άδειο σβηστό
+    CHECK (p.led (1, 6) == J::whiteDim && p.led (1, 7) == J::whiteDim && p.led (0, 6) == 0);
+    CHECK (p.j.pads[72] == J::white && p.j.pads[73] == J::colour (2, 2) && p.j.pads[74] == 0);                // A λευκό = επιλεγμένο
+    p.pad (1, 1); p.r.step (3); p.draw (10000);
+    CHECK (p.r.e.liveRow[1].load() == 1 && p.led (1, 1) == J::white && p.r.e.selectedBlock.load() == 1 && p.j.pads[73] == J::white);
+    CHECK (p.j.pads[1] == J::whiteMid && p.j.pads[0] == 0);
+    p.tap (J::kScene1 + 1); p.r.step (1); p.draw (10000); CHECK (p.r.e.loopStopPendOut[1].load() == 1);      // ■ του block 2
+    p.tap (J::kScene1 + 1); p.r.step (1); CHECK (p.r.e.loopStopPendOut[1].load() == 0);                       // ξανά = ακύρωση
+    p.tap (J::kScene1 + 1); p.to (p.now() + 5.0); p.draw (10000);
+    CHECK (p.r.e.loopStoppedOut[1].load() == 1 && p.led (1, 1) == J::colour (2, 1));
+    p.pad (1, 6); CHECK (p.rows == 1); p.draw (p.ms); CHECK (p.led (1, 6) == J::green); p.draw (p.ms + 1000); CHECK (p.led (1, 6) == J::whiteDim);
+    p.to (p.now() + 5.0); p.draw (10000); CHECK (p.led (1, 0) == J::white && p.led (1, 1) == J::white);
+    p.pad (1, 7); p.draw (p.ms); CHECK (p.led (1, 7) == J::red); p.to (p.now() + 5.0);
+    CHECK (p.r.e.loopStoppedOut[0].load() == 1 && p.r.e.loopStoppedOut[1].load() == 1);
+    p.pad (6, 6); CHECK (p.rows == 1);                                                                         // άδεια σκηνή: τίποτα
+    p.set (J::kMute, true); p.tap (J::kGroupA + 1); CHECK (p.offB == 1); p.set (J::kMute, false);
+    p.tap (J::kGrid); CHECK (p.quant == 11);
+    p.set (J::kTempo, true); p.turn (5); p.turn (-2); p.set (J::kTempo, false); CHECK (p.r.e.tempo.load() == 123.0);
+    p.turn (4); CHECK (p.r.e.tempo.load() == 123.0);
+    p.tap (J::kNext); CHECK (p.r.e.activeSet.load() == 1); p.draw (10000); CHECK (p.led (1, 0) == 0 && p.j.keys[31] == 127);
+}
+
+static void t_rec()
+{
+    std::printf ("εγγραφή: το άδειο πλακίδιο περιμένει, το REC γράφει εκεί, αναβοσβήνει κόκκινο, μετά λευκό\n");
+    Pad p; p.r.add (0, 36, 59); p.send(); p.r.step (2);
+    p.pad (3, 0); p.draw (10000); CHECK (p.led (3, 0) == J::redDim);
+    p.tap (J::kRec); p.r.step (3); p.r.on (40); p.to (p.now() + 1.0); p.r.off (40); p.draw (10000);
+    CHECK (p.r.e.liveRow[0].load() == 3 && p.r.e.loopStateOut[0].load() == loopRec && p.led (3, 0) == J::red && p.j.keys[29] == 127);
+    p.draw (10250); CHECK (p.led (3, 0) == 0);
+    p.to (p.now() + 2.8); p.r.e.pressRec (true); p.to (p.now() + 2.0); p.draw (10000);                        // κλείνει με το πετάλι
+    CHECK (p.r.e.loopStateOut[0].load() == loopPlay && p.led (3, 0) == J::white);
+}
+
+static void t_clear_copy()
+{
+    std::printf ("CLEAR + pad, DUPLICATE\n");
+    Pad p; p.r.add (0, 36, 59); p.r.add (1, 60, 83); p.r.e.setSlot (0, 1, mk (40, 4)); p.r.e.setSlot (0, 2, mk (41, 8)); p.send();
+    p.pad (1, 0); p.r.step (3);
+    p.set (J::kDuplicate, true); p.pad (1, 0); p.draw (10000); CHECK (p.led (1, 0) == J::white); p.pad (4, 1); p.pad (2, 0); p.set (J::kDuplicate, false);
+    CHECK (p.r.e.tileHasLoop (1, 4) && p.edits == 1 && p.msg.isNotEmpty());                                     // δεν γράφει πάνω σε λούπα
+    LoopSlot q; CHECK (p.r.e.getSlot (0, 2, q) && q.beats == 8.0 && p.r.e.getSlot (1, 4, q) && q.beats == 4.0 && q.layers[0].size() == 8);
+    p.set (J::kDuplicate, true); p.pad (1, 0); p.pad (0, 1); p.set (J::kDuplicate, false); p.r.step (2);       // σε ζωντανή άδεια γραμμή: σταματημένο
+    CHECK (p.r.e.tileHasLoop (1, 0) && p.r.e.loopStoppedOut[1].load() == 1); p.to (p.now() + 5.0); CHECK (p.r.fk[1]->ons (40) == 0);
+    p.pad (0, 1); p.to (p.now() + 6.0); CHECK (p.r.fk[1]->ev.size() > 0 && p.r.e.loopStoppedOut[1].load() == 0);
+    p.set (J::kClear, true); p.pad (2, 0); p.pad (1, 0); p.pad (6, 0); p.set (J::kClear, false); p.r.step (3); p.draw (10000);
+    CHECK (! p.r.e.tileHasLoop (0, 2) && ! p.r.e.tileHasLoop (0, 1) && p.led (1, 0) == 0 && p.r.e.padRow.load() == -1);
+    std::map<int, int> h; for (auto& e : p.r.fk[0]->ev) h[e.note] = e.on ? 1 : 0; int n = 0; for (auto& x : h) n += x.second; CHECK (n == 0);   // καμία νότα δεν κολλάει
+    const int before = p.r.fk[0]->ons (40); p.to (p.now() + 5.0); CHECK (p.r.fk[0]->ons (40) == before);
+}
+
+static void t_step()
+{
+    std::printf ("STEP: βήματα, κέρσορας, ύψος, σελίδες\n");
+    Pad p; p.r.add (0, 36, 59); p.r.add (1, 60, 83); p.send();
+    p.tap (J::kStep); CHECK (p.j.mode() == J::modeLoops && p.msg.isNotEmpty());                                // χωρίς λούπα δεν ανοίγει
+    p.r.e.setSlot (0, 1, mk (40, 32)); p.pad (1, 0); p.r.step (3); p.tap (J::kStep); CHECK (p.j.mode() == J::modeStep);
+    p.r.e.pressPlayStop(); p.to (p.now() + 3.0); p.draw (10000);                                               // σταματημένη: δεν φαίνεται η θέση
+    CHECK (p.led (0, 0) == J::white && p.led (0, 4) == J::colour (1, 2) && p.led (0, 1) == J::colour (1, 0) && p.led (0, 2) == 0);
+    CHECK (p.j.pads[0] == J::white && p.j.pads[1] == J::whiteDim && p.j.pads[2] == 0);                         // 8 μέτρα = 2 σελίδες
+    LoopNoteRef c; p.turn (1); CHECK (p.j.stepCursor (c) && c.start == 1.0 && c.note == 40);
+    p.set (J::kEncPush, true); p.turn (3); p.turn (-1); p.set (J::kEncPush, false); CHECK (p.j.stepCursor (c) && c.start == 1.0 && c.note == 42);
+    p.pad (0, 2); CHECK (p.j.stepCursor (c) && c.start == 0.5 && c.note == 42);                                // η νέα παίρνει το ύψος του κέρσορα
+    std::vector<LoopNoteRef> v; p.r.e.getLoopNotes (0, v); CHECK (v.size() == 33);
+    p.pad (0, 0); p.r.e.getLoopNotes (0, v); CHECK (v.size() == 32 && v[0].start == 0.5);
+    p.tap (J::kScene1 + 1); p.pad (7, 7); p.r.e.getLoopNotes (0, v); CHECK (v.size() == 33 && v.back().start == 31.75);
+    p.draw (10000); CHECK (p.led (7, 7) == J::white && p.j.stepPage() == 1);
+    p.turn (1); CHECK (p.j.stepPage() == 0);                                                                   // μετά την τελευταία, η πρώτη
+    p.tap (J::kScene1 + 5); CHECK (p.j.stepPage() == 0);
+    const int e = p.edits; CHECK (e == 5);
+    p.r.fk[0]->ev.clear(); p.r.e.pressPlayStop(); p.to (p.now() + 40.0); CHECK (p.r.fk[0]->ons (42) >= 3);
+    p.tap (J::kGroupA + 1); p.draw (10000); CHECK (p.j.mode() == J::modeStep && p.led (0, 0) == 0); p.pad (0, 0); CHECK (p.edits == e);
+    p.tap (J::kStep); CHECK (p.j.mode() == J::modeLoops);
+    // πιο κοντή στρώση: φαίνεται σε κάθε επανάληψη, σβήνει από όλες
+    auto L = mk (45, 8); L.nLayers = 2; L.lbeats[1] = 4.0; L.layers[1] = { { 0.5, true, 50, 90 }, { 0.75, false, 50, 0 } };
+    p.r.e.setSlot (0, 5, L); p.pad (5, 0); p.to (p.now() + 5.0); p.tap (J::kStep); p.draw (10000); CHECK (p.j.pads[1] == 0);
+    p.r.e.pressPlayStop(); p.to (p.now() + 3.0); p.draw (10000);
+    CHECK (p.led (0, 2) == J::colour (1, 2) && p.led (2, 2) == J::colour (1, 2)); p.pad (2, 2); p.draw (10000); CHECK (p.led (0, 2) == 0 && p.led (2, 2) == 0);
+}
+
+static void t_linear()
+{
+    std::printf ("Linear: μέρη, μετακίνηση, Rec Audio\n");
+    Pad p; p.r.add (0, 36, 59); p.r.add (1, 60, 83); p.send(); p.view = 2; CHECK (p.j.mode() == J::modeLoops);  // χωρίς λήψη: λούπες
+    LinearTake::Data d; d.length = 80.0; d.lanes[0].notes.push_back ({ 0.0, 3.0, 40, false }); d.lanes[1].notes.push_back ({ 50.0, 51.0, 70, false });
+    p.r.e.linear.restore (d); p.r.e.setPiece (std::make_shared<const LinearTake::Data> (d)); CHECK (p.j.mode() == J::modeLinear);
+    p.draw (10000);                                                                                            // 20 μέτρα: 3 ανά μέρος, 7 μέρη
+    CHECK (p.led (0, 0) == J::white && p.led (0, 1) == 0 && p.led (1, 4) == J::colour (2, 1) && p.led (6, 0) == 0);
+    CHECK (p.j.pads[0] == J::white && p.j.pads[6] == J::whiteDim && p.j.pads[7] == 0);
+    p.pad (1, 4); CHECK (p.r.e.pieceSeek.load() == 48.0); p.draw (10000); CHECK (p.led (1, 4) == J::white && p.led (0, 0) == J::colour (1, 1));
+    p.turn (2); CHECK (p.r.e.pieceSeek.load() == 56.0); p.turn (-1); CHECK (p.r.e.pieceSeek.load() == 52.0);
+    p.tap (J::kScene1 + 7); CHECK (p.r.e.pieceSeek.load() == 52.0); p.tap (J::kScene1); p.turn (-3); CHECK (p.r.e.pieceSeek.load() == 0.0);
+    p.r.step (1); p.r.e.pieceView = 1; p.tap (J::kPlay); p.r.step (4); CHECK (p.r.e.piecePlaying.load() == 1);
+    p.tap (J::kRec); CHECK (p.recs == 1 && p.r.e.loopStateOut[0].load() == loopOff);                           // εδώ REC = Rec Audio
+    p.tap (J::kSong); CHECK (p.view == 0 && p.j.mode() == J::modeLoops);
+    p.r.add (6, 36, 59); p.view = 2; p.tap (J::kNext); p.draw (10000); CHECK (p.led (0, 0) == 0);
+}
+
+static void t_reports()
+{
+    std::printf ("reports: πολλά πλήκτρα μαζί, encoder που γυρίζει από το 15 στο 0, άσχετα reports\n");
+    Pad p; p.r.add (0, 36, 59); p.r.e.setSlot (0, 1, mk (40, 4)); p.d[1] = 14; p.send();
+    p.raw (J::kClear, true); p.raw (J::kPad1 + 8, true); p.send(); CHECK (! p.r.e.tileHasLoop (0, 1));          // CLEAR και pad στο ίδιο report
+    p.raw (J::kClear, false); p.raw (J::kPad1 + 8, false); p.send();
+    p.set (J::kTempo, true); p.d[1] = 1; p.send(); CHECK (p.r.e.tempo.load() == 123.0);
+    p.j.disconnected(); p.d[1] = 9; p.send(); CHECK (p.r.e.tempo.load() == 123.0);                              // επανασύνδεση: ο encoder δεν πηδάει
+    uint8_t s[49] { 2, 1, 1, 200 }; p.j.report (s, 49, 1); p.j.report (nullptr, 0, 1); p.j.report (p.d, 5, 1); CHECK (p.r.e.tempo.load() == 123.0);
+}
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    t_loops(); t_rec(); t_clear_copy(); t_step(); t_linear(); t_reports();
+    std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
+    return fails ? 1 : 0;
+}
