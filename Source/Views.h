@@ -2225,13 +2225,17 @@ public:
                 g.setColour (col.withAlpha (0.35f)); g.drawRoundedRectangle (menuBg.reduced (0.5f), (D + 10.0f) * 0.5f, 1.0f);
             }
 
-            // αριθμός
+            // αριθμός. Όσο είναι ανοιχτό το μενού ενός block, οι αριθμοί των άλλων κρύβονται (κλικ στη θέση τους επιλέγει το block και κλείνει το μενού)
+            const bool hidden = ! open && expanded >= 0 && expanded < flow::numBlocks && spans[(size_t) expanded].used;
+            if (! hidden)
+            {
             numRect[(size_t) b] = { x, cy, D, D };
             g.setColour (col.withMultipliedAlpha (alpha));
             g.fillEllipse (numRect[(size_t) b]);
             g.setColour (hobby::kScreen);
             g.setFont (isSpecial ? hobby::makeFont (typeface, 10.5f * z) : numFont);
             g.drawText (isSpecial ? String ("SP") : String (b + 1), numRect[(size_t) b], Justification::centred, false);
+            }
             x += D + gap;
 
             if (showChord)   // τύπος συγχορδίας (Chord) ή κλίμακα (Scale)
