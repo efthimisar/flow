@@ -117,6 +117,7 @@ public:
             engine.pressRec (false);   // άσπρο πλακίδιο του Loop view, αλλιώς το επιλεγμένο block
         };
         loopsView.onView = [this] (int v) { loopsView.setView (v); if (auto* us = properties.getUserSettings()) us->setValue ("view", v); };
+        loopsView.onFull = [this] { requestFull (! loopsView.full); };
         loopsView.grid.blockName = [this] (int b) { auto* p = engine.getPlugin (b); return p != nullptr ? p->getName() : String(); };
         loopsView.grid.pendingRow = [this] { return sceneTarget; };
         loopsView.grid.onRow = [this] (int r) { launchRow (r); };
@@ -728,6 +729,31 @@ private:
         folderTile.setBounds (rightX, ty, 52, 52);
     }
 
+    // Όλη η οθόνη ⇄ παράθυρο. Το παράθυρο το αλλάζει το MainWindow, εδώ μένει μόνο η επιλογή. Ασύγχρονα: το native παράθυρο ξαναφτιάχνεται και δεν γίνεται μέσα στο ίδιο κλικ
+    std::function<void (bool)> onFullWindow;
+    bool wantsFull() { auto* us = properties.getUserSettings(); return us == nullptr || us->getBoolValue ("fullScreen", true); }   // ανοίγει γεμάτο, εκτός αν την τελευταία φορά έμεινε σε παράθυρο
+    void requestFull (bool on)
+    {
+        if (auto* us = properties.getUserSettings()) us->setValue ("fullScreen", on);
+        MessageManager::callAsync ([safe = SafePointer<MainComponent> (this), on] { if (safe != nullptr && safe->onFullWindow) safe->onFullWindow (on); });
+    }
+    void setFullLayout (bool on)
+    {
+        loopsView.full = on;
+        if (getWidth() > 0) { resized(); repaint(); }
+        flow::flowLog (String ("full screen: ") + (on ? "on" : "off"));
+    }
+    // όσο το Flow γεμίζει την οθόνη, τα παράθυρα των plugin μένουν πάνω του (αλλιώς ένα κλικ στο Flow θα τα έκρυβε). Όχι πάνω από άλλες εφαρμογές
+    void keepPluginsInFront()
+    {
+        const bool front = loopsView.full && Process::isForegroundProcess();
+        for (auto& kv : pluginWindows)
+            if (kv.second != nullptr && kv.second->isAlwaysOnTop() != front)
+                kv.second->setAlwaysOnTop (front);
+    }
+
+    void raisePlugins() { keepPluginsInFront(); for (auto& kv : pluginWindows) if (kv.second != nullptr) kv.second->toFront (false); }
+
     void refreshSize()
     {
         if (getWidth() <= 0 || getHeight() <= 0)
@@ -998,6 +1024,7 @@ private:
             }
         }
         flow::flowLog ("openWindowFor: showing the window");
+        w->setAlwaysOnTop (loopsView.full);
         w->setVisible (true);
         w->toFront (true);
         if (w->centreUntil != 0) w->setCentrePosition (w->centreOn);
@@ -5177,7 +5204,7 @@ private:
             saveNow();
         };
         h.windowSizeGet = [this] { return windowSizeMode; };
-        h.windowSizeSet = [this] (int v) { windowSizeMode = jlimit (0, 3, v); applyWindowSize (true); saveNow(); };
+        h.windowSizeSet = [this] (int v) { windowSizeMode = jlimit (0, 3, v); if (loopsView.full) { sizeAfterFull = true; requestFull (false); } else applyWindowSize (true); saveNow(); };   // νέο μέγεθος = γύρνα και στο παράθυρο
         h.windowSizeFits = [this] (int v) { return windowSizeFits (v); };
         h.autoLoopGet = [this] { return engine.autoLoop.load(); };
         h.autoLoopSet = [this] (int v) { engine.autoLoop = v; saveNow(); };
@@ -5217,6 +5244,7 @@ private:
     }
 
 public:
+    bool sizeAfterFull = false;   // διάλεξε μέγεθος ενώ γέμιζε την οθόνη: εφαρμόζεται μόλις γυρίσει σε παράθυρο
     int getWindowSizeMode() const { return windowSizeMode; }
     static Point<int> windowSizeFor (int mode)
     {
@@ -5238,7 +5266,7 @@ public:
     void applyWindowSize (bool resize)
     {
         auto* w = dynamic_cast<DocumentWindow*> (getTopLevelComponent());
-        if (w == nullptr) return;
+        if (w == nullptr || loopsView.full) return;   // όλη η οθόνη: το μέγεθος το ορίζει το MainWindow
         if (windowSizeMode == 3)
         {
             w->setResizable (true, false);
@@ -6415,6 +6443,7 @@ private:
         {
             if (s88MenuSel != 14 || Time::getMillisecondCounter() >= s88MoveAt) s88MoveSettle();
         }
+        keepPluginsInFront();
         if (++paintInfoTick >= 30) { paintInfoTick = 0; pushPaintInfo(); }
         {   // μπλε κουμπί: τι αποφάσισε το thread ήχου (για έλεγχο στο Flow-log)
             const int g = engine.tapeDbgGen.load();
@@ -6696,8 +6725,61 @@ public:
                     }
                     centreWithSize (jmax (880, w), jmax (690, h));
                 }
+                mc->onFullWindow = [this] (bool on) { setFull (on); };
+                if (mc->wantsFull()) setFull (true);
             }
             setVisible (true);
+        }
+
+        ~MainWindow() override { if (full) Desktop::getInstance().setKioskModeComponent (nullptr, true); }
+
+        // Όλη η οθόνη χωρίς το full screen του macOS (δικό του Space): εκεί τα παράθυρα των plugin δεν θα έμεναν μπροστά.
+        // Παράθυρο χωρίς γραμμή τίτλου σε όλη την οθόνη· Dock και μενού κρύβονται και βγαίνουν με το ποντίκι στην άκρη.
+        void setFull (bool on)
+        {
+            auto* mc = dynamic_cast<MainComponent*> (getContentComponent());
+            if (mc == nullptr || on == full) return;
+            auto& desk = Desktop::getInstance();
+            if (on)
+            {
+                windowed = getBounds();
+                full = true;
+                mc->setFullLayout (true);      // πρώτα αυτό: από εδώ και πέρα το applyWindowSize δεν βάζει όρια
+                setResizable (false, false);
+                setConstrainer (nullptr);      // αλλιώς θα το έσπρωχνε κάτω από τη γραμμή μενού
+                safeTop = safeTopHere();
+                setUsingNativeTitleBar (false);
+                desk.setKioskModeComponent (this, true);
+                fillDisplay();
+            }
+            else
+            {
+                full = false; safeTop = 0;
+                desk.setKioskModeComponent (nullptr, true);
+                setUsingNativeTitleBar (true);
+                setBounds (windowed);
+                mc->setFullLayout (false);
+                mc->applyWindowSize (mc->sizeAfterFull);
+                mc->sizeAfterFull = false;
+            }
+            mc->raisePlugins();
+        }
+
+        BorderSize<int> getContentComponentBorder() const override
+        {
+            auto b = DocumentWindow::getContentComponentBorder();
+            if (full) b.setTop (b.getTop() + safeTop);
+            return b;
+        }
+        void paint (Graphics& g) override
+        {
+            DocumentWindow::paint (g);
+            if (full && safeTop > 0) { g.setColour (Colours::black); g.fillRect (0, 0, getWidth(), safeTop); }   // λωρίδα δίπλα στην εγκοπή (notch) των MacBook
+        }
+        void parentSizeChanged() override   // άλλαξε ανάλυση ή οθόνη
+        {
+            DocumentWindow::parentSizeChanged();
+            if (full) fillDisplay();
         }
 
         void closeButtonPressed() override
@@ -6706,6 +6788,26 @@ public:
         }
 
     private:
+        const Displays::Display* displayHere() const
+        {
+            const auto& d = Desktop::getInstance().getDisplays();
+            auto* here = d.getDisplayForRect (getBounds());
+            return here != nullptr ? here : d.getPrimaryDisplay();
+        }
+        int safeTopHere() const { auto* d = displayHere(); return d != nullptr ? jmax (0, d->safeAreaInsets.getTop()) : 0; }
+        void fillDisplay()
+        {
+            if (auto* d = displayHere())
+            {
+                safeTop = jmax (0, d->safeAreaInsets.getTop());
+                setBounds (d->logicalBounds.getSmallestIntegerContainer());
+                resized();   // και όταν άλλαξε μόνο το safeTop
+            }
+        }
+
+        bool full = false;
+        int safeTop = 0;
+        Rectangle<int> windowed;
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainWindow)
     };
 
