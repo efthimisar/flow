@@ -21,9 +21,9 @@ public:
     struct Geo
     {
         float kx, ky, s;
-        juce::Rectangle<float> tile (int c, int r) const { return { (40.0f + 202.0f * (float) c) * kx, (122.0f + 59.0f * (float) r) * ky, 192.0f * kx, 52.0f * ky }; }
-        juce::Rectangle<float> row (int r) const        { return { 1262.0f * kx, (122.0f + 59.0f * (float) r) * ky, 92.0f * kx, 52.0f * ky }; }
-        juce::Rectangle<float> set (int i) const        { return { (1262.0f + 47.0f * (float) i) * kx, 604.0f * ky, 45.0f * kx, 30.0f * ky }; }
+        juce::Rectangle<float> tile (int c, int r) const { return { (40.0f + 202.0f * (float) c) * kx, (122.0f + 63.5f * (float) r) * ky, 192.0f * kx, 56.0f * ky }; }
+        juce::Rectangle<float> row (int r) const        { return { 1262.0f * kx, (122.0f + 63.5f * (float) r) * ky, 92.0f * kx, 56.0f * ky }; }
+        juce::Rectangle<float> set (int i) const        { return { (1262.0f + 47.0f * (float) i) * kx, 75.0f * ky, 45.0f * kx, 30.0f * ky }; }
     };
     static Geo geo (juce::Rectangle<int> r) { const float kx = (float) r.getWidth() / 1400.0f, ky = (float) r.getHeight() / 657.0f; return { kx, ky, juce::jmin (kx, ky) }; }
 
@@ -64,11 +64,6 @@ public:
                 paintTile (g, t, q, fs, face, { b, r, act, live == r, pend == r, pendRec, st, blink, now }, col);
                 if (act) hot.push_back ({ t.expanded (4.0f * q.kx, 3.0f * q.ky), [this, b, r] { engine.pressTile (b, r); if (onTile) onTile (b); } });
             }
-
-            const auto v = juce::Rectangle<float> (t0.getX(), q.tile (c, numRows - 1).getBottom() + 19.0f * q.ky, t0.getWidth(), juce::jmax (4.0f, 7.0f * q.s));
-            g.setColour (juce::Colour (0xff3a3430)); g.fillRoundedRectangle (v, v.getHeight() * 0.5f);
-            const float vol = juce::jlimit (0.0f, 1.0f, engine.volPos[ub].load());
-            if (act && vol > 0.005f) { g.setColour (juce::Colour (0xffe8b94a)); g.fillRoundedRectangle (v.withWidth (juce::jmax (v.getHeight(), v.getWidth() * vol)), v.getHeight() * 0.5f); }
         }
 
         const int wait = pendingRow ? pendingRow() : -1;
@@ -93,7 +88,7 @@ public:
             if (i == set) { g.setColour (white); g.fillRoundedRectangle (t, 8.0f * q.s); }
             g.setColour (i == set ? dark : dim); g.setFont (font (16.0f).boldened());
             g.drawText (juce::String (i * setSize + 1) + juce::String::fromUTF8 ("\xe2\x80\x93") + juce::String ((i + 1) * setSize), t, juce::Justification::centred, false);
-            hot.push_back ({ t.expanded (1.0f, 8.0f * q.ky), [this, i] { if (onSet) onSet (i); } });
+            hot.push_back ({ t.expanded (1.0f, 6.0f * q.ky), [this, i] { if (onSet) onSet (i); } });
         }
     }
 
