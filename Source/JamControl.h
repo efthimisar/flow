@@ -32,7 +32,7 @@ public:
     std::array<uint8_t, 88> strips {};     // 8 λωρίδες x 11, από κάτω
 
     // παλέτα της συσκευής
-    static constexpr uint8_t off = 0, whiteDim = 68, whiteMid = 69, white = 70, redDim = 4, red = 6, green = 30;
+    static constexpr uint8_t off = 0, whiteDim = 68, white = 70, redDim = 4, red = 6, green = 30;
     static uint8_t colour (int h, int level) { return (uint8_t) (4 + 4 * juce::jlimit (0, 15, h) + juce::jlimit (0, 3, level)); }
 
     enum Key { kSong = 0, kScene1 = 1, kStep = 9, kPadMode, kClear, kDuplicate, kUp, kLeft, kRight, kDown, kNoteRepeat, kPad1 = 18, kGroupA = 82,
@@ -90,13 +90,13 @@ public:
         {
             const int b = set * setSize + c;
             const bool act = active (b);
-            pads[(size_t) (72 + c)] = ! act ? off : b == sel ? white : colour (hueOf (b), engine.blockOff[(size_t) b].load() != 0 ? 0 : 2);
+            pads[(size_t) (72 + c)] = ! act ? off : b == sel ? white : colour (hueOf (b), engine.blockOff[(size_t) b].load() != 0 ? 0 : 1);
             if (! act) continue;
             const float v = curveGain (engine.curveMode[(size_t) b].load(), engine.volPos[(size_t) b].load());
             const int lit = juce::jlimit (0, 11, juce::roundToInt (v * 11.0f));
             for (int j = 0; j < lit; ++j) strips[(size_t) (11 * c + j)] = colour (hueOf (b), 2);
         }
-        key (ledSong) = on;
+        key (ledSong) = held[kSong] ? full : on;
         key (ledPrev) = set == 0 ? full : on;
         key (ledNext) = set == 1 ? full : on;
 
@@ -121,7 +121,7 @@ private:
     juce::uint32 now = 0;
 
     enum Led { ledSong = 0, ledStep = 1, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33, ledMute = 35 };
-    static constexpr uint8_t on = 36, full = 127;
+    static constexpr uint8_t on = 14, full = 127;   // φωτάκια: έχει λειτουργία αλλά δεν χρησιμοποιείται τώρα = χαμηλά, χρησιμοποιείται = τέρμα
     uint8_t& key (Led l) { return keys[(size_t) l]; }
     uint8_t& pad (int r, int c) { return pads[(size_t) (8 + r * 8 + c)]; }
 
@@ -229,7 +229,7 @@ private:
             if (! active (b)) continue;
             for (int r = 0; r < numRows; ++r) pad (r, c) = tile (b, r);
             const int p = playing (b);
-            if (p != 0) { pads[(size_t) c] = p == 2 && ! blink() ? off : whiteMid; }
+            if (p != 0) { pads[(size_t) c] = p == 2 && ! blink() ? off : white; }
         }
         for (int b = 0; b < numBlocks; ++b) anyPlaying |= active (b) && playing (b) != 0;
         const int wait = pendingRow ? pendingRow() : -1;
@@ -274,7 +274,7 @@ private:
         if ((pend && engine.rowPendRec[ub].load() != 0) || (live && engine.startFromOut[ub].load() >= 0.0)) return blink() ? red : redDim;   // θα γράψει από το μέτρο
         if (engine.padBlock.load() == b && engine.padRow.load() == r) return redDim;                                                       // εδώ θα γράψει το πετάλι
         if (! engine.tileHasLoop (b, r)) return off;
-        const uint8_t col = colour (hueOf (b), 1);
+        const uint8_t col = colour (hueOf (b), 0);   // σταματημένη: το χρώμα του block χαμηλά
         if (dupBlock == b && dupRow == r) return blink() ? white : col;
         if (live && st == loopOver) return blink() ? red : white;
         if (pend) return blink() ? colour (hueOf (b), 2) : off;
@@ -470,7 +470,7 @@ private:
         {
             pads[(size_t) p] = p == cur ? white : whiteDim;
             for (int c = 0; c < setSize; ++c)
-                if (filled[(size_t) c][(size_t) p]) pad (c, p) = p == cur ? white : colour (hueOf (set * setSize + c), 1);
+                if (filled[(size_t) c][(size_t) p]) pad (c, p) = p == cur ? white : colour (hueOf (set * setSize + c), 0);
         }
         key (ledPlay) = engine.piecePlaying.load() != 0 ? full : on;
     }

@@ -41,16 +41,18 @@ static void t_loops()
     Pad p; p.r.add (0, 36, 59); p.r.add (1, 60, 83);
     p.r.e.setSlot (0, 1, mk (40, 4)); p.r.e.setSlot (1, 1, mk (70, 4)); p.r.e.setSlot (0, 2, mk (45, 4)); p.send(); p.r.step (2);
     p.draw (10000);
-    CHECK (p.led (1, 0) == J::colour (1, 1) && p.led (1, 1) == J::colour (2, 1) && p.led (0, 0) == 0);       // χρώμα του block, άδειο σβηστό
+    CHECK (p.led (1, 0) == J::colour (1, 0) && p.led (1, 1) == J::colour (2, 0) && p.led (0, 0) == 0);       // χρώμα του block, άδειο σβηστό
     CHECK (p.led (1, 6) == J::whiteDim && p.led (1, 7) == J::whiteDim && p.led (0, 6) == 0);
-    CHECK (p.j.pads[72] == J::white && p.j.pads[73] == J::colour (2, 2) && p.j.pads[74] == 0);                // A λευκό = επιλεγμένο
+    CHECK (p.j.pads[72] == J::white && p.j.pads[73] == J::colour (2, 1) && p.j.pads[74] == 0);                // A λευκό = επιλεγμένο
     p.pad (1, 1); p.r.step (3); p.draw (10000);
     CHECK (p.r.e.liveRow[1].load() == 1 && p.led (1, 1) == J::white && p.r.e.selectedBlock.load() == 1 && p.j.pads[73] == J::white);
-    CHECK (p.j.pads[1] == J::whiteMid && p.j.pads[0] == 0);
+    CHECK (p.j.pads[1] == J::white && p.j.pads[0] == 0);
+    CHECK (p.j.keys[28] == 127 && p.j.keys[0] > 0 && p.j.keys[0] < 30 && p.j.keys[32] == p.j.keys[0] && p.j.keys[36] == 0);   // PLAY τέρμα, SONG και TEMPO χαμηλά, SELECT σβηστό
+    p.set (J::kSong, true); p.draw (10000); CHECK (p.j.keys[0] == 127); p.set (J::kSong, false);
     p.tap (J::kScene1 + 1); p.r.step (1); p.draw (10000); CHECK (p.r.e.loopStopPendOut[1].load() == 1);      // ■ του block 2
     p.tap (J::kScene1 + 1); p.r.step (1); CHECK (p.r.e.loopStopPendOut[1].load() == 0);                       // ξανά = ακύρωση
     p.tap (J::kScene1 + 1); p.to (p.now() + 5.0); p.draw (10000);
-    CHECK (p.r.e.loopStoppedOut[1].load() == 1 && p.led (1, 1) == J::colour (2, 1));
+    CHECK (p.r.e.loopStoppedOut[1].load() == 1 && p.led (1, 1) == J::colour (2, 0));
     p.pad (1, 6); CHECK (p.rows == 1); p.draw (p.ms); CHECK (p.led (1, 6) == J::green); p.draw (p.ms + 1000); CHECK (p.led (1, 6) == J::whiteDim);
     p.to (p.now() + 5.0); p.draw (10000); CHECK (p.led (1, 0) == J::white && p.led (1, 1) == J::white);
     p.pad (1, 7); p.draw (p.ms); CHECK (p.led (1, 7) == J::red); p.to (p.now() + 5.0);
@@ -148,9 +150,9 @@ static void t_linear()
     LinearTake::Data d; d.length = 80.0; d.lanes[0].notes.push_back ({ 0.0, 3.0, 40, false }); d.lanes[1].notes.push_back ({ 50.0, 51.0, 70, false });
     p.r.e.linear.restore (d); p.r.e.setPiece (std::make_shared<const LinearTake::Data> (d)); CHECK (p.j.mode() == J::modeLinear);
     p.draw (10000);                                                                                            // 20 μέτρα: 3 ανά μέρος, 7 μέρη
-    CHECK (p.led (0, 0) == J::white && p.led (0, 1) == 0 && p.led (1, 4) == J::colour (2, 1) && p.led (6, 0) == 0);
+    CHECK (p.led (0, 0) == J::white && p.led (0, 1) == 0 && p.led (1, 4) == J::colour (2, 0) && p.led (6, 0) == 0);
     CHECK (p.j.pads[0] == J::white && p.j.pads[6] == J::whiteDim && p.j.pads[7] == 0);
-    p.pad (1, 4); CHECK (p.r.e.pieceSeek.load() == 48.0); p.draw (10000); CHECK (p.led (1, 4) == J::white && p.led (0, 0) == J::colour (1, 1));
+    p.pad (1, 4); CHECK (p.r.e.pieceSeek.load() == 48.0); p.draw (10000); CHECK (p.led (1, 4) == J::white && p.led (0, 0) == J::colour (1, 0));
     p.turn (2); CHECK (p.r.e.pieceSeek.load() == 56.0); p.turn (-1); CHECK (p.r.e.pieceSeek.load() == 52.0);
     p.tap (J::kScene1 + 7); CHECK (p.r.e.pieceSeek.load() == 52.0); p.tap (J::kScene1); p.turn (-3); CHECK (p.r.e.pieceSeek.load() == 0.0);
     p.r.step (1); p.r.e.pieceView = 1; p.tap (J::kPlay); p.r.step (4); CHECK (p.r.e.piecePlaying.load() == 1);
