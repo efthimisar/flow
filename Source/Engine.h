@@ -1134,6 +1134,33 @@ namespace flow
             }
         }
 
+        // ■ μιας γραμμής: ό,τι παίζει εκεί σταματά στο επόμενο μέτρο, ό,τι περίμενε να μπει ακυρώνεται. Δεύτερο πάτημα πριν το μέτρο = ακύρωση. Μια εγγραφή δεν πειράζεται
+        void stopRow (int r)
+        {
+            if (r < 0 || r >= numRows) return;
+            const bool undo = rowPlaying (r) == 2;
+            const juce::ScopedLock sl (lock);
+            const double line = nextBarLine (beatPosOut.load());
+            for (int b = 0; b < numBlocks; ++b)
+            {
+                auto& B = blocks[(size_t) b];
+                if (B.plugin == nullptr) continue;
+                if (rowPend[(size_t) b].load() == r) { rowPend[(size_t) b] = -1; rowPendRec[(size_t) b] = 0; }
+                if (liveRow[(size_t) b].load() == r && B.loopState == loopPlay && ! B.userStopped && loopsStopped.load() == 0) B.stopLoopAt = undo ? -1.0 : line;
+            }
+        }
+
+        // 0 = δεν παίζει τίποτα στη γραμμή · 1 = παίζει · 2 = όλα όσα παίζουν περιμένουν το μέτρο για να σταματήσουν
+        int rowPlaying (int r) const
+        {
+            int on = 0, leaving = 0;
+            if (loopsStopped.load() != 0) return 0;
+            for (size_t b = 0; b < (size_t) numBlocks; ++b)
+                if (active[b].load() != 0 && liveRow[b].load() == r && loopStateOut[b].load() == loopPlay && loopLayersOut[b].load() > 0 && loopStoppedOut[b].load() == 0)
+                { ++on; if (loopStopPendOut[b].load() != 0) ++leaving; }
+            return on == 0 ? 0 : leaving == on ? 2 : 1;
+        }
+
         // Rec MIDI loop (κουμπί οθόνης, S88, πετάλι). Σειρά: ό,τι γράφει ήδη κλείνει → το άσπρο πλακίδιο → όπως πάντα, το block που έπαιξες / επέλεξες
         void pressRec (bool fromPedal)
         {

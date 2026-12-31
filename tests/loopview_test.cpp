@@ -130,6 +130,24 @@ static void t_rows()
     r.e.clearSlots (0); CHECK (! r.e.slotFull[0][1].load());
 }
 
+static void t_stop_row()
+{
+    std::printf ("■ σειράς: σταματά μόνο ό,τι παίζει εκεί, στο μέτρο, και δεύτερο πάτημα ακυρώνει\n");
+    Rig r; for (int b = 0; b < 3; ++b) r.add (b, 36 + 12 * b, 47 + 12 * b);
+    r.e.setSlot (0, 1, mk (40, 4)); r.e.setSlot (1, 1, mk (50, 8)); r.e.setSlot (2, 2, mk (60, 4));
+    r.e.pressTile (0, 1); r.e.pressTile (1, 1); r.e.pressTile (2, 2); r.step (3);
+    const double a = r.e.blocks[0].loopAnchor;
+    CHECK (r.e.rowPlaying (1) == 1 && r.e.rowPlaying (2) == 1 && r.e.rowPlaying (0) == 0);
+    to (r, a + 1.0); r.e.stopRow (1); r.step (1); CHECK (r.e.rowPlaying (1) == 2);
+    r.e.stopRow (1); r.step (1); CHECK (r.e.rowPlaying (1) == 1);
+    to (r, a + 5.0); CHECK (! r.e.blocks[0].stopped);
+    r.e.stopRow (1); to (r, a + 7.8); CHECK (! r.e.blocks[0].stopped);
+    to (r, a + 8.2);
+    CHECK (r.e.blocks[0].stopped && r.e.blocks[1].stopped && ! r.e.blocks[2].stopped && r.e.rowPlaying (1) == 0 && r.e.rowPlaying (2) == 1);
+    CHECK (hung (r.fk[0]) == 0 && hung (r.fk[1]) == 0 && r.e.tileHasLoop (0, 1));
+    r.e.launchRow (1); to (r, a + 12.2); CHECK (r.e.rowPlaying (1) == 1 && r.e.blocks[2].stopped);
+}
+
 static void t_scene_from_stop()
 {
     std::printf ("όλες σταματημένες: ▶ σειράς ξεκινά τη νέα γραμμή\n");
@@ -169,7 +187,7 @@ static void t_xml()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_launch(); t_cut_long_note(); t_record_pad(); t_rows(); t_scene_from_stop(); t_xml();
+    t_launch(); t_cut_long_note(); t_record_pad(); t_rows(); t_stop_row(); t_scene_from_stop(); t_xml();
     std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }
