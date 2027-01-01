@@ -87,7 +87,7 @@ public:
         recTile.setTooltip ("Rec MIDI loop: " + gr ("records the loop of the selected block (the number inside the circle). It waits for the next bar; press again = the loop closes at 1, 2, 4, 8 or 16 bars and plays. If the block already has a loop, it records in the next empty slot below. Right-click: quantize and pedal"));
         undoTile.setTooltip (gr ("Delete loop: one press deletes the loop of the selected block, a quick double press deletes only the last layer of an old loop"));
         stopTile.setTooltip ("Rec MIDI loop: " + gr ("one press = stop (at the end of the loop) / play (from the start of the loop) of the selected block; press again before the end cancels the stop. Quick double press = mute / unmute only the second layer of an old loop"));
-        tapeTile.setTooltip (gr ("All loops: one press = stop right away (or play all if they are stopped). Quick double press = stop at the end of the longest loop; the same again cancels. Linear view: plays the recorded piece from the line, press again = stop. Rec Audio: key A#0"));
+        tapeTile.setTooltip (gr ("All loops: one press = stop right away (or play all if they are stopped). Quick double press = stop at the end of the longest loop; the same again cancels. Linear view: plays the recorded piece from the line, press again = stop. Rec Audio: REC on the Maschine Jam"));
         metroTile.setTooltip (gr ("Metronome (M key). Plays in mono on a separate output. Right-click: sound, output, key/pedal"));
 
         addAndMakeVisible (loopsView);
@@ -1251,6 +1251,7 @@ private:
         const bool layer = s88LayerOn.load();
         if (! layer) led[7] = led[8] = 0;                                                     // το 6ο και το 7ο (40, 41) δεν κάνουν τίποτα έξω από τις οθόνες plugin
         for (int i : { 10, 11, 12, 13, 15, 20, 36, 37, 39 }) led[(size_t) i] = low;   // encoder, SCALE, AUTO, PLUG-IN, MIXER (37: κατά σειρά, να φανεί στο S88), MIDI
+        led[19] = engine.followOn.load() != 0 ? high : low;   // QUANTIZE (16): Follow, έντονο όταν δουλεύει
         if (layer) led[32] = led[33] = low;   // βέλη 28/29: μόνο στις οθόνες plugin
         if (layer)
         {
@@ -1363,6 +1364,14 @@ private:
             flow::flowLog (String ("scale assist: ") + (on ? "on" : "off") + ", scale " + String (engine.followRoot.load()) + (engine.followType.load() == 0 ? " major" : " minor") + (known ? "" : " (not found yet)"));
             lastLights.fill (0xff);   // να ξαναστείλει τα φώτα
             updateLights (true);
+            return;
+        }
+        if (ctl == 16 && ! listOpen)   // κουμπί QUANTIZE του S88 (16): Follow on/off
+        {
+            loopsView.onFollowToggle();
+            const bool on = engine.followOn.load() != 0;
+            setMessage (on ? gr ("Follow: on") : gr ("Follow: off"));
+            flow::flowLog (String ("follow: ") + (on ? "on" : "off") + " (S88 button 16)");
             return;
         }
         if (ctl == 8)   // κουμπί MIXER του S88 (8, δεξιά από το PLUG-IN): επόμενη προβολή (Performance → Loop view → …)
@@ -2805,12 +2814,6 @@ private:
                 const int idx = n - first;
                 if (idx >= 0 && idx < count && idx < 88 && ! engine.noteInScale (n)) buf[(size_t) idx] = 0;
             }
-
-        for (int n : { flow::tapKeyNote, flow::recAudioKeyNote, flow::followKeyNote, flow::phraseKeyNote })   // πλήκτρα ελέγχου (tap tempo, Rec Audio, Follow): άσπρα και στο hardware
-        {
-            const int idx = n - first;
-            if (idx >= 0 && idx < count && idx < 88) buf[(size_t) idx] = (uint8_t) (17 * 4 + 3);
-        }
 
         if (force || buf != lastLights || ++lightsTick >= 4)
         {
@@ -4962,6 +4965,7 @@ private:
     std::unique_ptr<XmlElement> createSetXml (bool fresh, bool withLoops, bool withAudioLoop = true)   // withAudioLoop = false: η αυτόματη αποθήκευση, που γράφει τον ήχο σε δικό του αρχείο
     {
         auto root = std::make_unique<XmlElement> ("FlowSet");
+        root->setAttribute ("keys88", 1);   // και τα 88 πλήκτρα παίζουν (βλ. zoneLow, zoneHigh)
         root->setAttribute ("version", 2);   // 1: 16 blocks (έως 0.36), 2: 9 blocks
         root->setAttribute ("tempo", engine.tempo.load());
         root->setAttribute ("snapQ", engine.snapQ.load());
@@ -5299,19 +5303,20 @@ private:
 
         engine.specialBlock = -1; engine.specialBlock2 = -1;
         engine.mfBlock = -1;
+        const bool allKeys = root.hasAttribute ("keys88");
         for (auto* e : root.getChildWithTagNameIterator ("Block"))
         {
             const int origSlot = e->getIntAttribute ("slot", -1);
             const int slot = mapSlot (origSlot);
             if (slot < 0) continue;
-            loadBlockElement (e, slot, origSlot, crashed);
+            loadBlockElement (e, slot, origSlot, crashed, allKeys);
         }
 
         for (auto* ze : root.getChildWithTagNameIterator ("Zone"))   // zones first
         {
             const int sl = ze->getIntAttribute ("slot", -1);
             if (sl < 0 || sl >= flow::numBlocks || isActive (sl) || loadingSlots.contains (sl)) continue;
-            engine.setZone (sl, ze->getIntAttribute ("lo", flow::lowestNote), ze->getIntAttribute ("hi", flow::lowestNote), ze->getIntAttribute ("seq", 0));
+            engine.setZone (sl, zoneLow (*ze, allKeys), zoneHigh (*ze, allKeys), ze->getIntAttribute ("seq", 0));
             engine.emptyZone[(size_t) sl] = 1;
         }
 
@@ -5372,8 +5377,20 @@ private:
         if (pendingLoads == 0) setLoadT0 = 0;   // set χωρίς plugins: δεν υπάρχει φόρτωση να μετρηθεί
     }
 
+    // Παλιό set (πριν παίξουν όλα τα πλήκτρα): τα A0, A#0, B0 και C8 ήταν δεσμευμένα, άρα ζώνη που έφτανε ως το C1 ή ως το B7 έφτανε ως την άκρη και συνεχίζει ως αυτήν
+    static int zoneLow (const XmlElement& e, bool allKeys)
+    {
+        const int n = jmin (e.getIntAttribute ("lo", flow::lowestNote), e.getIntAttribute ("hi", flow::lowestNote));
+        return ! allKeys && n == 24 && e.getIntAttribute ("hi", 24) > 24 ? flow::lowestNote : n;
+    }
+    static int zoneHigh (const XmlElement& e, bool allKeys)
+    {
+        const int n = jmax (e.getIntAttribute ("lo", flow::lowestNote), e.getIntAttribute ("hi", flow::lowestNote));
+        return ! allKeys && n == 107 && e.getIntAttribute ("lo", 107) < 107 ? flow::highestNote : n;
+    }
+
     // Ένα <Block> του set σε μία θέση (ρυθμίσεις + φόρτωση plugin). Το χρησιμοποιούν το άνοιγμα set και η αλλαγή σειράς των blocks.
-    void loadBlockElement (const XmlElement* e, int slot, int origSlot, const StringArray& crashed)
+    void loadBlockElement (const XmlElement* e, int slot, int origSlot, const StringArray& crashed, bool allKeys = true)
     {
 
             auto inst = readPluginEntry (e->getChildByName ("Instrument"));
@@ -5459,7 +5476,7 @@ private:
             }
 
             const bool hasZone = e->getIntAttribute ("zone", 0) != 0;
-            engine.setZone (slot, e->getIntAttribute ("lo", flow::lowestNote), e->getIntAttribute ("hi", flow::lowestNote),
+            engine.setZone (slot, zoneLow (*e, allKeys), zoneHigh (*e, allKeys),
                             e->getIntAttribute ("seq", 0));
             engine.asPct[(size_t) slot] = jlimit (0, 100, e->getIntAttribute ("aspct", 60));
             engine.asLo[(size_t) slot] = engine.lo[(size_t) slot].load(); engine.asHi[(size_t) slot] = engine.hi[(size_t) slot].load();

@@ -249,15 +249,23 @@ static void t_transpose()
     t = -12 + 0; oct = trOctaves (t); CHECK (oct == -1 && trSemis (t) == 0);
 }
 
-static void t_control_keys()
+static void t_all_keys()
 {
-    std::printf("πλήκτρα ελέγχου (A0..B0, C8) δεν παίζουν ήχο\n");
+    std::printf("όλα τα πλήκτρα παίζουν, και τα A0, A#0, B0, C8 που ήταν δεσμευμένα\n");
     Rig r;
     r.add (0, 21, 108);
-    r.on (21); r.off (21); r.on (22); r.off (22); r.on (23); r.off (23); r.on (108); r.off (108);
-    CHECK (r.fk[0]->ev.empty());
-    r.on (24); r.off (24);
-    CHECK (r.fk[0]->ons (24) == 1);
+    const double tempo = r.e.tempo.load(); const int follow = r.e.followOn.load();
+    for (int n : { 21, 22, 23, 108 })
+    {
+        r.on (n); r.step (2);
+        CHECK (((r.e.pressBits[(size_t) (n >> 6)].load() >> (n & 63)) & 1) != 0);
+        r.off (n); r.step (2);
+        CHECK (r.fk[0]->ons (n) == 1);
+        CHECK (((r.e.pressBits[(size_t) (n >> 6)].load() >> (n & 63)) & 1) == 0);
+    }
+    for (int k = 0; k < 4; ++k) { r.on (21); r.step (40); r.off (21); r.step (40); }   // επαναλήψεις στο A0: δεν είναι tap
+    CHECK (r.e.tempo.load() == tempo && r.e.followOn.load() == follow);
+    CHECK (r.e.recorder.getState() != RecorderEngine::State::Recording);
 }
 
 static void t_empty_set()
@@ -465,7 +473,7 @@ int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
     t_sets_routing(); t_sustain_toggle(); t_held_notes_no_stuck(); t_pedals(); t_zone_priority();
-    t_transpose(); t_control_keys(); t_empty_set(); t_many_switches();
+    t_transpose(); t_all_keys(); t_empty_set(); t_many_switches();
     t_clock_phrase (false); t_clock_phrase (true);
     t_loop_edit(); t_live_note(); t_play_stop_all();
     std::printf("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);

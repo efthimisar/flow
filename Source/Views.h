@@ -840,7 +840,7 @@ public:
         const int tw = getWidth(), ts = 22;
         tapDot.setBounds (tw - 14 - ts, 12, ts, ts);
         tempoBox.setBounds (tapDot.getX() - 8 - 100, 12, 100, 22);
-        tempoBox.setVisible (false);   // το tempo βγήκε από την κύρια οθόνη (tap = πλήκτρο B0)
+        tempoBox.setVisible (false);   // το tempo βγήκε από την κύρια οθόνη (tap = TEMPO του Maschine Jam)
         tapDot.setVisible (false);
     }
 
@@ -857,7 +857,7 @@ public:
         {
             tipZones.clear(); hot.clear(); metroSliderRect = {};
             linear.paint (g, getLocalBounds(), typeface, blockLight, hot);
-            tipZones.push_back ({ flow::LinearView::recRect (flow::LoopGrid::geo (getLocalBounds())), "Rec Audio and Linear: start / stop, same as key A#0" });
+            tipZones.push_back ({ flow::LinearView::recRect (flow::LoopGrid::geo (getLocalBounds())), "Rec Audio and Linear: start / stop, same as REC on the Maschine Jam" });
         }
         else paintHome (g);
         paintViewSwitch (g);
@@ -2054,8 +2054,6 @@ public:
         keysY = labelY + stripUnits();   // 8 px παραπάνω: χώρος για τη λωρίδα του ειδικού block
 
         for (auto& s : spans) s = Span();
-        struct CtlDot { Point<float> p; float r; int n; };
-        std::vector<CtlDot> ctlDots;
         std::vector<Rectangle<float>> blackRects;
         std::vector<Colour> blackCols;
         std::vector<float> seps;
@@ -2093,26 +2091,21 @@ public:
             if (black)
             {
                 blackRects.push_back ({ l, keysY, r - l, 34.0f });
-                const bool ctl = flow::isControlKey (n);
-                if (ctl) ctlDots.push_back ({ { (l + r) * 0.5f, keysY + 17.0f }, jmin ((r - l) * 0.32f, 6.0f), n });
-                Colour c = ctl ? hobby::kScreen.brighter (0.12f) : litKey ? Colours::white : switchKey ? switchOrange.darker (0.25f) : (b >= 0 ? keyDeep (b) : (isFirst ? blockDeep (cb) : freeBlack));
+                Colour c = litKey ? Colours::white : switchKey ? switchOrange.darker (0.25f) : (b >= 0 ? keyDeep (b) : (isFirst ? blockDeep (cb) : freeBlack));
                 blackCols.push_back (c.withMultipliedAlpha (alpha));
             }
             else
             {
                 const Rectangle<float> kr (l, keysY, r - l, 56.0f);
-                const bool ctlKey = flow::isControlKey (n);   // A0 (tap), A#0 (Rec Audio), B0 (Follow), C8 (Phrase): σκούρα πλήκτρα ελέγχου
-                Colour c = ctlKey ? hobby::kScreen.brighter (0.12f) : litKey ? Colours::white : switchKey ? switchOrange : (b >= 0 ? keyLight (b) : (isFirst ? blockLight (cb) : freeWhite));
+                Colour c = litKey ? Colours::white : switchKey ? switchOrange : (b >= 0 ? keyLight (b) : (isFirst ? blockLight (cb) : freeWhite));
                 const Colour cc = c.withMultipliedAlpha (alpha);
-                if (b >= 0 && ! litKey && ! switchKey && ! ctlKey)   // ντεγκραντέ: 100% πάνω, 70% κάτω
+                if (b >= 0 && ! litKey && ! switchKey)   // ντεγκραντέ: 100% πάνω, 70% κάτω
                     g.setGradientFill (ColourGradient (cc, 0.0f, kr.getY(), cc.interpolatedWith (hobby::kScreen, 0.3f), 0.0f, kr.getBottom(), false));
                 else
                     g.setColour (cc);
                 g.fillRoundedRectangle (kr, 3.0f);
                 g.setColour (hobby::kScreen);
                 g.drawRoundedRectangle (kr.reduced (0.5f), 3.0f, 1.0f);
-                if (ctlKey)
-                    ctlDots.push_back ({ { kr.getCentreX(), kr.getBottom() - 11.0f }, jmin (kr.getWidth() * 0.32f, 7.0f), n });
                 ++wi;
             }
             prev = b;
@@ -2126,22 +2119,6 @@ public:
             g.setColour (hobby::kScreen);
             g.drawRoundedRectangle (blackRects[i].reduced (0.5f), 2.0f, 1.0f);
         }
-        for (auto& cd : ctlDots)   // γκρι όταν δεν δουλεύουν· tap: κόκκινο όσο πατιέται και πράσινο όταν πάρει tempo· Rec Audio: κόκκινο όσο γράφει· Follow: πορτοκαλί όταν δουλεύει
-        {
-            const bool held = ((engine.ctlHeld.load() >> flow::ctlBit (cd.n)) & 1u) != 0;
-            Colour col (0xff4f4a46);
-            if (cd.n == flow::tapKeyNote)
-                col = held ? hobby::kRed : engine.tapActiveOut.load() != 0 ? hobby::kOn : col;
-            else if (cd.n == flow::recAudioKeyNote)
-                col = engine.recorder.getState() == RecorderEngine::State::Recording ? hobby::kRed : col;
-            else if (cd.n == flow::followKeyNote)
-                col = engine.followOn.load() != 0 ? Colour (0xffe8883a) : col;
-            else if (cd.n == flow::phraseKeyNote)   // C8: κόκκινο όσο το Phrase είναι ενεργό
-                col = (held || engine.autoLoop.load() == 2) ? hobby::kRed : col;
-            g.setColour (col);
-            g.fillEllipse (cd.p.x - cd.r, cd.p.y - cd.r, cd.r * 2.0f, cd.r * 2.0f);
-        }
-
         g.setColour (hobby::kScreen);
         for (auto sx : seps)
             g.fillRect (sx - 1.0f, keysY, 2.0f, 56.0f);

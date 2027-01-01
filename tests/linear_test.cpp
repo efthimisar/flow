@@ -9,7 +9,7 @@ static const double BPS = 256.0 / 48000.0 * 2.0;   // beats ανά buffer στα
 static double now (Rig& r) { return r.e.beatPosOut.load(); }
 static void poll (Rig& r) { r.e.linear.poll (now (r), [&] (int b) { return r.e.liveLoopNotes (b); }); }
 static void to (Rig& r, double beat) { while (now (r) < beat - 1e-9) { r.step (1); poll (r); } }
-static void recTo (Rig& r, bool on)   // A#0, και περιμένει το νήμα της εγγραφής
+static void recTo (Rig& r, bool on)   // Rec Audio, και περιμένει το νήμα της εγγραφής
 {
     r.e.recorder.pressButton();
     for (int i = 0; i < 400 && (r.e.recorder.getState() == RecorderEngine::State::Recording) != on; ++i) juce::Thread::sleep (5);
@@ -30,7 +30,7 @@ static void t_free_and_loop()
     std::printf ("ελεύθερο παίξιμο, εγγραφή λούπας, επαναλήψεις, στοπ, συνεχόμενο παίξιμο\n");
     Rig r; r.add (0, 36, 59); r.add (1, 60, 83); r.e.recorder.setFolder (dir());
     r.on (72); r.off (72); r.step (3); poll (r);
-    CHECK (r.e.linear.empty());                                         // πριν από το A#0 δεν γράφεται τίποτα
+    CHECK (r.e.linear.empty());                                         // πριν από το Rec Audio δεν γράφεται τίποτα
     recTo (r, true);
     auto& L = r.e.linear; const double o = L.originBeat();
     CHECK (L.isOn() && eq (o, now (r), 0.05) && L.lane (1).notes.empty());

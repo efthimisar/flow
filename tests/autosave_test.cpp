@@ -156,6 +156,13 @@ int main (int argc, char** argv)
     m.restoreLastSession(); pump (800);
     OK (std::abs (e.linear.length() - beats) < 1e-6 && ! e.linear.lane (1).midi.empty());
     OK (sameAudio (2)); OK (e.slotFull[0][3] != 0);
+    {   // QUANTIZE του S88 = Follow· τα παλιά sets απλώνουν τη ζώνη τους στα πλήκτρα που ήταν δεσμευμένα
+        const int f = e.followOn.load(); m.handleS88Control (16, 1); m.handleS88Control (16, 0); OK (e.followOn.load() != f); m.handleS88Control (16, 1); OK (e.followOn.load() == f);
+        XmlElement z ("Zone"); z.setAttribute ("lo", 24); z.setAttribute ("hi", 107);
+        OK (MainComponent::zoneLow (z, false) == 21 && MainComponent::zoneHigh (z, false) == 108);
+        OK (MainComponent::zoneLow (z, true) == 24 && MainComponent::zoneHigh (z, true) == 107);
+        z.setAttribute ("lo", 36); z.setAttribute ("hi", 59); OK (MainComponent::zoneLow (z, false) == 36 && MainComponent::zoneHigh (z, false) == 59);
+    }
     {   // και μέσα σε αρχείο set: ο ήχος και το μήκος του σε beats
         int n = 0; std::vector<std::vector<float>> v; flow::AudioLoop::Timing before, after;
         e.audioLoop.snapshot (n, v, &before);

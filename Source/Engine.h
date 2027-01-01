@@ -28,13 +28,6 @@ namespace flow
     inline int setOfBlock (int b) { return b / setSize; }
     constexpr int lowestNote  = 21;     // A0
     constexpr int highestNote = 108;    // C8
-    constexpr int tapKeyNote    = 21;   // A0: tap tempo, δεν παίζει ήχο
-    constexpr int recAudioKeyNote = 22; // A#0 (μαύρο): Rec Audio (σταματά ή νέο take), δεν παίζει ήχο
-    constexpr int followKeyNote = 23;   // B0: ενεργοποιεί/σβήνει το Follow, δεν παίζει ήχο
-    constexpr int firstPlayNote = 24;   // C1: το πρώτο πλήκτρο που παίζει ήχο
-    constexpr int phraseKeyNote = 108;  // C8: ενεργοποιεί/σβήνει το Phrase (Auto loop), δεν παίζει ήχο
-    inline bool isControlKey (int n) { return (n >= lowestNote && n < firstPlayNote) || n == phraseKeyNote; }
-    inline int ctlBit (int n) { return n == phraseKeyNote ? 31 : n - lowestNote; }   // θέση του πλήκτρου ελέγχου στο ctlHeld
     // καταγραφή βημάτων σε αρχείο (Music/Flow/Flow-log.txt) για να φαίνεται πού σταματά ένα crash
     inline void flowLog (const juce::String& s)
     {
@@ -197,7 +190,7 @@ namespace flow
             for (int b = 0; b < numBlocks; ++b)
             {
                 active[b] = 0; emptyZone[b] = 0; zoneState[b] = 0; zoneFirst[b] = 0; zoneSeq[b] = 0;
-                lo[b] = firstPlayNote; hi[b] = firstPlayNote;
+                lo[b] = lowestNote; hi[b] = lowestNote;
                 holdMode[b] = 0; latchBits[(size_t) b * 2] = 0; latchBits[(size_t) b * 2 + 1] = 0; swBits[(size_t) b * 2] = 0; swBits[(size_t) b * 2 + 1] = 0; autoReadyOut[(size_t) b] = 0; autoPausedOut[(size_t) b] = 0;
                 liveSilent[b] = 1;
                 
@@ -208,7 +201,7 @@ namespace flow
                 volPos[b] = 1.0f; gainOut[b] = 1.0f;
                 volMap[b] = 0;
                 if (b < numPedals) pedalCc[(size_t) b] = 20 + b;
-                followBlock[b] = 1; followPolyBlock[b] = 0; repeatMode[b] = 0; asMode[b] = 0; statBlockMax[b] = 0.0f; asPct[b] = 60; asLo[b] = firstPlayNote; asHi[b] = firstPlayNote;
+                followBlock[b] = 1; followPolyBlock[b] = 0; repeatMode[b] = 0; asMode[b] = 0; statBlockMax[b] = 0.0f; asPct[b] = 60; asLo[b] = lowestNote; asHi[b] = lowestNote;
                 smartType[b] = 0; smartWidth[b] = 0.0f; smartNeedWidth[b] = 1.0f;
                 smartAutoT[b] = 0; for (int q = 0; q < 4; ++q) smartFeat[b][(size_t) q] = 0.0f;
                 for (int k = 0; k < smartBands; ++k) { smartBand[b][(size_t) k] = 0.0f; smartNeed[b][(size_t) k] = 0.0f; }
@@ -368,7 +361,7 @@ namespace flow
         }
         void setAsPct (int b, int pct) { if (b >= 0 && b < numBlocks) asPct[(size_t) b] = juce::jlimit (0, 100, pct); }
         bool anyFollowPoly() const { for (int i = 0; i < numBlocks; ++i) if (followBlock[(size_t) i].load() != 0 && followPolyBlock[(size_t) i].load() != 0) return true; return false; }
-        // Follow on/off (πλήκτρο B0 ή οθόνη): όταν ανάβει, η τελευταία συγχορδία που κράτησες με σβηστό Follow γίνεται η τονικότητα πηγής
+        // Follow on/off (QUANTIZE του S88 ή οθόνη): όταν ανάβει, η τελευταία συγχορδία που κράτησες με σβηστό Follow γίνεται η τονικότητα πηγής
         void toggleFollow() { setFollow (followOn.load() != 0 ? 0 : 1); }
         // Το κράτημα (Hold) μένει ενεργό: οι κρατημένες νότες μεταφέρονται στη νέα κλίμακα όταν αλλάζει η συγχορδία (βλ. followRetune)
         void setFollow (int nowOn)
@@ -437,7 +430,6 @@ namespace flow
         std::atomic<int> midiDiagW { 0 };
         std::atomic<int> midiCount { 0 };       // μετρά τα μηνύματα MIDI που έρχονται (για την ένδειξη στην κεφαλίδα)
         std::atomic<int> tapActiveOut { 0 };
-        std::atomic<uint32_t> ctlHeld { 0 };   // πατημένα πλήκτρα ελέγχου (bit 0 = A0, bit 31 = C8)
 
         // metronome
         std::atomic<bool> metroOn { false };
@@ -562,7 +554,7 @@ namespace flow
 
         void setZone (int b, int l, int h, int seq = -1)
         {
-            lo[b] = juce::jmax (firstPlayNote, juce::jmin (l, h));
+            lo[b] = juce::jmax (lowestNote, juce::jmin (l, h));
             hi[b] = juce::jmax (lo[b].load(), juce::jmax (l, h));
             zoneSeq[b] = seq >= 0 ? seq : ++seqCounter;
             seqCounter = juce::jmax (seqCounter.load(), zoneSeq[b].load());
@@ -597,7 +589,7 @@ namespace flow
         }
         int blockForNote (int n, bool ignorePedal = false, bool includeEmpty = false) const   // ignorePedal: για τα φωτάκια, να μην αλλάζουν με το sustain
         {
-            if (! ignorePedal && shiftHeld.load() != 0 && n >= firstPlayNote)
+            if (! ignorePedal && shiftHeld.load() != 0)
             {
                 int spBest = -1, spSeq = -1;
                 for (int sb : { specialBlock.load(), specialBlock2.load() })
@@ -1712,7 +1704,7 @@ namespace flow
             const double sk = pieceSeek.exchange (-1.0);
             if (sk >= 0.0) piece.seek (sk);
             const int pc = panicCount.load();
-            if (piece.playing && (pc != piecePanic || recorder.getState() == RecorderEngine::State::Recording)) piece.stop();   // Panic, ή νέα λήψη με το A#0
+            if (piece.playing && (pc != piecePanic || recorder.getState() == RecorderEngine::State::Recording)) piece.stop();   // Panic, ή νέα λήψη
             piecePanic = pc;
             if (exportPhase.load() == expWait && exportQuiet >= (juce::int64) (0.25 * sampleRate.load())) { piece.pos = 0.0; piece.start(); recorder.exportStart(); exportPhase = expPlay; }
             const bool ended = ! piece.begin (blkSamples, sampleRate.load());
@@ -2994,42 +2986,16 @@ private:
                 if (handlePedal (msg))
                     continue;
 
-                if ((msg.isNoteOn() || msg.isNoteOff()) && ! isControlKey (msg.getNoteNumber()))
+                if (msg.isNoteOn() || msg.isNoteOff())
                 {
                     const int pn = msg.getNoteNumber() & 127;
                     if (msg.isNoteOn()) pressBits[(size_t) (pn >> 6)].fetch_or ((uint64_t) 1 << (pn & 63));
                     else                pressBits[(size_t) (pn >> 6)].fetch_and (~((uint64_t) 1 << (pn & 63)));
                 }
-                else if ((msg.isNoteOn() || msg.isNoteOff()) && msg.getNoteNumber() >= lowestNote)   // πλήκτρα ελέγχου: ανάβει η τελεία όσο είναι πατημένα
-                {
-                    const uint32_t bit = 1u << ctlBit (msg.getNoteNumber());
-                    if (msg.isNoteOn()) ctlHeld.fetch_or (bit); else ctlHeld.fetch_and (~bit);
-                }
 
                 if (msg.isNoteOn())
                 {
                     const int n = msg.getNoteNumber();
-                    if (n == phraseKeyNote)   // C8 = Phrase on/off (Auto loop 2 ↔ 0), δεν παίζει ήχο
-                    {
-                        autoLoop = autoLoop.load() == 2 ? 0 : 2;
-                        continue;
-                    }
-                    if (n == followKeyNote)   // B0 = Follow on/off, δεν παίζει ήχο
-                    {
-                        toggleFollow();
-                        continue;
-                    }
-                    if (n == tapKeyNote)      // A0 = tap tempo, δεν παίζει ήχο
-                    {
-                        registerTap (gs + pos, sr);
-                        continue;
-                    }
-                    if (n == recAudioKeyNote) // A#0 = Rec Audio (σταματά ή νέο take), δεν παίζει ήχο
-                    {
-                        recorder.pressButton();
-                        continue;
-                    }
-                    if (isControlKey (n)) continue;   // A#0: σιωπηλό
                     const int cb = captureTarget();
                     if (cb < 0 && scaleAssistActive() && ! noteInScale (n)) continue;   // βοήθεια κλίμακας: η νότα έξω από την κλίμακα δεν παίζει (το note-off της αγνοείται: δεν έχει ιδιοκτήτη)
 
@@ -3332,7 +3298,7 @@ private:
                         case ctlStop:  { const int t = recTarget (true); if (t >= 0) pressStop (t); } break;    // στοπ / play της λούπας του block, όπως το κουμπί της οθόνης
                         case ctlMute:  ++pedalMute; break;
                         case ctlSpecial: break;   // αντικαταστάθηκε από το shift (sustain CC64)
-                        case ctlTape:  pressPlayStop(); break;    // Play/Stop όλων των λουπών (το Rec Audio μένει στο πλήκτρο A#0)
+                        case ctlTape:  pressPlayStop(); break;    // Play/Stop όλων των λουπών (όχι του Rec Audio)
                         case ctlMetro: break;   // ο μετρονόμος αφαιρέθηκε
                         case ctlPanic: ++panicCount; break;
                         case ctlScenePrev: sceneRequest = -2; break;

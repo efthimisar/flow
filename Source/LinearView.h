@@ -15,7 +15,7 @@ public:
 
     std::function<juce::String (int)> blockName;
     std::function<void (int)> onSet, onSelect;
-    std::function<void()> onRec;                 // Rec Audio, ό,τι και το πλήκτρο A#0
+    std::function<void()> onRec;                 // Rec Audio, ό,τι και το REC του Jam
 
     // σχεδιασμένο σε 1400 × 657, όπως το Loop view
     static constexpr float laneX = 212.0f, laneW = 1148.0f, laneY = 122.0f, laneH = 70.0f, laneStep = 79.0f;
@@ -123,7 +123,7 @@ public:
             overlay (g, q, beats, set, light);
         }
 
-        // Rec Audio (A#0): ξεκινά και σταματά μαζί με το Linear
+        // Rec Audio: ξεκινά και σταματά μαζί με το Linear
         const auto st = engine.recorder.getState();
         const bool rec = st == RecorderEngine::State::Recording;
         const auto r = recRect (q);
@@ -141,8 +141,6 @@ public:
             g.setColour (dim); g.setFont (hobby::makeFont (face, 18.0f * fs));
             g.drawText ("/ " + mmss (sec), r.withTrimmedLeft (90.0f * q.kx), juce::Justification::centredLeft, false);
         }
-        g.setColour (rec ? white : dim); g.setFont (hobby::makeFont (face, 16.0f * fs));
-        g.drawText ("A#0", r.withTrimmedRight (14.0f * q.kx), juce::Justification::centredRight, false);
         hot.push_back ({ r.expanded (6.0f * q.kx, 8.0f * q.ky), [this] { if (onRec) onRec(); } });
 
         for (int c = 0; c < setSize; ++c)                 // όνομα του block: επιλογή
