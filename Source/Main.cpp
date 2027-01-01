@@ -459,9 +459,7 @@ private:
             const int b = ((selected + dir * i) % flow::numBlocks + flow::numBlocks) % flow::numBlocks;
             if (isActive (b) && flow::setOfBlock (b) == engine.activeSet.load())
             {
-                s88AsEdit = false;
                 selectBlock (b);
-                s88MenuSel = dir > 0 ? 0 : 13;
                 return true;
             }
         }
@@ -1331,25 +1329,27 @@ private:
             }
         }
         if (ctl >= 200 && ctl < 208 && ! listOpen && s88PlugLayer()) { s88KnobTurn (ctl - 200, v); return; }   // οθόνες plugin: τα 8 knobs
-        if (ctl >= 200 && ctl < 308) return;   // ποτενσιόμετρα και touch του S88: αλλού δεν χρησιμοποιούνται
+        if (ctl >= 200 && ctl < 308)   // ποτενσιόμετρα και touch του S88: στην οθόνη του block, αλλού δεν χρησιμοποιούνται
+        {
+            if (! listOpen && s88BlockOpen()) { if (ctl >= 300) s88BlockTap (ctl - 300, v != 0); else s88BlockKnob (ctl - 200, v); }
+            return;
+        }
         if (! listOpen && s88PlugLayer())
         {
             if (ctl == 100) { s88PageStep (v > 0 ? 1 : -1); return; }                               // περιστροφή encoder = σελίδα
             if (ctl == 28 || ctl == 29) { if (v != 0) s88PageStep (ctl == 29 ? 1 : -1); return; }   // πλήκτρα 28/29 = προηγούμενη/επόμενη σελίδα
             if (ctl == 1) return;
         }
+        if (! listOpen && engine.pendingBlock() >= 0 && (ctl == 100 || (ctl >= 1 && ctl <= 5)))   // περιμένει τα δύο πλήκτρα της ζώνης: πάτημα του encoder = ακύρωση
+        {
+            if (ctl == 1 && v != 0) s88ZoneCancel();
+            return;
+        }
         if (ctl == 100)   // περιστροφή: + = δεξιά
         {
             if (listOpen) list.encoderStep (v > 0 ? 1 : -1);
             else if (s88RingsOpen) orbShapeStep (s88Ring, v > 0 ? 1 : -1);   // Orb Rings: περιστροφή = σχέδιο του επιλεγμένου ring
-            else if (engine.pendingBlock() < 0 && s88BlockVisible())
-            {
-                if (s88AsEdit) { engine.setAsPct (selected, jlimit (0, 100, engine.asPct[(size_t) selected].load() + (v > 0 ? 5 : -5))); saveNow(); refreshAll(); }
-                else if (s88MenuSel == 13 && v > 0 && s88SelectAdjacent (1)) {}
-                else if (s88MenuSel == 0 && v < 0 && s88SelectAdjacent (-1)) {}
-                else s88MenuSel = s88MenuStep (s88MenuSel, v > 0 ? 1 : -1);
-                s88BlockTouch();
-            }   // μενού block: περιστροφή = επόμενο κυκλάκι   // Orb Rings: περιστροφή = άλλο ring, από την πρώτη θέση
+            else if (s88BlockOpen()) s88BlockTurn (v > 0 ? 1 : -1);
             return;
         }
         if (ctl == 17 && ! listOpen) { s88AutoButton (v != 0); return; }   // κουμπί AUTO του S88 (17): αυτοματοποίηση παραμέτρων
@@ -1408,21 +1408,10 @@ private:
                 default: break;
             }
         }
-        if (! listOpen && ! s88RingsOpen && engine.pendingBlock() < 0 && isActive (selected))
+        if (! listOpen && ctl >= 1 && ctl <= 5 && s88BlockOpen())
         {
-            if (s88BlockVisible())
-            {
-                switch (ctl)
-                {
-                    case 1: s88MenuActivate(); s88BlockTouch(); return;
-                    case 2: if (s88MenuSel == 1) s88StepCurve (selected, 1); else if (s88MenuSel == 14) s88MoveStep (1); else if (s88MenuSel == 8) s88StepFollow (selected, 1); else if (s88MenuSel == 9) s88StepScale (1, false); else if (s88MenuSel == 10) s88StepRepeat (selected, 1, false); else if (s88MenuSel == 11) s88StepAs (selected, 1); else if (s88MenuSel == 3 && keyboardView.onSemitone) keyboardView.onSemitone (selected, 1); else if (s88MenuSel == 2 && keyboardView.onTranspose) keyboardView.onTranspose (selected, 1); s88BlockTouch(); return;    // transpose επιλεγμένο: κλίση πάνω = +1 οκτάβα
-                    case 3: if (s88MenuSel == 1) s88StepCurve (selected, -1); else if (s88MenuSel == 14) s88MoveStep (-1); else if (s88MenuSel == 8) s88StepFollow (selected, -1); else if (s88MenuSel == 9) s88StepScale (-1, false); else if (s88MenuSel == 10) s88StepRepeat (selected, -1, false); else if (s88MenuSel == 11) s88StepAs (selected, -1); else if (s88MenuSel == 3 && keyboardView.onSemitone) keyboardView.onSemitone (selected, -1); else if (s88MenuSel == 2 && keyboardView.onTranspose) keyboardView.onTranspose (selected, -1); s88BlockTouch(); return;   // κλίση κάτω = −1 οκτάβα
-                    case 4: s88AsEdit = false; if (s88MenuSel == 0 && s88SelectAdjacent (-1)) { s88BlockTouch(); return; } s88MenuSel = s88MenuStep (s88MenuSel, -1); s88BlockTouch(); return;
-                    case 5: s88AsEdit = false; if (s88MenuSel == 13 && s88SelectAdjacent (1)) { s88BlockTouch(); return; } s88MenuSel = s88MenuStep (s88MenuSel, 1); s88BlockTouch(); return;
-                    default: break;
-                }
-            }
-            else if (ctl == 1) { s88BlockTouch(); return; }   // πάτημα encoder: ανοίγει την οθόνη του block
+            if (ctl == 1) s88BlockPush(); else s88BlockTilt (ctl == 5 ? 1 : ctl == 4 ? -1 : 0, ctl == 2 ? 1 : ctl == 3 ? -1 : 0);
+            return;
         }
         if (s88RingsOpen && ctl >= 35 && ctl <= 38)   // άλλο κουμπί (Block, VST, MIDI FX, FX) κλείνει την οθόνη Orb Rings
         {
@@ -1486,11 +1475,10 @@ private:
 
     // ---- Οθόνες του S88 MK2 (2 × 480×272). Όλες εκτός από το λογότυπο έχουν πάνω μια λεπτή λωρίδα με τις λέξεις των 8 κουμπιών (35–42).
     //  1  λογότυπο: όταν δεν έχει ανοίξει το Flow (στην έναρξη και στο κλείσιμο)
-    //  2  σχέδιο (γεννήτρια Bauhaus + Wada), συνεχόμενο στις δύο οθόνες: το Flow είναι ανοιχτό και δεν υπάρχει ακόμη λούπα
-    //  3  λίστα plugins ανοιχτή: αριστερά «Block n» και μικρογραφία του block, δεξιά τοίχος 3×2 με μικρογραφίες των VST
-    //  4  λούπες: 8 δαχτυλίδια, ένα ανά block (1–8), μόνο στο κάτω μέρος
+    //  2  Block, η βασική: αριστερά όλα τα blocks στα 2 set, δεξιά οι λειτουργίες του επιλεγμένου (ή τι περιμένει η ζώνη)
+    //  3  λίστα plugins ανοιχτή
+    //  4  Orb Rings, και οι οθόνες των plugins (κουμπί PLUG-IN)
     static constexpr int s88StripH = 40;
-    static constexpr int s88WordShift = -15;   // οι λέξεις πιο αριστερά, ώστε να συμπίπτουν με τα πραγματικά κουμπιά
     Image s88Art;                 // το σχέδιο της οθόνης 2 (960 × 246), νέο σε κάθε σύνδεση των οθονών
     uint32 s88SplashUntil = 0;    // μέχρι πότε μένει το λογότυπο μετά τη σύνδεση
 
@@ -1907,20 +1895,27 @@ private:
                       : "Device '" + d->getName() + "': " + String (n) + " input channels, level " + String (roundToInt (engine.audioInPk.load() * 100.0f)) + "%";
     }
 
-    void drawS88Strip (Graphics& g, int screen)
+    void drawS88Strip (Graphics& g, int screen, int active = -1)   // active = το κουμπί της οθόνης που βλέπεις
     {
         static const char* words[8] = { "Block", "VST", "MIDI FX", "FX", "Orb Rings", "", "", "" };
-        g.setColour (Colour (0xff1c1a19).withAlpha (0.75f));   // 75% αδιαφάνεια: το σχέδιο φαίνεται αχνά από πίσω
-        g.fillRect (0, 0, KeyScreens::width, s88StripH);
-        g.setFont (hobby::makeFont (typeface, 22.0f).boldened());
+        g.setColour (Colour (0xff151313));
+        g.fillRect (0, 0, KeyScreens::width, s88StripH - 2);
+        g.setFont (hobby::makeFont (typeface, 20.0f).boldened());
         for (int i = 0; i < 4; ++i)
         {
-            g.setColour (screen * 4 + i == 4 && orbRecArmed && s88Blink ? hobby::kRed : Colour (0xffe8e4e0));   // Rec motion οπλισμένο: η λέξη Orb Rings αναβοσβήνει κόκκινη
-            g.drawText (words[screen * 4 + i], Rectangle<int> (i * 120 + s88WordShift, 0, 120, s88StripH), Justification::centred, false);
-            if (screen * 4 + i == 5 && autoRecBlock >= 0 && s88Blink)   // κουμπί AUTO: γράφονται οι κινήσεις των knobs
+            const int n = screen * 4 + i;
+            if (words[n][0] != 0)
+            {
+                const Rectangle<float> cell ((float) (i * 120 + 4), 5.0f, 112.0f, 28.0f);
+                const bool on = n == active, rec = n == 4 && orbRecArmed && s88Blink;   // Rec motion οπλισμένο: η λέξη Orb Rings αναβοσβήνει κόκκινη
+                g.setColour (on ? blockLight (s88Cursor()) : Colour (0xff1f1d1c)); g.fillRoundedRectangle (cell, 7.0f);
+                g.setColour (rec ? hobby::kRed : on ? Colour (0xff1c1a19) : Colour (0xffb9b3ac));
+                g.drawText (words[n], cell, Justification::centred, false);
+            }
+            if (n == 5 && autoRecBlock >= 0 && s88Blink)   // κουμπί AUTO: γράφονται οι κινήσεις των knobs
             {
                 g.setColour (hobby::kRed);
-                g.fillEllipse ((float) (i * 120 + s88WordShift) + 53.0f, (float) s88StripH * 0.5f - 7.0f, 14.0f, 14.0f);
+                g.fillEllipse ((float) (i * 120) + 53.0f, (float) s88StripH * 0.5f - 8.0f, 14.0f, 14.0f);
             }
         }
     }
@@ -2030,61 +2025,190 @@ private:
     int s88Ring = 0, s88Slot = 0;   // επιλεγμένο ring (0..3) και θέση παραμέτρου (0..3)
     int s88WallTop = 0;   // πρώτη ορατή σειρά του τοίχου
 
-    // ---- Οθόνη του block (S88): αριστερά αριθμός/range/volume/πλήκτρα, δεξιά το μενού του block με 10 κυκλάκια ----
-    int s88MenuSel = 0, s88LastSelKey = -2;
-    // Special block: δεν υπάρχει πια στο S88 (τα set το αντικατέστησαν)· μένει μόνο με ποντίκι στο Flow. Ο κύκλος 6 του μενού παραλείπεται.
-    static constexpr int s88MenuHidden = 6;
-    // σειρά του μενού (και στην οθόνη): ο κύκλος 14 (αλλαγή σειράς block, ••• ) μπαίνει πριν το Delete (13)
-    static constexpr int s88MenuOrder[14] = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 14, 13 };
-    static int s88MenuStep (int sel, int dir)
+    // ---- Οθόνη Block (S88) ----
+    // Αριστερά όλα τα blocks, μία σειρά για κάθε set· δεξιά όλες οι λειτουργίες του επιλεγμένου σε τρεις σειρές.
+    // Τα knobs 6, 7, 8 αλλάζουν τη φωτεινή σειρά, άγγιγμα στο 5ο = επόμενη σειρά. Encoder: περιστροφή = block, πάτημα = ZONE, SWAP, MOVE, DELETE (στα + νέο block).
+    enum { actZone = 0, actSwap, actMove, actDelete };
+    enum { bkHold = 0, bkOct, bkKey, bkFollow, bkLive, bkRepeat, bkCurve, bkScale, bkAssist, bkCount };
+    int s88Act = -1, s88ActBlock = -1;   // -1 = φαίνονται οι λειτουργίες, αλλιώς οι 4 ενέργειες
+    int s88Plus = -1;                    // σε ποια κενή θέση (+) στέκεται ο encoder όταν δεν είναι επιλεγμένο block
+    int s88Row = 0;
+    uint32 s88BlockTapAt = 0, s88RemoveArmUntil = 0;
+    float s88BlockAcc[8] = {};
+    bool s88BlockOpen() { return ! s88RingsOpen && engine.pendingBlock() < 0 && ! s88PlugLayer(); }
+    bool s88SlotUsed (int b) const { return isActive (b) || isEmptyZone (b) || loadingSlots.contains (b); }
+    int s88Cursor() const
     {
-        int pos = 0;
-        for (int k = 0; k < 14; ++k) if (s88MenuOrder[k] == sel) pos = k;
-        return s88MenuOrder[jlimit (0, 13, pos + dir)];
+        if (const int pb = engine.pendingBlock(); pb >= 0) return pb;
+        if (s88SlotUsed (selected)) return selected;
+        const int first = engine.activeSet.load() * flow::setSize;
+        if (s88Plus >= first && s88Plus < first + flow::setSize && ! s88SlotUsed (s88Plus)) return s88Plus;
+        return jmax (first, freeSlot());
     }
-    bool s88AsEdit = false;   // AS: πατημένο encoder → η περιστροφή αλλάζει το ποσοστό ±5%
-    uint32 s88BlockUntil = 0, s88RemoveArmUntil = 0;
-    bool s88BlockVisible() const { return Time::getMillisecondCounter() < s88BlockUntil && isActive (selected); }
-    void s88BlockTouch() { s88BlockUntil = 0xffffffffu; }   // μόνιμη οθόνη: μένει μέχρι να πατηθεί άλλο κουμπί (Orb Rings, VST, MIDI FX, FX…)
-
-    String s88MenuLabel (int i, int b) const
+    void s88GoTo (int slot)
     {
-        const bool armed = Time::getMillisecondCounter() < s88RemoveArmUntil;
-        const int tr = trOctaves (engine.transpose[(size_t) b].load());
-        switch (i)
+        slot = jlimit (0, 2 * flow::setSize - 1, slot);
+        if (slot == s88Cursor()) return;
+        if (const int set = flow::setOfBlock (slot); set != engine.activeSet.load())   // άλλο set: παίζει εκείνο
         {
-            case 0: { const int h = engine.holdMode[(size_t) b].load(); return "Hold " + String::fromUTF8 ("\xc2\xb7 ") + (h == 0 ? "off" : h == 1 ? "LM" : h == 2 ? "LP" : "AL"); }
-            case 1: return "Volume curve " + String::fromUTF8 ("\xc2\xb7 ") + String (engine.curveMode[(size_t) b].load() + 1) + "/" + String (flow::numCurves) + "  (tilt up / down)";
-            case 2: return "Transpose " + String::fromUTF8 ("\xc2\xb7 ") + (tr > 0 ? "+" : "") + String (tr) + "  (tilt up / down)";
-            case 3: return "Semitone " + String::fromUTF8 ("\xc2\xb7 ") + pcName (engine.lo[(size_t) b].load()) + String::fromUTF8 (" \xe2\x86\x92 ") + pcName (engine.lo[(size_t) b].load() + engine.transpose[(size_t) b].load()) + "  (tilt up / down)";
-            case 4: return "Live " + String::fromUTF8 ("\xc2\xb7 ") + (engine.liveSilent[(size_t) b].load() != 0 ? "silent" : "sounding");
-            case 5: return "Change instrument";
-            case 6: return "Special " + String::fromUTF8 ("\xc2\xb7 ") + (engine.isSp (b) ? "on" : "off");
-            case 7: return "Master flow " + String::fromUTF8 ("\xc2\xb7 ") + (engine.mfBlock.load() == b ? "on" : "off");
-            case 8: return "Follow " + String::fromUTF8 ("\xc2\xb7 ") + (engine.followBlock[(size_t) b].load() == 0 ? "off" : engine.followPolyBlock[(size_t) b].load() != 0 ? "poly" : "on") + "  (tilt up / down)";
-            case 9: return "Scale " + String::fromUTF8 ("\xc2\xb7 ") + (engine.followAuto.load() != 0 ? (engine.followAutoFound.load() != 0 ? String ("auto: ") + String (juce::StringArray { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" }[engine.followRoot.load()]) + " " : String ("auto: listening ")) : String()) + (engine.followAuto.load() != 0 && engine.followAutoFound.load() == 0 ? String() : String (engine.followType.load() == 0 ? "major" : "minor")) + "  (all blocks)";
-            case 10: { const int rm = engine.repeatMode[(size_t) b].load(); return "Repeat " + String::fromUTF8 ("\xc2\xb7 ") + (rm == 0 ? "loop" : rm == 1 ? "once" : "hold at end") + "  (tilt up / down)"; }
-            case 11: return engine.isAs (b) ? "Assistant " + String::fromUTF8 ("\xc2\xb7 ") + String ("style ") + String::fromUTF8 ("\xc2\xb7 ") + String (engine.asPct[(size_t) b].load()) + "%" + (s88AsEdit ? "  (rotate: amount, press: done)" : "  (tilt: off / style, press: amount)  key " + noteName (engine.lo[(size_t) b].load())) : String ("Assistant ") + String::fromUTF8 ("\xc2\xb7 ") + "off  (tilt up: style)";
-            case 12: return "Set the zone again";
-            case 14: return "Move block " + String (b + 1) + (s88ShownNumber (b) != b + 1 ? String::fromUTF8 (" \xe2\x86\x92 ") + String (s88ShownNumber (b)) : String()) + (s88PendCount() > 0 ? "  (press = apply " + String (s88PendCount()) + ")" : String ("  (tilt up / down)"));
-            default: return armed ? "Press again to delete" : "Delete block";
+            loopsView.grid.onSet (set);
+            lastSetChange = engine.setChangeCount.load();   // το επιλεγμένο το ορίζουμε εδώ, όχι ο timer
+            flow::flowLog ("set: active set " + String (set + 1) + " (S88 encoder)");
+        }
+        s88Plus = slot;
+        selectBlock (isActive (slot) || isEmptyZone (slot) ? slot : -1);
+    }
+    void s88ActCheck()   // άλλο block: οι ενέργειες κλείνουν και το οπλισμένο DELETE ξεχνιέται· το MOVE μένει, για να δίνεις αριθμούς σε πολλά blocks
+    {
+        if (engine.pendingBlock() < 0 && ! s88SlotUsed (selected)) if (const int c = s88Cursor(); isActive (c)) selectBlock (c);
+        if (s88ActBlock == selected) return;
+        s88ActBlock = selected;
+        if (s88Act != actMove || ! isActive (selected)) s88SetAct (-1);
+        s88RemoveArmUntil = 0; s88BlockTapAt = 0;
+        for (auto& a : s88BlockAcc) a = 0.0f;
+    }
+    void s88SetAct (int a)
+    {
+        if (s88Act == actMove && a != actMove) s88PendReset();   // έφυγες από το MOVE χωρίς πάτημα: οι αριθμοί μένουν όπως ήταν
+        s88Act = a; s88RemoveArmUntil = 0;
+    }
+    void s88BlockTurn (int d)
+    {
+        s88ActCheck();
+        if (s88Act < 0) s88GoTo (s88Cursor() + d);
+        else s88SetAct (jmin (3, s88Act + d));   // πριν από το ZONE: πίσω στις λειτουργίες
+    }
+    void s88BlockTilt (int x, int y)
+    {
+        s88ActCheck();
+        if (s88Act == actMove) { if (y != 0) s88MoveStep (y); else s88SelectAdjacent (x); return; }   // πάνω / κάτω = ο αριθμός, αριστερά / δεξιά = άλλο block
+        if (s88Act >= 0) { if (x != 0) s88BlockTurn (x); return; }
+        if (x != 0) { s88GoTo (s88Cursor() + x); return; }
+        const int c = s88Cursor();
+        s88GoTo (c % flow::setSize + (y > 0 ? 0 : flow::setSize));   // πάνω = SET 1, κάτω = SET 2
+    }
+    void s88BlockPush()
+    {
+        s88ActCheck();
+        if (s88Act >= 0) { s88ActPress(); return; }
+        const int c = s88Cursor();
+        if (loadingSlots.contains (c)) return;
+        if (isActive (c)) s88SetAct (actZone);
+        else if (isEmptyZone (c)) vstTile.triggerClick();   // έχει ζώνη, δεν έχει plugin
+        else startZoneFirst (c);
+    }
+    void s88ZoneCancel()
+    {
+        const int b = engine.pendingBlock();
+        if (b < 0) return;
+        if (engine.zoneSeq[(size_t) b].load() > 0) { engine.zoneFirst[(size_t) b] = 0; engine.zoneState[(size_t) b] = 0; }   // είχε ζώνη: μένει η παλιά
+        else if (isEmptyZone (b) && ! loadingSlots.contains (b)) { engine.clearEmptyZone (b); s88Plus = b; selectBlock (-1); }
+        else return;                                                                                                       // plugin που δεν είχε ποτέ ζώνη: τη χρειάζεται
+        setMessage (gr ("Zone cancelled"));
+        refreshAll();
+    }
+    int s88BlockWhat (int k) const { return k < 5 ? -1 : s88Row * 3 + k - 5; }
+
+    String s88BlockValue (int what, int b) const
+    {
+        const auto i = (size_t) b;
+        const int t = engine.transpose[i].load();
+        switch (what)
+        {
+            case bkHold: { static const char* n[4] = { "Off", "Note", "Chord", "AL" }; return n[jlimit (0, 3, engine.holdMode[i].load())]; }
+            case bkCurve: return String (engine.curveMode[i].load() + 1);
+            case bkOct: return (trOctaves (t) > 0 ? "+" : "") + String (trOctaves (t));
+            case bkKey: return pcName (engine.lo[i].load() + t);
+            case bkFollow: return engine.mfBlock.load() == b ? "Master" : engine.followBlock[i].load() == 0 ? "Off" : engine.followPolyBlock[i].load() != 0 ? "Poly" : "On";
+            case bkLive: return engine.liveSilent[i].load() != 0 ? "Silent" : "On";
+            case bkRepeat: { static const char* n[3] = { "Loop", "Once", "Hold" }; return n[jlimit (0, 2, engine.repeatMode[i].load())]; }
+            case bkAssist: return engine.isAs (b) ? String (engine.asPct[i].load()) + "%" : String ("Off");
+            case bkScale:
+            {
+                const bool autoOn = engine.followAuto.load() != 0;
+                if (autoOn && engine.followAutoFound.load() == 0) return "Auto";
+                static const char* n[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+                const String root (n[((engine.followRoot.load() % 12) + 12) % 12]);
+                return (autoOn ? "Auto " : "") + root + (engine.followType.load() == 0 ? (autoOn ? "" : " maj") : (autoOn ? "m" : " min"));
+            }
+            default: return {};
         }
     }
-    bool s88MenuOn (int i, int b) const
+    bool s88BlockPlain (int what, int b) const   // στην ουδέτερη θέση: γκρίζα τιμή
     {
-        switch (i)
+        const auto i = (size_t) b;
+        switch (what)
         {
-            case 0: return engine.holdMode[(size_t) b].load() != 0;
-            case 2: return engine.transpose[(size_t) b].load() != 0;
-            case 3: return trSemis (engine.transpose[(size_t) b].load()) != 0;
-            case 4: return engine.liveSilent[(size_t) b].load() != 0;
-            case 6: return engine.isSp (b);
-            case 7: return engine.mfBlock.load() == b;
-            case 8: return engine.followBlock[(size_t) b].load() != 0;
-            case 10: return engine.repeatMode[(size_t) b].load() != 0;
-            case 11: return engine.isAs (b);
+            case bkHold: return engine.holdMode[i].load() == 0;
+            case bkOct: return trOctaves (engine.transpose[i].load()) == 0;
+            case bkKey: return trSemis (engine.transpose[i].load()) == 0;
+            case bkFollow: return engine.followBlock[i].load() == 0 && engine.mfBlock.load() != b;
+            case bkAssist: return ! engine.isAs (b);
             default: return false;
         }
+    }
+    void s88BlockStep (int what, int dir)
+    {
+        const int b = selected;
+        if (! isActive (b)) return;
+        const auto i = (size_t) b;
+        switch (what)
+        {
+            case bkHold: engine.holdMode[i] = jlimit (0, jmax (2, engine.holdMode[i].load()), engine.holdMode[i].load() + dir); break;   // Off, LM, LP· το AL έχει δικό του κουμπί
+            case bkCurve: engine.curveMode[i] = jlimit (0, flow::numCurves - 1, engine.curveMode[i].load() + dir); break;
+            case bkOct: if (keyboardView.onTranspose) keyboardView.onTranspose (b, dir); return;
+            case bkKey: if (keyboardView.onSemitone) keyboardView.onSemitone (b, dir); return;
+            case bkFollow:   // Off, On, Poly, Master: το block που ορίζει τις συγχορδίες δεν ακολουθεί ποτέ το ίδιο
+            {
+                const bool master = engine.mfBlock.load() == b;
+                if (master) { if (dir < 0) engine.mfBlock = -1; }
+                else if (dir > 0 && engine.followBlock[i].load() != 0 && engine.followPolyBlock[i].load() != 0) engine.mfBlock = b;
+                else { s88StepFollow (b, dir); return; }
+                break;
+            }
+            case bkLive: engine.liveSilent[i] = dir > 0 ? 0 : 1; break;
+            case bkRepeat: engine.repeatMode[i] = jlimit (0, 2, engine.repeatMode[i].load() + dir); break;
+            case bkAssist:   // Off, 5 % … 100 %
+            {
+                const int pct = engine.isAs (b) ? engine.asPct[i].load() + dir * 5 : dir > 0 ? 5 : 0;
+                if (pct >= 5) engine.setAsPct (b, jmin (100, pct));
+                engine.setAsMode (b, pct >= 5 ? 2 : 0);
+                break;
+            }
+            case bkScale: s88StepScale (dir); return;
+            default: return;
+        }
+        saveNow();
+        refreshAll();
+    }
+    void s88BlockKnob (int k, int d)
+    {
+        s88ActCheck();
+        if (k == 4) s88BlockTapAt = 0;
+        const int what = s88BlockWhat (k);
+        if (what < 0 || s88Act >= 0 || ! isActive (selected)) return;
+        const float thr = what == bkLive ? 128.0f : what == bkKey || what == bkCurve || what == bkOct ? 72.0f : what == bkAssist ? (engine.isAs (selected) ? 32.0f : 128.0f) : 96.0f;   // μονάδες encoder (1024 = μια περιστροφή)
+        auto& a = s88BlockAcc[k];
+        if ((float) d * a < 0.0f) a = 0.0f;   // αλλαγή φοράς: ξεκινάει από την αρχή
+        a += (float) d;
+        const int n = (int) (a / thr);
+        if (n == 0) return;
+        a -= (float) n * thr;
+        for (int i = 0; i < std::abs (n); ++i) s88BlockStep (what, n > 0 ? 1 : -1);
+    }
+    void s88BlockTap (int k, bool down)   // σύντομο άγγιγμα στο 5ο knob, χωρίς να γυρίσει: η επόμενη σειρά (από τις ενέργειες: πίσω στις λειτουργίες)
+    {
+        s88ActCheck();
+        s88BlockAcc[k] = 0.0f;
+        if (k != 4) return;
+        const uint32 now = Time::getMillisecondCounter();
+        if (down) { s88BlockTapAt = jmax ((uint32) 1, now); return; }
+        if (s88BlockTapAt != 0 && now - s88BlockTapAt < 300)
+        {
+            if (s88Act >= 0) s88SetAct (-1); else s88Row = (s88Row + 1) % 3;
+            for (auto& a : s88BlockAcc) a = 0.0f;
+        }
+        s88BlockTapAt = 0;
     }
 
     // Follow ανά block με κλίση: off ← → on ← → poly (χωρίς περιτύλιγμα)
@@ -2100,11 +2224,12 @@ private:
     }
 
     // κλίμακα των λουπών που ηχογραφείς (Auto / Major / Minor): ισχύει για όλα τα blocks
-    void s88StepScale (int dir, bool wrap)
+    void s88StepScale (int dir)
     {
         // καταστάσεις: 0 Auto, 1 major, 2 minor
         const int cur = engine.followAuto.load() != 0 ? 0 : 1 + engine.followType.load();
-        const int n = wrap ? (cur + dir + 3) % 3 : jlimit (0, 2, cur + dir);
+        const int n = jlimit (0, 2, cur + dir);
+        if (n == cur) return;
         engine.followAuto = n == 0 ? 1 : 0;
         if (n == 0) { engine.followAutoFound = 0; engine.keyHist.fill (0.0f); engine.keyHistN = 0.0f; engine.keyHistT = 0.0; }
         else engine.followSetScale (engine.followRoot.load(), n - 1);
@@ -2112,78 +2237,41 @@ private:
         refreshAll();
     }
 
-    // AS (Assistant): κλίση πάνω = rules, κάτω = off (το style έρχεται στο επόμενο build)
-    void s88StepAs (int b, int dir)
+    void s88ActPress()   // πάτημα encoder: η ενέργεια που διάλεξες γυρνώντας τον
     {
-        if (! isActive (b)) return;
-        engine.setAsMode (b, dir > 0 ? 2 : 0);
-        if (! engine.isAs (b)) s88AsEdit = false;
-        saveNow();
-        refreshAll();
-    }
-
-    // τρόπος επανάληψης του επόμενου layer: loop / once / hold at end
-    void s88StepRepeat (int b, int dir, bool wrap)
-    {
-        if (! isActive (b)) return;
-        const int cur = engine.repeatMode[(size_t) b].load();
-        engine.repeatMode[(size_t) b] = wrap ? (cur + dir + 3) % 3 : jlimit (0, 2, cur + dir);
-        saveNow();
-        refreshAll();
-    }
-
-    void s88StepCurve (int b, int dir)
-    {
-        if (! isActive (b)) return;
-        engine.curveMode[(size_t) b] = (engine.curveMode[(size_t) b].load() + dir + flow::numCurves) % flow::numCurves;
-        saveNow();
-        refreshAll();
-    }
-
-    void s88MenuActivate()
-    {
+        s88ActCheck();
         const int b = selected;
         if (! isActive (b)) return;
-        switch (s88MenuSel)
+        switch (s88Act)
         {
-            case 0: if (keyboardView.onHold) keyboardView.onHold (b); break;
-            case 1: engine.curveMode[(size_t) b] = 0; saveNow(); refreshAll(); break;   // πάτημα: πρώτη καμπύλη (+/− με κλίση πάνω/κάτω)
-            case 2: if (keyboardView.onTranspose) keyboardView.onTranspose (b, 0); break;   // πάτημα: transpose στο 0 (+/− με κλίση πάνω/κάτω)
-            case 3: if (keyboardView.onSemitone) keyboardView.onSemitone (b, 0); break;   // πάτημα: ημιτόνια στο 0 (+/− με κλίση πάνω/κάτω)
-            case 4: if (keyboardView.onToggleSilent) keyboardView.onToggleSilent (b); break;
-            case 5: if (keyboardView.onSwapInstrument) keyboardView.onSwapInstrument (b); break;
-            case 6: if (keyboardView.onToggleSpecialBlock) keyboardView.onToggleSpecialBlock (b); break;
-            case 7: if (keyboardView.onToggleMf) keyboardView.onToggleMf (b); break;
-            case 8: if (keyboardView.onToggleFollowBlock) keyboardView.onToggleFollowBlock (b); break;
-            case 9: s88StepScale (1, true); break;   // πάτημα: επόμενη κλίμακα (και με κλίση πάνω/κάτω)
-            case 10: s88StepRepeat (b, 1, true); break;   // πάτημα: επόμενος τρόπος (και με κλίση πάνω/κάτω)
-            case 11:   // πάτημα: αν ο βοηθός είναι off ανοίγει σε rules, αλλιώς μπαίνει/βγαίνει από τη ρύθμιση ποσοστού
-                if (! engine.isAs (b)) { engine.setAsMode (b, 2); saveNow(); refreshAll(); }
-                else s88AsEdit = ! s88AsEdit;
-                break;
-            case 12: if (keyboardView.onRedoZone && ! engine.isAs (b)) keyboardView.onRedoZone (b); break;
-            case 14: s88MoveCommit(); break;   // πάτημα: μετακίνηση αμέσως (αλλιώς γίνεται μόνη της μετά από λίγο)
-            default:
-                if (Time::getMillisecondCounter() < s88RemoveArmUntil) { s88RemoveArmUntil = 0; removeBlock (b); }   // σβήσιμο: δύο πατήματα, όπως στον Mac
+            case actZone: if (keyboardView.onRedoZone && ! engine.isAs (b)) { s88SetAct (-1); keyboardView.onRedoZone (b); } break;
+            case actSwap: s88SetAct (-1); if (keyboardView.onSwapInstrument) keyboardView.onSwapInstrument (b); break;
+            case actMove: s88MoveCommit(); break;
+            case actDelete:
+                if (Time::getMillisecondCounter() < s88RemoveArmUntil) { s88SetAct (-1); removeBlock (b); }   // σβήσιμο: δύο πατήματα, όπως στον Mac
                 else { s88RemoveArmUntil = Time::getMillisecondCounter() + 3000; setMessage (gr ("Press again to delete the block")); }
                 break;
+            default: break;
         }
     }
 
     // ---- Αλλαγή σειράς των blocks (ίδιο set) ----
-    // Σε κάθε block δίνεις με κλίση πάνω/κάτω τον νέο αριθμό του. Ο αριθμός κρατιέται (δεν μετακινείται τίποτα) μέχρι να πατήσεις τον encoder στον κύκλο •••:
+    // Σε κάθε block δίνεις με κλίση πάνω/κάτω τον νέο αριθμό του. Ο αριθμός κρατιέται (δεν μετακινείται τίποτα) μέχρι να πατήσεις τον encoder στο MOVE:
     // τότε γίνονται όλες οι αλλαγές μαζί. Αν ο αριθμός που διάλεξες τον έχει άλλο block, τον παίρνει εκείνο ο δικός σου (αντιμετάθεση, δεν σπρώχνονται τα ενδιάμεσα).
     std::array<int, (size_t) flow::numBlocks> s88Pend = [] { std::array<int, (size_t) flow::numBlocks> a {}; for (int i = 0; i < flow::numBlocks; ++i) a[(size_t) i] = i; return a; }();   // s88Pend[b] = νέα θέση του block που είναι τώρα στη θέση b
     int s88MoveTarget = -1;      // ο αριθμός που πληκτρολογείς τώρα (-1 = κανένας)
+    int s88MoveBlock = 0;        // σε ποιο block τον δίνεις (μένει σωστό κι αν διαλέξεις άλλο πριν κλείσουν τα 0,7 δλ)
     uint32 s88MoveAt = 0;
 
     void s88PendReset() { for (int i = 0; i < flow::numBlocks; ++i) s88Pend[(size_t) i] = i; s88MoveTarget = -1; }
     int s88PendCount() const { int n = 0; for (int i = 0; i < flow::numBlocks; ++i) if (s88Pend[(size_t) i] != i) ++n; return n; }
-    int s88ShownNumber (int b) const { return (s88MoveTarget >= 0 ? s88MoveTarget : s88Pend[(size_t) b]) + 1; }
+    int s88ShownNumber (int b) const { return (s88MoveTarget >= 0 && b == s88MoveBlock ? s88MoveTarget : s88Pend[(size_t) b]) + 1; }
 
     void s88MoveStep (int dir)
     {
         if (! isActive (selected) || pendingLoads > 0) return;   // όσο φορτώνουν τα blocks δεν αλλάζει η σειρά
+        if (s88MoveTarget >= 0 && s88MoveBlock != selected) s88MoveSettle();
+        s88MoveBlock = selected;
         const int setLo = flow::setOfBlock (selected) * flow::setSize, setHi = setLo + flow::setSize - 1;
         const int base = s88MoveTarget >= 0 ? s88MoveTarget : s88Pend[(size_t) selected];
         s88MoveTarget = jlimit (setLo, setHi, base + dir);
@@ -2194,7 +2282,7 @@ private:
     void s88MoveSettle()
     {
         if (s88MoveTarget < 0) return;
-        const int b = selected, want = s88MoveTarget;
+        const int b = s88MoveBlock, want = s88MoveTarget;
         s88MoveTarget = -1;
         if (want == s88Pend[(size_t) b]) return;
         const int setLo = flow::setOfBlock (b) * flow::setSize;
@@ -2204,7 +2292,7 @@ private:
         setMessage (gr ("Block ") + String (b + 1) + String::fromUTF8 (" \xe2\x86\x92 ") + String (want + 1) + gr (". Press to apply all changes"));
     }
 
-    // πάτημα στον κύκλο •••: εφαρμόζονται όλες οι αλλαγές που περιμένουν
+    // πάτημα του encoder στο MOVE: εφαρμόζονται όλες οι αλλαγές που περιμένουν
     void s88MoveCommit()
     {
         s88MoveSettle();
@@ -2280,210 +2368,146 @@ private:
         s88PendReset();
         pendingSelect = movedSelected;
         if (! isActive (selected)) { selected = movedSelected; engine.selectedBlock = movedSelected; }
-        s88MenuSel = 14;
         updateEditor(); refreshAll(); saveNow();
     }
 
+    String s88SlotName (int b)   // το όνομα στο πλακίδιο· ζώνη χωρίς plugin: τα πλήκτρα της
+    {
+        if (loadingSlots.contains (b)) return loadingName[(size_t) b];
+        if (auto* pl = engine.getPlugin (b); pl != nullptr && isActive (b)) return pl->getName();
+        return isEmptyZone (b) && engine.zoneState[(size_t) b].load() == 0 ? s88ZoneText (b) : String();
+    }
+    String s88ZoneText (int b) const { return noteName (engine.lo[(size_t) b].load()) + String::fromUTF8 (" \xe2\x80\x93 ") + noteName (engine.hi[(size_t) b].load()); }
+
     String s88BlockSig()
     {
-        const int b = selected;
-        String pn; bool hasSnap = false;
-        if (auto* pl = engine.getPlugin (b)) { pn = pl->getName(); hasSnap = thumbFor (pn).isValid(); }
-        String s = "B" + String (b) + "," + String (s88MenuSel) + "," + String (engine.lo[(size_t) b].load()) + "," + String (engine.hi[(size_t) b].load()) + ","
-                   + String ((int) (engine.volPos[(size_t) b].load() * 200.0f)) + "," + pn + "," + String ((int) hasSnap) + ",";
-        for (int i = 0; i < 15; ++i) s += s88MenuLabel (i, b) + "|";
-        s += String (s88MoveTarget) + "/" + String (s88Pend[(size_t) b]) + "/" + String (s88PendCount());
-        s += String (engine.asPct[(size_t) b].load()) + (engine.isAs (b) ? "A" : "a") + (s88AsEdit ? "e" : "");
-        return s;
+        s88ActCheck();
+        const int c = s88Cursor();
+        String s = "B" + String (c) + "," + String (engine.activeSet.load()) + "," + String (s88Act) + "," + String (s88Row) + "," + String (engine.pendingBlock()) + "," + String (engine.zoneState[(size_t) c].load()) + "," + String (engine.zoneFirst[(size_t) c].load())
+                   + "," + String ((int) s88Blink) + String ((int) (Time::getMillisecondCounter() < s88RemoveArmUntil)) + "|";
+        for (int b = 0; b < 2 * flow::setSize; ++b) s += s88SlotName (b) + String ((int) s88SlotUsed (b)) + String ((int) loadingSlots.contains (b)) + String (s88ShownNumber (b)) + "|";
+        if (isActive (c)) for (int i = 0; i < bkCount; ++i) s += s88BlockValue (i, c) + (s88BlockPlain (i, c) ? "-|" : "|");
+        return s + String (s88PendCount());
     }
 
     void drawS88Block (Graphics& gl, Graphics& gRt)
     {
-        drawS88DimArt (gl, gRt);
-        const int b = jlimit (0, flow::numBlocks - 1, selected);
-        const Colour bcol = blockLight (b), white (0xffffffff);
-        // ---- αριστερά: μεγάλο snapshot του VST, αριθμός πάνω αριστερά, range (κάτω νότα από πάνω, πάνω νότα από κάτω) πάνω δεξιά, γραμμή έντασης κάτω ----
-        {
-            const Rectangle<float> tr (100.0f, 50.0f, 280.0f, 187.0f);
-            Path clip; clip.addRoundedRectangle (tr, 10.0f);
-            gl.saveState(); gl.reduceClipRegion (clip, AffineTransform());
-            gl.setColour (Colour (0xff3a3430)); gl.fillRect (tr);
-            Image snap;
-            if (auto* pl = engine.getPlugin (b)) snap = thumbFor (pl->getName());
-            if (snap.isValid()) { gl.setColour (Colours::white); gl.setImageResamplingQuality (Graphics::highResamplingQuality); gl.drawImage (snap, tr, RectanglePlacement::centred); }
-            gl.restoreState();
-        }
-        gl.setColour (bcol); gl.fillEllipse (26.0f, 54.0f, 44.0f, 44.0f);
-        gl.setColour (Colour (0xff1c1a19)); gl.setFont (hobby::makeFont (typeface, 26.0f).boldened());
-        gl.drawText (String (s88ShownNumber (b)), Rectangle<float> (26.0f, 54.0f, 44.0f, 44.0f), Justification::centred, false);
-        const int lo = engine.lo[(size_t) b].load(), hi = engine.hi[(size_t) b].load();
-        gl.setColour (white); gl.setFont (hobby::makeFont (typeface, 26.0f).boldened());
-        if (engine.isAs (b))
-        {
-            gl.drawText ("AS", Rectangle<float> (380.0f, 50.0f, 74.0f, 32.0f), Justification::centredRight, false);
-            gl.drawText (String (engine.asPct[(size_t) b].load()) + "%", Rectangle<float> (380.0f, 86.0f, 74.0f, 32.0f), Justification::centredRight, false);
-        }
-        else
-        {
-            gl.drawText (noteName (lo), Rectangle<float> (380.0f, 50.0f, 74.0f, 32.0f), Justification::centredRight, false);
-            gl.drawText (noteName (hi), Rectangle<float> (380.0f, 86.0f, 74.0f, 32.0f), Justification::centredRight, false);
-        }
-        const float kx0 = 28.0f, kw = 424.0f;
-        gl.setColour (Colour (0xff3a3430)); gl.fillRoundedRectangle (kx0, 252.0f, kw, 6.0f, 3.0f);
-        gl.setColour (Colour (0xffe8b94a)); gl.fillRoundedRectangle (kx0, 252.0f, jmax (6.0f, kw * jlimit (0.0f, 1.0f, engine.volPos[(size_t) b].load())), 6.0f, 3.0f);   // γραμμή volume: κινείται με το πετάλι
+        const int c = s88Cursor(), pb = engine.pendingBlock();
+        const Colour bcol = blockLight (c), white (0xffffffff), ink (0xff1c1a19), txt (0xffe8e4e0), lab (0xffb9b3ac), dim (0xff77716a), box (0xff1f1d1c), yellow (0xffe8b94a);
+        auto font = [this] (float size) { return hobby::makeFont (typeface, size).boldened(); };
+        gl.fillAll (Colours::black); gRt.fillAll (Colours::black);
 
-
-        // ---- δεξιά: 10 κυκλάκια, 5×2 ----
-        const float D = 54.0f, gap = 8.0f, gx = 14.0f + (452.0f - (7.0f * D + 6.0f * gap)) * 0.5f;
-        for (int k = 0; k < 14; ++k)
+        // ---- αριστερά: όλα τα blocks, μία σειρά για κάθε set ----
+        for (int b = 0; b < 2 * flow::setSize; ++b)
         {
-            const int i = s88MenuOrder[k];   // Special block (6): όχι στο S88
-            const float cx = gx + (float) (k < 7 ? k : k - 7) * (D + gap), cy = 62.0f + (float) (k < 7 ? 0 : 1) * (D + 12.0f);
-            gRt.setColour (Colours::black); gRt.fillEllipse (cx, cy, D, D);
-            if (s88MenuOn (i, b)) { gRt.setColour (bcol); gRt.drawEllipse (cx + 1.5f, cy + 1.5f, D - 3.0f, D - 3.0f, 3.0f); }
-            if (i == s88MenuSel) { gRt.setColour (white); gRt.drawEllipse (cx - 3.0f, cy - 3.0f, D + 6.0f, D + 6.0f, 3.0f); }
-            gRt.setColour (white);
-            const Rectangle<float> r (cx, cy, D, D);
-            const int h = engine.holdMode[(size_t) b].load(), tr = trOctaves (engine.transpose[(size_t) b].load());
-            gRt.setFont (hobby::makeFont (typeface, 22.0f).boldened());
-            switch (i)
+            const int set = flow::setOfBlock (b), i = b % flow::setSize;
+            const bool on = set == engine.activeSet.load(), used = s88SlotUsed (b);
+            const float x = 4.0f + (float) i * 79.6f, y = 44.0f + (float) set * 112.0f;
+            if (i == 0) { gl.setColour (on ? txt : Colour (0xff5a544e)); gl.setFont (font (18.0f)); gl.drawText ("SET " + String (set + 1), Rectangle<float> (6.0f, y, 120.0f, 18.0f), Justification::centredLeft, false); }
+            const Rectangle<float> r (x, y + 20.0f, 74.0f, 86.0f);
+            gl.setColour (used ? box : Colour (0xff121110)); gl.fillRoundedRectangle (r, 9.0f);
+            if (b == c) { gl.setColour (white); gl.drawRoundedRectangle (r.reduced (1.5f), 8.0f, 3.0f); }
+            if (! used)
             {
-                case 0: gRt.drawText (h == 1 ? "LM" : h == 2 ? "LP" : h >= 3 ? "AL" : "H", r, Justification::centred, false); break;
-                case 1:   // η καμπύλη έντασης του block, όπως είναι τώρα
-                {
-                    const int cm = engine.curveMode[(size_t) b].load();
-                    Path cp;
-                    for (int k = 0; k <= 24; ++k)
-                    {
-                        const float xx = (float) k / 24.0f;
-                        const float px = cx + 16.0f + xx * (D - 32.0f), py = cy + D - 16.0f - flow::curveGain (cm, xx) * (D - 32.0f);
-                        if (k == 0) cp.startNewSubPath (px, py); else cp.lineTo (px, py);
-                    }
-                    gRt.strokePath (cp, PathStrokeType (3.0f));
-                    break;
-                }
-                case 2: gRt.drawText (tr > 0 ? "+" + String (tr) : String (tr), r, Justification::centred, false); break;
-                case 3: gRt.drawText (pcName (engine.lo[(size_t) b].load() + engine.transpose[(size_t) b].load()), r, Justification::centred, false); break;
-                case 4:
-                    gRt.drawText (String::fromUTF8 ("\xe2\x99\xaa"), r, Justification::centred, false);
-                    if (engine.liveSilent[(size_t) b].load() != 0) gRt.drawLine (cx + 16.0f, cy + D - 16.0f, cx + D - 16.0f, cy + 16.0f, 3.0f);
-                    break;
-                case 5: gRt.drawText (String::fromUTF8 ("\xe2\x87\x84"), r, Justification::centred, false); break;
-                case 6: gRt.drawText ("SP", r, Justification::centred, false); break;
-                case 7: gRt.drawText ("MF", r, Justification::centred, false); break;
-                case 8: gRt.drawText ("f", r, Justification::centred, false); break;
-                case 9:   // κλίμακα: τρίγωνο = major, παύλα = minor, τελεία = αυτόματη
-                {
-                    const int ft = engine.followType.load();
-                    const float mx = cx + D * 0.5f, my = cy + D * 0.5f;
-                    if (ft == 0) { Path tri; tri.addTriangle (mx, my - 12.0f, mx - 12.0f, my + 9.0f, mx + 12.0f, my + 9.0f); gRt.strokePath (tri, PathStrokeType (3.0f)); }
-                    else gRt.drawLine (mx - 13.0f, my, mx + 13.0f, my, 3.5f);
-                    if (engine.followAuto.load() != 0) gRt.fillEllipse (cx + D - 16.0f, cy + 8.0f, 7.0f, 7.0f);   // τελεία = αυτόματη εύρεση
-                    break;
-                }
-                case 10:   // Repeat: ∞ = loop, →| = once, →‖ = hold at end
-                {
-                    const int rm = engine.repeatMode[(size_t) b].load();
-                    const float mx = cx + D * 0.5f, my = cy + D * 0.5f;
-                    if (rm == 0) gRt.drawText (String::fromUTF8 ("\xe2\x88\x9e"), r, Justification::centred, false);
-                    else
-                    {
-                        const float x0 = rm == 1 ? mx - 15.0f : mx - 18.0f, x1 = rm == 1 ? mx + 8.0f : mx + 2.0f;
-                        gRt.drawLine (x0, my, x1, my, 3.0f);
-                        Path ar; ar.addTriangle (x1, my - 6.0f, x1 + 7.0f, my, x1, my + 6.0f); gRt.fillPath (ar);
-                        if (rm == 1) gRt.drawLine (mx + 19.0f, my - 10.0f, mx + 19.0f, my + 10.0f, 3.0f);
-                        else { gRt.drawLine (mx + 14.0f, my - 10.0f, mx + 14.0f, my + 10.0f, 3.0f); gRt.drawLine (mx + 20.0f, my - 10.0f, mx + 20.0f, my + 10.0f, 3.0f); }
-                    }
-                    break;
-                }
-                case 11:
-                    gRt.drawText ("AS", r, Justification::centred, false);
-                    if (engine.asMode[(size_t) b].load() == 3)   // orch: τρεις παύλες (κρατημένες νότες) κάτω από το AS
-                        for (int k = 0; k < 3; ++k) gRt.drawLine (cx + 15.0f + (float) k * 9.0f, cy + D - 11.0f, cx + 15.0f + (float) k * 9.0f + 6.0f, cy + D - 11.0f, 2.5f);
-                    if (engine.asMode[(size_t) b].load() == 2)   // style: κυματιστή γραμμή κάτω από το AS
-                    {
-                        Path wv;
-                        for (int k = 0; k <= 20; ++k) { const float px = cx + 14.0f + (float) k / 20.0f * (D - 28.0f), py = cy + D - 11.0f + 3.0f * std::sin ((float) k / 20.0f * 9.42f); if (k == 0) wv.startNewSubPath (px, py); else wv.lineTo (px, py); }
-                        gRt.strokePath (wv, PathStrokeType (2.0f));
-                    }
-                    break;
-                case 12: gRt.drawText (String::fromUTF8 ("\xe2\x9f\xb2"), r, Justification::centred, false); break;
-                case 14:   // αλλαγή σειράς: τρεις τελείες· όσο αλλάζει ο αριθμός, δείχνει τη νέα θέση
-                    if (s88ShownNumber (b) != b + 1) gRt.drawText (String (s88ShownNumber (b)), r, Justification::centred, false);
-                    else for (int dd = -1; dd <= 1; ++dd) gRt.fillEllipse (cx + D * 0.5f + (float) dd * 12.0f - 3.5f, cy + D * 0.5f - 3.5f, 7.0f, 7.0f);
-                    break;
-                default:
-                    gRt.setColour (Time::getMillisecondCounter() < s88RemoveArmUntil ? hobby::kRed : white);
-                    gRt.drawLine (cx + 18.0f, cy + 18.0f, cx + D - 18.0f, cy + D - 18.0f, 3.0f);
-                    gRt.drawLine (cx + 18.0f, cy + D - 18.0f, cx + D - 18.0f, cy + 18.0f, 3.0f);
-                    break;
+                gl.setColour (b == c ? white : Colour (0xff3a3632));
+                gl.fillRect (r.getCentreX() - 7.0f, r.getCentreY() - 1.5f, 14.0f, 3.0f); gl.fillRect (r.getCentreX() - 1.5f, r.getCentreY() - 7.0f, 3.0f, 14.0f);
+                continue;
             }
-        }
-        gRt.setColour (white); gRt.setFont (hobby::makeFont (typeface, 18.0f).boldened());
-        gRt.drawText (s88MenuLabel (s88MenuSel, b), Rectangle<float> (14.0f, 222.0f, 452.0f, 28.0f), Justification::centred, false);
-    }
-
-    // Set zone (και «ζώνη ορισμένη, χωρίς VST ακόμη»): φόντο 75% σκούρο με κόκκο. Αριστερά κάτω «Block n» και η επόμενη ενέργεια, κάτω δεξιά το snapshot του VST όσο φορτώνει.
-    // Δεξιά: κλαβιέ 2 οκτάβων (ίδιο ύψος με το snapshot), το range ακριβώς από πάνω δεξιά. Το παράθυρο ακολουθεί τα πλήκτρα που πατάς.
-    void drawS88SetZone (Graphics& gl, Graphics& gRt)
-    {
-        drawS88DimArt (gl, gRt);
-        const int pb = engine.pendingBlock();
-        const int b = jlimit (0, flow::numBlocks - 1, pb >= 0 ? pb : selected);
-        const bool done = pb < 0;   // η ζώνη έχει οριστεί, το block δεν έχει ακόμη plugin
-        const int first = (! done && engine.zoneState[(size_t) b].load() == 2) ? engine.zoneFirst[(size_t) b].load() : -1;
-        const int lo = engine.lo[(size_t) b].load(), hi = engine.hi[(size_t) b].load();
-        const bool loading = loadingSlots.contains (b);
-        const Colour bcol = blockLight (b), white (0xffffffff);
-
-        gl.setColour (bcol); gl.setFont (hobby::makeFont (typeface, 32.0f).boldened());
-        gl.drawText ("Block " + String (b + 1), Rectangle<float> (18.0f, 182.0f, 220.0f, 40.0f), Justification::centredLeft, false);
-        const String line2 = loading ? String() : done ? String ("Choose a VST") : String ("Set the zone");
-        gl.setColour (white); gl.setFont (hobby::makeFont (typeface, 22.0f).boldened());
-        gl.drawText (line2, Rectangle<float> (18.0f, 222.0f, 220.0f, 30.0f), Justification::centredLeft, false);
-        if (loading)   // snapshot του VST: η πάνω αριστερή γωνία στο κέντρο της οθόνης
-        {
-            const Rectangle<float> tr (240.0f, 136.0f, 226.0f, 122.0f);
-            Path clip; clip.addRoundedRectangle (tr, 10.0f);
-            gl.saveState(); gl.reduceClipRegion (clip, AffineTransform());
-            Image im = thumbFor (loadingName[(size_t) b]);
-            gl.setColour (Colour (0xff3a3430)); gl.fillRect (tr);
-            if (im.isValid()) { gl.setColour (Colours::white); gl.setImageResamplingQuality (Graphics::highResamplingQuality); gl.drawImage (im, tr, RectanglePlacement::centred); }
-            gl.restoreState();
+            const Colour k = blockLight (b);
+            gl.setColour (on ? k : k.withMultipliedBrightness (0.5f)); gl.fillEllipse (r.getCentreX() - 16.0f, y + 28.0f, 32.0f, 32.0f);
+            gl.setColour (ink); gl.setFont (font (23.0f)); gl.drawText (String (s88ShownNumber (b)), Rectangle<float> (r.getCentreX() - 16.0f, y + 28.0f, 32.0f, 32.0f), Justification::centred, false);
+            gl.setColour (on ? txt : dim); gl.setFont (font (17.0f)); gl.drawFittedText (s88SlotName (b), r.withTrimmedTop (43.0f).reduced (4.0f, 2.0f).toNearestInt(), Justification::centred, 2, 0.6f);
         }
 
-        // δεξιά: παράθυρο 2 οκτάβων (14 λευκά), ευθυγραμμισμένο σε ντο
-        const int anchor = done ? lo : (first >= 0 ? first : 60);
-        int start = (anchor / 12) * 12;
-        if (done && hi > start + 23) start = jmax (start, (hi / 12 - 1) * 12);   // μεγάλη ζώνη: δείχνει το άκρο της (το range από πάνω δείχνει όλη τη ζώνη)
-        start = jlimit (12, 84, start);
-        const float kx0 = 34.0f, ww = 412.0f / 14.0f, ky = 136.0f, kh = 122.0f;
-        auto inZone = [&] (int n) { return (done && n >= lo && n <= hi) || n == first; };
-        int wi = 0;
-        std::array<int, 24> whiteIx {};
-        for (int n = start; n < start + 24; ++n)
+        // ---- δεξιά, χωρίς έτοιμο block: τι περιμένει ----
+        if (pb >= 0 || ! isActive (c))
         {
-            whiteIx[(size_t) (n - start)] = wi;
-            if (flow::isBlackKey (n)) continue;
-            if (n >= flow::lowestNote && n <= flow::highestNote)
+            const Rectangle<float> r (4.0f, 46.0f, 472.0f, 218.0f);
+            gRt.setColour (box); gRt.fillRoundedRectangle (r, 10.0f);
+            const bool loading = loadingSlots.contains (c), second = pb >= 0 && engine.zoneState[(size_t) c].load() == 2;
+            const String big = loading ? loadingName[(size_t) c] : pb >= 0 ? (second ? noteName (engine.zoneFirst[(size_t) c].load()) + String::fromUTF8 (" \xe2\x80\x93") : String()) : isEmptyZone (c) ? s88ZoneText (c) : String();
+            const String line = loading ? String ("LOADING") : pb >= 0 ? (second ? "LAST KEY" : "FIRST KEY") : isEmptyZone (c) ? "CHOOSE A VST" : "NEW BLOCK";
+            if (big.isNotEmpty())
             {
-                gRt.setColour (inZone (n) ? bcol : Colour (0xfff0ece6));
-                gRt.fillRect (kx0 + (float) wi * ww, ky, ww - 2.0f, kh);
+                gRt.setColour (bcol); gRt.setFont (font (64.0f)); gRt.drawFittedText (big, Rectangle<int> (20, 72, 440, 76), Justification::centred, 1, 0.4f);
+                gRt.setColour (loading ? dim : white); gRt.setFont (font (30.0f)); gRt.drawText (line, Rectangle<float> (4.0f, 158.0f, 472.0f, 36.0f), Justification::centred, false);
             }
-            ++wi;
-        }
-        for (int n = start; n < start + 24; ++n)
-            if (flow::isBlackKey (n) && n >= flow::lowestNote && n <= flow::highestNote)
+            else { gRt.setColour (white); gRt.setFont (font (46.0f)); gRt.drawText (line, Rectangle<float> (4.0f, 104.0f, 472.0f, 60.0f), Justification::centred, false); }
+            if (pb >= 0 && ! loading)   // πάτημα του encoder
             {
-                const float x = kx0 + (float) whiteIx[(size_t) (n - start)] * ww;   // το μαύρο μπαίνει στο όριο ανάμεσα στο προηγούμενο και το επόμενο λευκό
-                gRt.setColour (inZone (n) ? bcol.darker (0.45f) : Colour (0xff15130f));
-                gRt.fillRect (x - ww * 0.3f, ky, ww * 0.6f, kh * 0.62f);
+                gRt.setColour (dim); gRt.drawLine (192.0f, 228.0f, 204.0f, 240.0f, 3.0f); gRt.drawLine (192.0f, 240.0f, 204.0f, 228.0f, 3.0f);
+                gRt.setFont (font (20.0f)); gRt.drawText ("CANCEL", Rectangle<float> (214.0f, 222.0f, 100.0f, 24.0f), Justification::centredLeft, false);
             }
-        if (done || first >= 0)
+            return;
+        }
+
+        // ---- δεξιά: οι 4 ενέργειες ----
+        if (s88Act >= 0)
         {
-            gRt.setColour (white); gRt.setFont (hobby::makeFont (typeface, 34.0f).boldened());
-            gRt.drawText (done ? noteName (lo) + String::fromUTF8 (" \xe2\x80\x93 ") + noteName (hi) : noteName (first) + String::fromUTF8 (" \xe2\x80\x93"),
-                          Rectangle<float> (150.0f, ky - 50.0f, 296.0f, 42.0f), Justification::centredRight, false);
+            const bool armed = Time::getMillisecondCounter() < s88RemoveArmUntil;
+            static const char* acts[4] = { "ZONE", "SWAP", "MOVE", "DELETE" };
+            for (int i = 0; i < 4; ++i)
+            {
+                const Rectangle<float> r (4.0f + (float) i * 120.0f, 46.0f, 112.0f, 218.0f);
+                const bool on = s88Act == i, off = i == actZone && engine.isAs (c), red = i == actDelete && armed;
+                const Colour k = red ? hobby::kRed : off ? dim.withAlpha (0.4f) : on ? white : dim;
+                const float cx = r.getCentreX(), cy = 135.0f;
+                gRt.setColour (box); gRt.fillRoundedRectangle (r, 10.0f);
+                gRt.setColour (k);
+                if (on) gRt.drawRoundedRectangle (r.reduced (1.5f), 9.0f, 3.0f);
+                String label (acts[i]);
+                if (i == actZone) { gRt.fillRect (cx - 28.0f, cy - 14.0f, 4.0f, 28.0f); gRt.fillRect (cx + 24.0f, cy - 14.0f, 4.0f, 28.0f); gRt.fillRect (cx - 26.0f, cy - 2.0f, 52.0f, 4.0f); }
+                else if (i == actSwap)
+                    for (float s : { 1.0f, -1.0f })
+                    {
+                        const float y = cy - 9.0f * s;
+                        gRt.drawLine (cx - 20.0f * s, y, cx + 14.0f * s, y, 4.0f);
+                        Path a; a.addTriangle (cx + 26.0f * s, y, cx + 12.0f * s, y - 9.0f, cx + 12.0f * s, y + 9.0f); gRt.fillPath (a);
+                    }
+                else if (i == actMove)
+                {
+                    if (s88ShownNumber (c) != c + 1) { gRt.setColour (bcol); gRt.setFont (font (34.0f)); gRt.drawText (String (c + 1) + String::fromUTF8 (" \xe2\x86\x92 ") + String (s88ShownNumber (c)), r.withY (cy - 22.0f).withHeight (44.0f), Justification::centred, false); gRt.setColour (k); }
+                    else for (float d : { -18.0f, 0.0f, 18.0f }) gRt.fillEllipse (cx + d - 5.0f, cy - 5.0f, 10.0f, 10.0f);
+                    if (on)   // κλίση πάνω / κάτω = ο αριθμός
+                        for (float s : { -1.0f, 1.0f }) { Path a; a.addTriangle (cx, cy + s * 48.0f, cx - 9.0f, cy + s * 38.0f, cx + 9.0f, cy + s * 38.0f); gRt.fillPath (a); }
+                    if (on && (s88PendCount() > 0 || s88ShownNumber (c) != c + 1)) label = "APPLY";
+                }
+                else
+                {
+                    gRt.drawLine (cx - 13.0f, cy - 13.0f, cx + 13.0f, cy + 13.0f, 4.0f); gRt.drawLine (cx - 13.0f, cy + 13.0f, cx + 13.0f, cy - 13.0f, 4.0f);
+                    if (armed) label = "AGAIN";
+                }
+                gRt.setFont (font (22.0f)); gRt.drawText (label, r.withY (218.0f).withHeight (28.0f), Justification::centred, false);
+            }
+            return;
+        }
+
+        // ---- δεξιά: όλες οι λειτουργίες· πάνω από το 5ο knob το βελάκι με τις 3 σειρές ----
+        gRt.setColour (box); gRt.fillRoundedRectangle (4.0f, 46.0f, 112.0f, 218.0f, 10.0f);
+        {
+            Path p;
+            for (float a : { 42.0f, 58.0f }) { p.startNewSubPath (a, 104.0f); p.lineTo (a + 12.0f, 117.0f); p.lineTo (a, 130.0f); }
+            gRt.setColour (yellow); gRt.strokePath (p, PathStrokeType (5.0f));
+            for (int r = 0; r < 3; ++r) { gRt.setColour (r == s88Row ? yellow : Colour (0xff4a4540)); gRt.fillEllipse (54.0f, 166.0f + (float) r * 22.0f, 12.0f, 12.0f); }
+        }
+        static const char* names[bkCount] = { "HOLD", "OCTAVE", "KEY", "FOLLOW", "LIVE", "REPEAT", "CURVE", "SCALE", "ASSIST" };
+        for (int i = 0; i < bkCount; ++i)
+        {
+            const bool on = i / 3 == s88Row;
+            const Rectangle<float> r (124.0f + (float) (i % 3) * 120.0f, 46.0f + (float) (i / 3) * 74.0f, 112.0f, 70.0f);
+            gRt.setColour (on ? Colour (0xff2b2826) : Colour (0xff131211)); gRt.fillRoundedRectangle (r, 9.0f);
+            gRt.setColour (on ? lab : Colour (0xff5f5953)); gRt.setFont (font (18.0f)); gRt.drawText (names[i], r.withHeight (22.0f).translated (0.0f, 8.0f), Justification::centred, false);
+            gRt.setColour (! on ? Colour (0xff6b655e) : s88BlockPlain (i, c) ? Colour (0xffa59f97) : bcol); gRt.setFont (font (on ? 31.0f : 25.0f));
+            auto v = r.withTrimmedTop (30.0f).reduced (6.0f, 0.0f).translated (0.0f, -3.0f);
+            if (i == bkCurve)   // το σχήμα της καμπύλης δίπλα στον αριθμό
+            {
+                Path p;
+                const int cm = engine.curveMode[(size_t) c].load();
+                for (int q = 0; q <= 16; ++q) { const float x = (float) q / 16.0f, px = r.getX() + 26.0f + x * 30.0f, py = r.getBottom() - 11.0f - flow::curveGain (cm, x) * 24.0f; if (q == 0) p.startNewSubPath (px, py); else p.lineTo (px, py); }
+                gRt.strokePath (p, PathStrokeType (on ? 3.5f : 3.0f));
+                v = v.withTrimmedLeft (58.0f).withTrimmedRight (8.0f);
+            }
+            gRt.drawFittedText (s88BlockValue (i, c), v.toNearestInt(), Justification::centred, 1, 0.5f);
         }
     }
 
@@ -2587,10 +2611,6 @@ private:
         const bool open = list.isVisible();
         list.alwaysShowSel = true;
         s88Blink = (orbRecArmed || autoRecBlock >= 0) && ((Time::getMillisecondCounter() / 400) & 1) != 0;
-        {   // όταν αλλάζει το επιλεγμένο block (π.χ. παίζοντας) ή φορτώνεται plugin, η οθόνη του block εμφανίζεται για λίγο
-            const int selKey = selected * 2 + (isActive (selected) ? 1 : 0);
-            if (selKey != s88LastSelKey) { s88LastSelKey = selKey; if (isActive (selected)) s88BlockTouch(); }
-        }
         const bool splash = Time::getMillisecondCounter() < s88SplashUntil;
         std::vector<int> vis; int cols = 1, rows = 1;
         if (open)
@@ -2605,42 +2625,23 @@ private:
             if (s88Sig == "LOGO") return;
             s88Sig = "LOGO";
         }
-        else if (engine.pendingBlock() >= 0)   // το block περιμένει ζώνη (zones first ή μετά από φόρτωση plugin)
-        {
-            const int zb = engine.pendingBlock();
-            const String sig = "Z" + String (zb) + "," + String (engine.zoneState[(size_t) zb].load()) + "," + String (engine.zoneFirst[(size_t) zb].load()) + "," + String ((int) s88Blink) + "," + String ((int) loadingSlots.contains (zb));
-            if (sig == s88Sig) return;
-            s88Sig = sig;
-        }
-        else if (s88RingsOpen)
+        else if (s88RingsOpen && engine.pendingBlock() < 0)
         {
             const String sig = s88RingsSig();
             if (sig == s88Sig) return;
             s88Sig = sig;
         }
-        else if (isEmptyZone (selected))   // ζώνη ορισμένη, χωρίς plugin ακόμη: μένουμε στην οθόνη του block (όχι στο άδειο σχέδιο)
-        {
-            const String sig = "Z" + String (selected) + ",done," + String (engine.lo[(size_t) selected].load()) + "," + String (engine.hi[(size_t) selected].load()) + "," + String ((int) loadingSlots.contains (selected));
-            if (sig == s88Sig) return;
-            s88Sig = sig;
-        }
-        else if (s88PlugLayer())
+        else if (engine.pendingBlock() < 0 && s88PlugLayer())
         {
             const String sig = s88PlugSig();
             if (sig == s88Sig) return;
             s88Sig = sig;
         }
-        else if (s88BlockVisible())
+        else   // η βασική οθόνη: όλα τα blocks
         {
             const String sig = s88BlockSig();
             if (sig == s88Sig) return;
             s88Sig = sig;
-        }
-        else
-        {
-            const String sg = "ART" + String ((int) s88Blink);
-            if (s88Sig == sg) return;
-            s88Sig = sg;
         }
 
         const Colour bg (0xff000000), thumbBg (0xff3a3430), white (0xfff3f4f6), grey (0xffb7bbc6), dim (0xff6a6c73);
@@ -2651,9 +2652,7 @@ private:
         if (! open && splash) drawS88Logo (gl, gRt);
         else
         {
-            if (! open && s88Sig.startsWith ("ART")) drawS88Art (gl, gRt);
             if (! open && s88Sig.startsWith ("O")) drawS88OrbRings (gl, gRt);
-            if (! open && s88Sig.startsWith ("Z")) drawS88SetZone (gl, gRt);
             if (! open && s88Sig.startsWith ("PLG")) drawS88Plug (gl, gRt);
             if (! open && s88Sig.startsWith ("B")) drawS88Block (gl, gRt);
             if (open)
@@ -2676,7 +2675,11 @@ private:
                 }
             }
             if (! open && s88Sig.startsWith ("PLG") && s88PlugLayer()) { drawS88PlugTabs (gl, 0); drawS88PlugTabs (gRt, 1); }
-            else { drawS88Strip (gl, 0); drawS88Strip (gRt, 1); }
+            else
+            {
+                const int tab = open ? -1 : s88Sig.startsWith ("O") ? 4 : s88Sig.startsWith ("B") ? 0 : -1;
+                drawS88Strip (gl, 0, tab); drawS88Strip (gRt, 1, tab);
+            }
         }
         std::vector<uint8_t> buf;
         toBgr565 (L, buf); keyScreens.submit (0, buf.data());
@@ -3901,10 +3904,10 @@ private:
     bool isEmptyZone (int b) const { return b >= 0 && b < flow::numBlocks && engine.emptyZone[(size_t) b].load() != 0; }
 
     // zones first: το Block ετοιμάζει ένα νέο block που περιμένει ζώνη (πρώτο και τελευταίο πλήκτρο), χωρίς plugin
-    void startZoneFirst()
+    void startZoneFirst (int want = -1)   // want = συγκεκριμένη κενή θέση (S88), αλλιώς η πρώτη ελεύθερη του set
     {
         if (engine.pendingBlock() >= 0) { setMessage (gr ("Set the zone: press the first and the last key")); return; }
-        const int slot = freeSlot();
+        const int slot = want >= 0 ? want : freeSlot();
         if (slot < 0) { setMessage (gr ("No free block in this set (maximum 6).")); return; }
         engine.reserveZone (slot);
         selected = slot;
@@ -6062,7 +6065,7 @@ private:
     {
         if (s88MoveTarget >= 0)   // αλλαγή σειράς block: ακυρώνεται αν φύγεις από τον κύκλο, αλλιώς γίνεται όταν σταματήσεις να κινείς
         {
-            if (s88MenuSel != 14 || Time::getMillisecondCounter() >= s88MoveAt) s88MoveSettle();
+            if (s88Act != actMove || Time::getMillisecondCounter() >= s88MoveAt) s88MoveSettle();
         }
         keepPluginsInFront();
         {   // μπλε κουμπί: τι αποφάσισε το thread ήχου (για έλεγχο στο Flow-log)
@@ -6085,7 +6088,7 @@ private:
         // focus: το block που έπαιξες τελευταίο γίνεται αυτόματα το επιλεγμένο (οθόνη, κουμπιά λούπας, πετάλια)
         {
             const int req = engine.asSelectReq.exchange (-1);
-            if (req >= 0 && isActive (req) && req != selected) { s88AsEdit = false; selectBlock (req); }
+            if (req >= 0 && isActive (req) && req != selected) selectBlock (req);
             const int lp = engine.lastPlayed.load();
             const uint32_t ps = engine.playSeq.load();
             if (lp != lastFollowed || ps != lastPlaySeq)

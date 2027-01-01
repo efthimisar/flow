@@ -508,7 +508,7 @@ namespace flow
         // ζώνη block: το επόμενο ζευγάρι πλήκτρων που θα πατηθούν την ορίζει
         void startZone (int b)          { zoneFirst[b] = 0; zoneState[b] = 1; }
         // zones first: block με ζώνη αλλά χωρίς plugin ακόμα (δεν παίζει ήχο, φαίνεται μόνο στα πλήκτρα)
-        void reserveZone (int b)        { emptyZone[b] = 1; zoneFirst[b] = 0; zoneState[b] = 1; }
+        void reserveZone (int b)        { zoneSeq[b] = 0; emptyZone[b] = 1; zoneFirst[b] = 0; zoneState[b] = 1; }
         void clearEmptyZone (int b)     { emptyZone[b] = 0; zoneFirst[b] = 0; zoneState[b] = 0; }
         // AL: συγχορδίες key switch ως κείμενο "πλήκτρο=νότα,νότα,νότα;..." (για αποθήκευση στο set)
         juce::String getAlText (int b)
@@ -686,6 +686,7 @@ namespace flow
                 if (B.plugin != nullptr) emptyZone[b] = 0;
                 zoneFirst[b] = 0;
                 zoneState[b] = (B.plugin != nullptr && captureZone) ? 1 : 0;
+                if (captureZone) zoneSeq[b] = 0;   // δεν είχε ποτέ ζώνη
                 B.prevGain = -1.0f;
                 B.seenMain = cmdMain[(size_t) b].load();
                 B.seenUndo = cmdUndo[(size_t) b].load();

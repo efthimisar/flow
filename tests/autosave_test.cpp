@@ -2,6 +2,7 @@
 //   autosave_test play   γράφει λούπες, πλακίδια και Rec Audio-In loop, περιμένει την αυτόματη αποθήκευση και «κολλάει» (_exit χωρίς κλείσιμο)
 //   autosave_test quit   ανοίγει ξανά, επαναφέρει, αλλάζει μία λούπα και κλείνει κανονικά αμέσως μετά
 //   autosave_test check  ανοίγει ξανά και ελέγχει ότι σώθηκαν όλα
+//   autosave_test block  η οθόνη Block του S88: τα 8 knobs, το βελάκι, ο encoder
 //   autosave_test s88 <serum_default_state.bin>   οι οθόνες των plugins στο S88, από τα κουμπιά του (Serum 2, s88.json, plugin χωρίς οθόνες)
 // Θέλει JUCE_MODAL_LOOPS_PERMITTED=1. MainT.cpp = το Main.cpp χωρίς το START_JUCE_APPLICATION.
 #include <sstream>
@@ -79,6 +80,55 @@ int main (int argc, char** argv)
     auto sameAudio = [&] (int seed) { int n = 0; std::vector<std::vector<float>> got; if (! e.audioLoop.snapshot (n, got) || n != len || got.size() != 2) return false; const auto want = audio (seed); for (size_t l = 0; l < 2; ++l) for (size_t i = 0; i < want[l].size(); ++i) if (std::abs (want[l][i] - got[l][i]) > 1.0f / 30000.0f) return false; return true; };
     auto loop = [] (int note) { flow::LoopSnapshot q; q.beats = 8.0; q.layers = { { { 0.0, true, note, 100 }, { 1.0, false, note, 0 }, { 4.5, true, note + 3, 90 }, { 5.0, false, note + 3, 0 } } }; return q; };
     // τα ψεύτικα plugins δεν ξαναφορτώνονται από περιγραφή: στην επαναφορά ελέγχεται το αρχείο για τις ζωντανές λούπες, και η εφαρμογή για πλακίδια και ήχο
+    if (mode == "block")
+    {
+        auto put = [&] (int i, const char* n) { e.swapPlugin (i, std::unique_ptr<AudioPluginInstance> (new OwnPlug (n, { 1, 2 })), false); e.setZone (i, 36 + (i % 6) * 12, 47 + (i % 6) * 12); };
+        put (0, "Plug 1"); put (1, "Plug 2"); put (2, "Plug 3"); put (6, "Plug 7");
+        pump (60);
+        auto go = [&] (int c, int v = 1) { m.handleS88Control (c, v); };
+        auto knob = [&] (int k, int d) { for (int i = 0; i < 16; ++i) go (200 + k, d * 16); };                // 16 * 16 = ένα τέταρτο της στροφής
+        auto tap5 = [&] { go (304); go (304, 0); };
+        auto sig = [&] { const auto a = m.s88BlockSig(); Image l (Image::RGB, 480, 272, true), r (Image::RGB, 480, 272, true); Graphics gl (l), g2 (r); m.drawS88Block (gl, g2); return a; };
+        m.selectBlock (0); e.followBlock[0] = 1;
+        OK (m.s88BlockOpen() && m.s88Row == 0);
+        knob (5, 1); OK (e.holdMode[0].load() == 2 && m.s88BlockValue (MainComponent::bkHold, 0) == "Chord"); knob (5, 1); OK (e.holdMode[0].load() == 2); knob (5, -1); OK (e.holdMode[0].load() == 0);
+        knob (6, 1); OK (trOctaves (e.transpose[0].load()) == 3); knob (6, -1); OK (e.transpose[0].load() == 0);
+        knob (7, 1); OK (e.transpose[0].load() == 3 && m.s88BlockValue (MainComponent::bkKey, 0).startsWith ("D")); knob (7, -1); OK (e.transpose[0].load() == 0);
+        const auto before = sig(); for (int k = 0; k < 5; ++k) knob (k, 1); OK (sig() == before);               // τα 5 πρώτα δεν αλλάζουν τίποτα
+        go (304); go (204, 30); go (304, 0); OK (m.s88Row == 0);                                                // γύρισε: δεν είναι άγγιγμα
+        tap5(); OK (m.s88Row == 1 && sig() != before);
+        go (205, 20); OK (e.followPolyBlock[0].load() == 0);                                                    // ένα μικρό σκούντημα δεν αλλάζει τίποτα
+        knob (5, 1); OK (e.mfBlock.load() == 0 && m.s88BlockValue (MainComponent::bkFollow, 0) == "Master"); knob (5, -1); OK (e.mfBlock.load() == -1 && e.followBlock[0].load() == 1); knob (5, -1); OK (e.followBlock[0].load() == 0);
+        knob (6, 1); OK (e.liveSilent[0].load() == 0); knob (6, -1); OK (e.liveSilent[0].load() == 1);
+        knob (7, 1); OK (e.repeatMode[0].load() == 2); knob (7, -1); OK (e.repeatMode[0].load() == 0);
+        tap5(); OK (m.s88Row == 2);
+        knob (5, 1); OK (e.curveMode[0].load() == 3); knob (5, -1); OK (e.curveMode[0].load() == 0);
+        knob (6, 1); OK (e.followAuto.load() == 0 && e.followType.load() == 1); knob (6, -1); OK (e.followAuto.load() == 1);
+        knob (7, 1); OK (e.isAs (0) && e.asPct[0].load() > 5); knob (7, -1); knob (7, -1); OK (! e.isAs (0) && e.lo[0].load() == 36 && e.hi[0].load() == 47);
+        tap5(); OK (m.s88Row == 0);
+        // επιλογή block, set και +
+        go (100, -1); OK (m.selected == 0); go (100, 1); OK (m.selected == 1); go (100, 1); go (100, 1); OK (m.selected == -1 && m.s88Cursor() == 3); sig();
+        knob (5, 1); OK (e.holdMode[0].load() == 0 && e.holdMode[1].load() == 0 && e.holdMode[2].load() == 0);  // στο + τα knobs δεν κάνουν τίποτα
+        go (100, 1); go (100, 1); go (100, 1); OK (m.selected == 6 && e.activeSet.load() == 1); pump (100); OK (m.selected == 6);
+        go (100, 1); pump (100); OK (m.selected == -1 && m.s88Cursor() == 7 && e.activeSet.load() == 1);        // ο timer δεν τραβάει αλλού
+        go (2); OK (m.selected == 1 && e.activeSet.load() == 0); go (3); OK (m.s88Cursor() == 7); go (2); go (4); OK (m.selected == 0);
+        // νέο block σε συγκεκριμένο +, ακύρωση, ζώνη
+        for (int i = 0; i < 4; ++i) go (100, 1); OK (m.s88Cursor() == 4); go (1); OK (e.pendingBlock() == 4 && ! m.s88BlockOpen()); sig();
+        go (100, 1); OK (e.pendingBlock() == 4); go (1, 0); OK (e.pendingBlock() == 4); go (1); OK (e.pendingBlock() < 0 && ! m.isEmptyZone (4) && m.s88Cursor() == 4);
+        go (1); OK (e.pendingBlock() == 4); e.zoneFirst[4] = 84; e.zoneState[4] = 2; sig(); e.setZone (4, 84, 95); OK (m.isEmptyZone (4) && m.s88Cursor() == 4 && m.s88SlotName (4).contains ("C6")); sig();
+        go (4); go (4); go (4); OK (m.selected == 1);
+        // ενέργειες
+        go (1); OK (m.s88Act == MainComponent::actZone && m.isActive (1)); sig(); go (100, -1); OK (m.s88Act == -1 && m.selected == 1);
+        go (1); go (1); OK (e.pendingBlock() == 1 && m.s88Act == -1); go (1); OK (e.pendingBlock() < 0 && e.lo[1].load() == 48 && e.hi[1].load() == 59 && m.isActive (1));   // ακύρωση: μένει η παλιά ζώνη
+        go (1); for (int i = 0; i < 6; ++i) go (100, 1); OK (m.s88Act == MainComponent::actDelete); knob (5, 1); OK (e.holdMode[1].load() == 0);
+        go (1); OK (m.isActive (1) && m.s88RemoveArmUntil != 0); m.selectBlock (0); go (1); OK (m.isActive (0) && m.isActive (1) && m.s88Act == MainComponent::actZone);   // οπλισμένο DELETE δεν περνάει σε άλλο block
+        tap5(); OK (m.s88Act == -1 && m.s88Row == 0);
+        go (1); go (100, 1); go (100, 1); OK (m.s88Act == MainComponent::actMove);
+        go (2); OK (m.s88ShownNumber (0) == 2); sig(); go (5); OK (m.selected == 1 && m.s88Act == MainComponent::actMove);
+        go (2); go (2); OK (m.s88Pend[0] == 1); pump (800); OK (m.s88Pend[1] == 2 && m.s88PendCount() == 3); go (100, 1); OK (m.s88Act == MainComponent::actDelete && m.s88PendCount() == 0);   // έφυγε από το MOVE χωρίς πάτημα
+        m.selectBlock (2); go (1); for (int i = 0; i < 3; ++i) go (100, 1); go (1); go (1); pump (60); OK (! m.isActive (2) && m.isActive (0) && m.isActive (1) && m.s88Act == -1); sig();
+        std::printf ("block: %d έλεγχοι, %d αποτυχίες\n", cnt, bad); std::fflush (stdout); _exit (bad ? 1 : 0);
+    }
     if (mode == "s88")
     {
         const auto folder = flow::S88Art::userFolder ("Own"); folder.createDirectory();
