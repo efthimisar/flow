@@ -87,7 +87,7 @@ static void t_mute_switch()
     CHECK (r.e.loopLayersOut[0].load() == 1 && L.lane (0).segs.back().notes.size() == 8 && L.lane (0).notes.empty());
     r.e.pressUndo (0); to (r, now (r) + 2); CHECK (! L.lane (0).segs.back().open);
     const size_t n = L.lane (0).segs.size();
-    r.e.blocks[0].autoPaused = false; r.e.pressMain (0); r.step (2); r.on (52); r.step (20); r.off (52); r.step (2); poll (r);
+    r.e.pressMain (0); r.step (2); r.on (52); r.step (20); r.off (52); r.step (2); poll (r);
     CHECK (L.lane (0).segs.back().rec);
     r.e.pressUndo (0); to (r, now (r) + 2);
     CHECK (L.lane (0).segs.size() == n && L.lane (0).notes.size() == 1);   // ακυρώθηκε: μένει ό,τι ακούστηκε, ως ελεύθερο παίξιμο

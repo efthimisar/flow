@@ -4334,10 +4334,6 @@ private:
 
         PopupMenu menu;
         menu.addSubMenu (gr ("\xe2\x99\xaf"), snapMenu);
-        PopupMenu autoMenu;
-        autoMenu.addItem (70, gr ("\xe2\x8a\x98"), true, engine.autoLoop.load() == 0);
-        autoMenu.addItem (71, gr ("A"), true, engine.autoLoop.load() == 1);
-        menu.addSubMenu (gr ("A"), autoMenu);
         PopupMenu tapMenu;
         tapMenu.addItem (60, "0.5 s", true, engine.tapMs.load() == 500);
         tapMenu.addItem (61, "0.7 s", true, engine.tapMs.load() == 700);
@@ -4354,7 +4350,6 @@ private:
             if (safe == nullptr || r == 0) return;
             auto& e = safe->engine;
             if (r >= 30 && r <= 32) e.snapQ = r - 30;
-            if (r >= 70 && r <= 71) e.autoLoop = r - 70;
             if (r >= 60 && r <= 62) e.tapMs = r == 60 ? 500 : r == 61 ? 700 : 1000;
             if (r == 40) safe->startPedalLearn (flow::ctlRec);
             if (r == 41) e.mapCode[flow::ctlRec] = 0;
@@ -4797,8 +4792,6 @@ private:
         h.windowSizeGet = [this] { return windowSizeMode; };
         h.windowSizeSet = [this] (int v) { windowSizeMode = jlimit (0, 3, v); if (loopsView.full) { sizeAfterFull = true; requestFull (false); } else applyWindowSize (true); saveNow(); };   // νέο μέγεθος = γύρνα και στο παράθυρο
         h.windowSizeFits = [this] (int v) { return windowSizeFits (v); };
-        h.autoLoopGet = [this] { return engine.autoLoop.load(); };
-        h.autoLoopSet = [this] (int v) { engine.autoLoop = v; saveNow(); };
         h.snapQGet = [this] { return engine.snapQ.load(); };
         h.snapQSet = [this] (int v) { engine.snapQ = v; saveNow(); };
         h.tools = [this]
@@ -4970,7 +4963,6 @@ private:
         root->setAttribute ("tempo", engine.tempo.load());
         root->setAttribute ("snapQ", engine.snapQ.load());
         root->setAttribute ("tapMs", engine.tapMs.load());
-        root->setAttribute ("autoLoop", engine.autoLoop.load());
         root->setAttribute ("recAuto", engine.recorder.isAuto() ? 1 : 0);
         root->setAttribute ("tempoManual", engine.tempoUserSet.load() ? 1 : 0);
         root->setAttribute ("selected", selected);
@@ -5256,8 +5248,7 @@ private:
         engine.snapQ = jlimit (0, 2, root.getIntAttribute ("snapQ", 2));
         engine.tapMs = jlimit (300, 1500, root.getIntAttribute ("tapMs", 500));
         engine.recorder.setAuto (root.getIntAttribute ("recAuto", 0) != 0);
-        engine.autoLoop = root.getIntAttribute ("autoLoop", 0) == 1 ? 1 : 0;   // 2 (Phrase, παλιό) → Off
-        // το tempo του set ισχύει: δεν το αλλάζει η αυτόματη ανίχνευση και το Link παίρνει το tempo του set
+        // το tempo του set ισχύει: το Link παίρνει το tempo του set
         {
             const bool manual = root.getIntAttribute ("tempoManual", 1) != 0 || std::abs (engine.tempo.load() - 110.0) > 0.01;
             if (manual) engine.setTempo (engine.tempo.load());

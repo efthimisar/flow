@@ -191,7 +191,7 @@ namespace flow
             {
                 active[b] = 0; emptyZone[b] = 0; zoneState[b] = 0; zoneFirst[b] = 0; zoneSeq[b] = 0;
                 lo[b] = lowestNote; hi[b] = lowestNote;
-                holdMode[b] = 0; latchBits[(size_t) b * 2] = 0; latchBits[(size_t) b * 2 + 1] = 0; swBits[(size_t) b * 2] = 0; swBits[(size_t) b * 2 + 1] = 0; autoReadyOut[(size_t) b] = 0; autoPausedOut[(size_t) b] = 0;
+                holdMode[b] = 0; latchBits[(size_t) b * 2] = 0; latchBits[(size_t) b * 2 + 1] = 0; swBits[(size_t) b * 2] = 0; swBits[(size_t) b * 2 + 1] = 0;
                 liveSilent[b] = 1;
                 
                 blockOff[b] = 0; chordMode[b] = 0; chordType[b] = 0; chordMinor[b] = 0; chordTonic[b] = -1; pcMaskOut[b] = 0; bassOut[b] = -1;
@@ -406,10 +406,7 @@ namespace flow
         std::atomic<int> pedalMute { 0 }, pedalDel { 0 };       // πατήματα πεταλιού (mute / σβήσιμο): ο αριθμός πατημάτων = αριθμός block
         std::atomic<int> tapsMuteOut { 0 }, tapsDelOut { 0 };   // πατήματα που μετρήθηκαν τώρα (για την κεφαλίδα)
         std::atomic<int> tapMs { 500 };                         // αναμονή μετά το τελευταίο πάτημα
-        std::atomic<int> autoLoop { 0 };                        // ανίχνευση επανάληψης: 0 = Off, 1 = Auto (ρυθμός που επαναλαμβάνεται σε κάθε μέτρο)
-        std::atomic<bool> tempoUserSet { false };               // το tempo το όρισες εσύ (κουτί, tap, Link, set): η ανίχνευση δεν το αλλάζει
-        std::array<std::atomic<int>, numBlocks> autoPausedOut;   // 1 = η αυτόματη ανίχνευση του block είναι σε παύση (μετά από διαγραφή)
-        std::array<std::atomic<int>, numBlocks> autoReadyOut;   // 1 = το block είναι έτοιμο για λούπα (για την κεφαλίδα)
+        std::atomic<bool> tempoUserSet { false };               // το tempo το όρισες εσύ (κουτί, tap, Link): σώζεται στο set, και στο άνοιγμά του πάει και στο Link
         std::atomic<int> changeCount { 0 };     // ανεβαίνει όταν αλλάζει κάτι που πρέπει να αποθηκευτεί
         std::atomic<double> beatPosOut { 0.0 };
         std::atomic<int> axisBarsOut { 4 };
@@ -704,8 +701,6 @@ namespace flow
                 else if (act == 3 || act == 4)
                 {
                     loopUndo (B);
-                    B.hist.clear(); B.autoReady = false; B.lastDetect = 0;
-                    B.autoPaused = act == 4;
                 }
             }
             B.seenStop = cmdStop[(size_t) b].load();
@@ -1379,7 +1374,6 @@ namespace flow
             if (rec && B.nLayers == 0)   // ποτέ πάνω σε λούπα
             {
                 B.curMode = juce::jlimit (0, 2, repeatMode[ub].load());
-                B.hist.clear(); B.autoPaused = false;
                 beginRecordingAt (B, at, B.swGrid);
             }
             ++slotVer; ++changeCount;
@@ -2208,8 +2202,7 @@ namespace flow
             const double bars = longest / beatsPerBar;
             axisBarsOut = bars <= 4.0 + 1e-6 ? 4 : bars <= 8.0 + 1e-6 ? 8 : 16;
 
-            beatPos = beat1 + pendingBeatShift;
-            pendingBeatShift = 0.0;
+            beatPos = beat1;
             beatPosOut = beatPos;
             linearSample (beat1);
             globalPos += numSamples;
@@ -2232,9 +2225,6 @@ namespace flow
             int d2 = 0;
         };
 
-        struct HistEv { int64_t t; bool on; int note; int vel; };
-        struct AutoHit { double D = 0.0; int64_t tStart = 0; };
-
         struct Block
         {
             PluginPtr plugin, midiFx;
@@ -2252,11 +2242,6 @@ namespace flow
             std::bitset<128> alSwitch, alGroup, alPending, alMute;
             bool alOpen = false, alHavePending = false;
             int64_t alEnd = 0;
-            std::vector<HistEv> hist;       // πρόσφατες νότες για την ανίχνευση επανάληψης
-            int64_t lastDetect = 0;
-            bool autoReady = false;
-            bool autoPaused = false;   // μετά από διαγραφή: καμία ανίχνευση μέχρι νέο re-record
-            AutoHit autoHit;
             std::array<std::vector<LoopEvent>, maxLayers> layerEv;
             std::array<double, maxLayers> layerBeats {};
             std::array<int, maxLayers> layerMode {};        // 0 loop, 1 once, 2 hold at end
@@ -2304,7 +2289,6 @@ namespace flow
                 lpGroup.reset(); lpSingle.reset(); lpOpen = false; lpEnd = 0;
                 for (auto& c : alChord) c.reset();
                 alSwitch.reset(); alGroup.reset(); alPending.reset(); alMute.reset(); alOpen = false; alHavePending = false; alEnd = 0;
-                hist.clear(); lastDetect = 0; autoReady = false; autoPaused = false; autoHit = AutoHit();
                 vel.fill (0);
                 outNote.fill (0); loopOut.fill (0); loopVoiceN.fill (0); chordCount.fill (0);
                 lastLatched = -1; prevHold = 0; prevArp = 0; arpIndex = 0;
@@ -3503,12 +3487,6 @@ private:
             B.sounding.set ((size_t) note, on);
             if (on) linear.noteOn (b, blkBeat0 + (double) pos * blkBps, note);
 
-            if (autoLoop.load() != 0 && B.loopState == loopOff)
-            {
-                B.hist.push_back ({ curGs + pos, on, note, vel });
-                if (B.hist.size() > 12000) B.hist.erase (B.hist.begin(), B.hist.begin() + 3000);
-            }
-
             if (B.loopState == loopRec)
             {
                 B.rec.push_back ({ blkBeat0 + (double) pos * blkBps, on, note, vel });
@@ -3761,7 +3739,7 @@ private:
                     B.rec.push_back ({ B.recStart + elapsed - 1.0e-4, false, n, 0 });
 
             const int sq = snapQ.load();
-            const double grid = forceGridBeats > 0.0 ? forceGridBeats : (sq == 1 ? 0.5 : sq == 2 ? 0.25 : 0.0);
+            const double grid = sq == 1 ? 0.5 : sq == 2 ? 0.25 : 0.0;
             std::array<double, 128> shift {};
             std::bitset<128> hasShift;
             const double clusterWin = 0.045 * tempo.load() / 60.0;   // 45 ms σε beats
@@ -3967,16 +3945,8 @@ private:
             if (B.loopState == loopOff) return;
             cutLoopNotes (B);
             stopLoop (B);
-            bool any = false;
-            for (const auto& o : blocks) if (o.nLayers > 0) any = true;
-            for (const auto& a : slotFull) for (const auto& f : a) if (f.load() != 0) any = true;   // λούπες που περιμένουν σε πλακίδια κρατούν το tempo
-            if (! any) tempoAdopted = false;   // χωρίς λούπες, το επόμενο loop μπορεί να ορίσει νέο πλέγμα
         }
 
-        int64_t curGs = 0;
-        double pendingBeatShift = 0.0;
-        double forceGridBeats = 0.0;
-        bool tempoAdopted = false;
 
         int pedalAct[numBlocks] = {};   // 1 σίγαση, 2 ενεργοποίηση, 3 re-record, 4 διαγραφή (από πετάλι, στο τελευταίο block που έπαιξες)
         int seenPM = 0, seenPD = 0, tapsM = 0, tapsD = 0;
@@ -4017,249 +3987,6 @@ private:
         }
 
 
-        //==================== ανίχνευση επανάληψης (αυτόματη λούπα) ====================
-        static bool hasNear (const std::vector<double>& v, double t, double tol)
-        {
-            for (double x : v)
-                if (std::abs (x - t) <= tol) return true;
-            return false;
-        }
-
-        // Ψάχνει αν οι τελευταίες νότες του block επαναλαμβάνονται σε σταθερό "μέτρο" D για 4 μέτρα.
-        // Συγκρίνει μόνο τους χρόνους των νοτών (όχι το ύψος): μπάσο LM που αλλάζει νότα κάθε μέτρο είναι σταθερός ρυθμός.
-        bool detectLoop (Block& B, int64_t nowS, double sr, AutoHit& out)
-        {
-            std::vector<double> on;
-            for (const auto& e : B.hist)
-            {
-                if (! e.on) continue;
-                const double t = (double) e.t / sr;
-                if (on.empty() || t - on.back() > 0.035) on.push_back (t);   // συγχορδία = ένα onset
-            }
-            if (on.size() < 4) return false;
-
-            const double now = (double) nowS / sr;
-            const double tL = on.back();
-            if (now - tL > 1.5) return false;                                // δεν παίζεις πια
-
-            std::vector<double> iois;
-            for (size_t i = 1; i < on.size(); ++i) iois.push_back (on[i] - on[i - 1]);
-            std::sort (iois.begin(), iois.end());
-            const double medIoi = iois[iois.size() / 2];
-
-            // Αρχή του παραθύρου 4 μέτρων: τα όρια των μέτρων πέφτουν στο μεγαλύτερο κενό ανάμεσα στις νότες (όχι πάνω σε νότα),
-            // ώστε μια νότα που επαναλαμβάνεται σε κάθε μέτρο να μην πέφτει πότε στο ένα και πότε στο διπλανό μέτρο.
-            auto windowStart = [&] (double D) -> double
-            {
-                std::vector<double> ph;
-                for (double t : on)
-                    if (t >= tL - 5.0 * D) { double p = std::fmod (tL - t, D); if (p < 0.0) p += D; ph.push_back (p); }
-                std::sort (ph.begin(), ph.end());
-                double c = 0.5 * D, bestGap = -1.0;
-                for (size_t i = 0; i < ph.size(); ++i)
-                {
-                    const double a = ph[i], b = i + 1 < ph.size() ? ph[i + 1] : ph[0] + D;
-                    if (b - a > bestGap) { bestGap = b - a; c = std::fmod (0.5 * (a + b), D); }
-                }
-                return tL - c - 4.0 * D;   // τέλος παραθύρου = το τελευταίο όριο μέτρου πριν την τελευταία νότα
-            };
-
-            const bool linkActive = linkWanted.load() && link.isEnabled();
-            const bool known = tempoUserSet.load() || tempoAdopted || linkActive;
-            const double D0 = 240.0 / juce::jlimit (40.0, 240.0, tempo.load());
-            const double Dref = known ? D0 : 2.0;
-
-            std::vector<double> cands;
-            if (known)
-            {
-                for (double m : { 0.5, 1.0, 2.0 })
-                    for (int i = -8; i <= 8; ++i)
-                        cands.push_back (D0 * m * (1.0 + 0.015 * (double) i));
-            }
-            else
-            {
-                for (double D = 0.9; D <= 6.0; D *= 1.015) cands.push_back (D);
-            }
-
-            std::vector<char> pass (cands.size(), 0);
-
-            for (size_t ci = 0; ci < cands.size(); ++ci)
-            {
-                const double D = cands[ci];
-                const double tol = std::min (0.06 * D + 0.03, std::max (0.03, 0.4 * medIoi));
-                if (on.front() > tL - 3.0 * D + tol) continue;               // δεν υπάρχουν δεδομένα για 4 μέτρα
-
-                const double ws = windowStart (D);
-                std::array<std::vector<double>, 4> seg;
-                for (double t : on)
-                {
-                    if (t < ws - tol || t >= ws + 4.0 * D - tol) continue;
-                    seg[(size_t) juce::jlimit (0, 3, (int) std::floor ((t - ws) / D))].push_back (t);
-                }
-                if (seg[0].empty() || seg[1].empty() || seg[2].empty() || seg[3].empty()) continue;
-
-                // μόνο γρήγορο παίξιμο: τυπικό διάστημα ανάμεσα στις νότες το πολύ 1/8 (D/8), με μικρή ανοχή
-                {
-                    std::vector<double> w;
-                    for (double t : on) if (t >= ws - tol && t <= tL) w.push_back (t);
-                    std::vector<double> gaps;
-                    for (size_t i = 1; i < w.size(); ++i) gaps.push_back (w[i] - w[i - 1]);
-                    if (gaps.empty()) continue;
-                    std::sort (gaps.begin(), gaps.end());
-                    if (gaps[gaps.size() / 2] > D / 8.0 * 1.3) continue;
-                }
-
-                int fT = 0, fOk = 0, bT = 0, bOk = 0;
-                for (size_t k = 1; k < 4; ++k)
-                    for (double t : seg[k]) { ++fT; if (hasNear (seg[k - 1], t - D, tol)) ++fOk; }
-                for (size_t k = 0; k < 3; ++k)
-                    for (double t : seg[k]) { ++bT; if (hasNear (seg[k + 1], t + D, tol)) ++bOk; }
-
-                const double score = std::min ((double) fOk / (double) std::max (1, fT), (double) bOk / (double) std::max (1, bT));
-                pass[ci] = score >= 0.85 ? 1 : 0;
-            }
-
-            // ομάδες διαδοχικών υποψηφίων που περνούν: κρατάμε την κοντινότερη στο αναμενόμενο μέτρο
-            double bestD = 0.0, bestDist = 1.0e9;
-            for (size_t i = 0; i < cands.size();)
-            {
-                if (! pass[i]) { ++i; continue; }
-                size_t j = i;
-                double sum = 0.0;
-                while (j < cands.size() && pass[j] && (j == i || std::abs (cands[j] / cands[j - 1] - 1.0) < 0.03)) { sum += cands[j]; ++j; }
-                const double centre = sum / (double) (j - i);
-                const double dist = std::abs (std::log (centre / Dref));
-                if (dist < bestDist) { bestDist = dist; bestD = centre; }
-                i = j;
-            }
-            if (bestD <= 0.0) return false;
-
-            // πρώτο πλήκτρο του μέτρου: η φάση μετά το μεγαλύτερο κενό
-            const double D = bestD;
-            const double tol = std::min (0.06 * D + 0.03, std::max (0.03, 0.4 * medIoi));
-            const double ws = windowStart (D);
-            std::vector<double> ph;
-            for (double t : on)
-            {
-                if (t < ws - tol || t >= ws + 4.0 * D - tol) continue;
-                double p = std::fmod (t - ws, D);
-                if (p < 0.0) p += D;
-                ph.push_back (p / D);
-            }
-            if (ph.empty()) return false;
-            std::sort (ph.begin(), ph.end());
-            double bestGap = ph.front() + 1.0 - ph.back();
-            double dbPhase = ph.front();
-            for (size_t i = 1; i < ph.size(); ++i)
-                if (ph[i] - ph[i - 1] > bestGap) { bestGap = ph[i] - ph[i - 1]; dbPhase = ph[i]; }
-
-            const double tDown = ws + dbPhase * D;
-            const int k = (int) std::floor ((now + 0.06 - 4.0 * D - tDown) / D);
-            if (k < 0) return false;
-
-            out.D = D;
-            out.tStart = (int64_t) std::llround ((tDown + (double) k * D) * sr);
-            return true;
-        }
-
-        // φτιάχνει τη λούπα από τις τελευταίες 4 μέρες νοτών. Αν το tempo είναι ελεύθερο, το tempo και το πλέγμα προσαρμόζονται στο παίξιμό σου (μία φορά).
-        void commitAuto (Block& B, int b, const AutoHit& hit, int64_t nowS, double sr, double beatAtNow)
-        {
-            const double D = hit.D;
-            bool otherLoops = false;
-            for (const auto& o : blocks)
-                if (&o != &B && o.nLayers > 0) otherLoops = true;
-            for (const auto& a : slotFull) for (const auto& f : a) if (f.load() != 0) otherLoops = true;   // λούπες σε πλακίδια που περιμένουν
-
-            const bool linkActive = linkWanted.load() && link.isEnabled();
-            const bool adopt = ! tempoUserSet.load() && ! tempoAdopted && ! otherLoops && ! linkActive;
-
-            double clockBps = blkBps;   // beats ανά sample του ρολογιού μετά την όποια αλλαγή
-            if (adopt)
-            {
-                const double bpm = juce::jlimit (40.0, 240.0, 240.0 / D);
-                tempo = bpm;
-                tempoAdopted = true;
-                ++changeCount;
-                clockBps = bpm / (60.0 * sr);
-            }
-
-            // beat στο οποίο ξεκίνησε το μέτρο που διαλέξαμε
-            double bStart = beatAtNow - (double) (nowS - hit.tStart) * clockBps;
-            const double bAligned = std::round (bStart / beatsPerBar) * beatsPerBar;
-            const double delta = bAligned - bStart;
-            if (adopt) pendingBeatShift += delta;   // το ρολόι ευθυγραμμίζεται στο πρώτο σου πλήκτρο
-            const double bStartFinal = bAligned;
-
-            const double len = 4.0 * beatsPerBar;
-            const double winSec = (len / (4.0 * beatsPerBar)) * 4.0 * D;
-            const double tStartSec = (double) hit.tStart / sr;
-            const double beatsPerSec = (4.0 * beatsPerBar) / (4.0 * D);   // 16 beats ανά 4D
-            const double edge = 0.05;
-
-            B.rec.clear();
-            B.recOpen.reset();
-            std::bitset<128> open;
-            for (const auto& e : B.hist)
-            {
-                const double rel = (double) e.t / sr - tStartSec;
-                if (e.on)
-                {
-                    if (rel < -edge || rel >= winSec - edge) continue;
-                    B.rec.push_back ({ bStartFinal + rel * beatsPerSec, true, e.note, e.vel });
-                    open.set ((size_t) e.note);
-                }
-                else if (open[(size_t) e.note] && rel <= winSec)
-                {
-                    B.rec.push_back ({ bStartFinal + rel * beatsPerSec, false, e.note, 0 });
-                    open.reset ((size_t) e.note);
-                }
-            }
-            B.recOpen = open;
-            B.recStart = bStartFinal;
-
-            const int sq = snapQ.load();
-            forceGridBeats = sq == 1 ? 0.5 : 0.25;
-            const bool ok = commitLayer (B, bStartFinal + len, len);
-            forceGridBeats = 0.0;
-
-            offAll (B, b, 0);   // οι νότες που ακούγονται στο block σβήνουν: από εδώ και πέρα παίζει μόνο η λούπα
-            B.hist.clear();
-            B.autoReady = false;
-            autoReadyOut[(size_t) b] = 0;
-            if (ok)
-            {
-                B.loopState = loopPlay;
-                holdOffAfterLoop (B);
-            }
-            else
-                stopLoop (B);
-
-            flowLog ("auto loop: block " + juce::String (b + 1) + " D=" + juce::String (D, 3) + " s, adopt=" + juce::String (adopt ? 1 : 0)
-                     + ", len=" + juce::String (len, 1) + " beats, ok=" + juce::String (ok ? 1 : 0));
-        }
-
-        void autoLoopStep (Block& B, int b, int64_t nowS, double sr, double beatAtNow)
-        {
-            if (nowS - B.lastDetect < (int64_t) (0.1 * sr)) return;
-            B.lastDetect = nowS;
-
-            const int64_t oldest = nowS - (int64_t) (25.0 * sr);
-            size_t cut = 0;
-            while (cut < B.hist.size() && B.hist[cut].t < oldest) ++cut;
-            if (cut > 0) B.hist.erase (B.hist.begin(), B.hist.begin() + (long) cut);
-
-            AutoHit hit;
-            const bool found = detectLoop (B, nowS, sr, hit);
-            B.autoReady = found;
-            autoReadyOut[(size_t) b] = found ? 1 : 0;
-            if (found)
-            {
-                B.autoHit = hit;
-                commitAuto (B, b, hit, nowS, sr, beatAtNow);
-            }
-        }
-
         void doPanic (Block& B, int b)
         {
             for (int n = 0; n < 128; ++n)
@@ -4284,7 +4011,6 @@ private:
             Block& B = blocks[(size_t) b];
             B.out.clear();
             if (! B.cut.isEmpty()) { B.out.addEvents (B.cut, 0, -1, 0); B.cut.clear(); }   // note-off από αλλαγές της οθόνης, του S88 ή του Jam
-            curGs = gs;
 
             const double beat0 = blkBeat0;
             const double beat1 = beat0 + (double) numSamples * blkBps;
@@ -4372,7 +4098,6 @@ private:
             for (int cm = cmdMain[(size_t) b].load(); B.seenMain != cm; )
             {
                 ++B.seenMain;
-                if (B.autoPaused) { B.autoPaused = false; B.hist.clear(); B.lastDetect = 0; }
                 loopMain (B, b, beat0);
             }
 
@@ -4399,10 +4124,7 @@ private:
                         for (int l = 0; l < B.nLayers; ++l) B.loopBeats = std::max (B.loopBeats, B.layerBeats[(size_t) l]);
                     }
                     else
-                    {
                         loopUndo (B);    // σβήσιμο της λούπας του block
-                        B.hist.clear(); B.autoReady = false; B.autoPaused = true;
-                    }
                     B.undoTaps = 0;
                 }
             }
@@ -4736,16 +4458,6 @@ private:
             if (hold == 3 && B.alOpen && B.alEnd < ge)
                 alClose (B, b, (int) juce::jlimit<int64_t> (0, numSamples - 1, B.alEnd - gs), hold, arp);
 
-            if (autoLoop.load() != 0 && B.loopState == loopOff && arp == 0 && ! B.autoPaused && rowPendRec[(size_t) b].load() == 0)
-                autoLoopStep (B, b, gs + numSamples, sr, beat1);
-            else
-            {
-                if (! B.hist.empty()) B.hist.clear();
-                B.autoReady = false;
-                autoReadyOut[(size_t) b] = 0;
-            }
-
-            autoPausedOut[(size_t) b] = B.autoPaused ? 1 : 0;
             loopStateOut[b] = B.loopState;
             loopBeatsOut[b] = B.loopState == loopPlay ? B.loopBeats : 0.0;
             loopAnchorOut[b] = B.loopAnchor;

@@ -1133,7 +1133,7 @@ public:
                     tx += 26.0f;
                 }
             }
-            // τα A (Auto loop), ≈ και # μεταφέρθηκαν στις ρυθμίσεις (Loop recording)
+            // τα ≈ και # μεταφέρθηκαν στις ρυθμίσεις (Loop recording)
             if (notice.isNotEmpty())   // μηνύματα: γκρι γράμματα κάτω αριστερά στην οθόνη της λούπας, χωρίς φόντο
             {
                 g.setFont (hobby::makeFont (typeface, 13.0f));
