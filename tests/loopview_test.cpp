@@ -71,36 +71,42 @@ static void t_cut_long_note()
     }
 }
 
+static void note (Rig& r, int n, double at, double len = 0.3) { to (r, at); r.on (n); to (r, at + len); r.off (n); }
+
 static void t_record_pad()
 {
-    std::printf ("άδειο πλακίδιο: άσπρο, το Rec MIDI loop (πετάλι) γράφει εκεί, δεύτερο πάτημα κλείνει και παίζει\n");
+    std::printf ("άδεια θέση: ένα πάτημα, αναβοσβήνει, μετρά ένα μέτρο, γράφει. Δεύτερο πάτημα κλείνει στο μέτρο και παίζει\n");
     Rig r; r.add (0, 36, 59); r.add (1, 60, 83);
-    r.e.pressTile (0, 3);
-    CHECK (r.e.padBlock.load() == 0 && r.e.padRow.load() == 3);
-    r.on (70); r.off (70);                                            // έπαιξα άλλο block: το πετάλι πάει παρ' όλα αυτά στο άσπρο
-    r.e.pressRec (true); r.step (2);
-    CHECK (row (r, 0) == 3 && r.e.loopStateOut[0].load() == loopRec);
-    CHECK (r.e.padBlock.load() == -1 && r.e.loopStateOut[1].load() == loopOff);
-    r.on (40); r.step (20); r.off (40);
+    to (r, 1.3); const double p = now (r);
+    r.e.pressTile (0, 3); r.step (1);
+    CHECK (r.e.loopStateOut[0].load() == loopOff && r.e.rowPendRec[0].load() == 1 && std::abs (r.e.startAtOut[0].load() - (p + 4.0)) < 0.02);
+    { int flips = 0; bool was = r.e.countBlink (0); while (now (r) < p + 3.9) { r.step (1); const bool q = r.e.countBlink (0); flips += q != was; was = q; } CHECK (flips >= 7 && flips <= 8); }   // 4 φορές, μία σε κάθε beat
+    CHECK (r.e.loopStateOut[0].load() == loopOff);
+    to (r, p + 4.1); CHECK (row (r, 0) == 3 && r.e.loopStateOut[0].load() == loopRec && std::abs (r.e.blocks[0].recStart - (p + 4.0)) < 0.02);
     const double st = r.e.blocks[0].recStart;
-    to (r, st + 3.0); r.e.pressRec (true); to (r, st + 4.2);
-    CHECK (r.e.loopStateOut[0].load() == loopPlay && r.e.tileHasLoop (0, 3));
+    note (r, 40, st + 1.0);
+    to (r, st + 3.0); r.e.pressTile (0, 3); r.step (2); CHECK (r.e.loopStateOut[0].load() == loopRec && r.e.recClosing[0].load() == 1);
+    r.e.pressTile (0, 3); r.step (2); CHECK (r.e.loopStateOut[0].load() == loopRec);   // διπλό πάτημα: δεν χαλάει τίποτα
+    TileInfo ti; const int v = r.e.slotVer.load(); to (r, st + 4.2);
+    CHECK (r.e.loopStateOut[0].load() == loopPlay && r.e.tileHasLoop (0, 3) && r.e.recClosing[0].load() == 0);
+    CHECK (r.e.slotVer.load() != v && r.e.getTile (0, 3, ti) && ti.notes.size() == 1 && std::abs (ti.notes[0].x - 0.25f) < 0.01f);   // η οθόνη μαθαίνει ότι έκλεισε
     CHECK (std::abs (r.e.blocks[0].loopBeats - 4.0) < 1e-9);
-    // νέο πλακίδιο στην ίδια στήλη ενώ παίζει: περιμένει το μέτρο, η παλιά μένει στη θέση της
-    r.e.pressTile (0, 4); r.e.pressTile (0, 4); r.step (2);
+    // νέα θέση στην ίδια στήλη ενώ παίζει: περιμένει το μέτρο, η παλιά μένει στη θέση της
+    r.e.pressTile (0, 4); r.step (2);
     CHECK (row (r, 0) == 3 && r.e.rowPendRec[0].load() == 1);
     to (r, st + 8.0 + 3 * BPS);
     CHECK (row (r, 0) == 4 && r.e.loopStateOut[0].load() == loopRec && r.e.tileHasLoop (0, 3));
     r.on (42); r.step (10); r.off (42);
-    to (r, r.e.blocks[0].recStart + 3.0); r.e.pressTile (0, 4); to (r, r.e.blocks[0].recStart + 4.5);   // κλείνει με το ίδιο πλακίδιο
+    to (r, r.e.blocks[0].recStart + 3.0); r.e.pressTile (0, 4); to (r, r.e.blocks[0].recStart + 4.5);
     CHECK (r.e.loopStateOut[0].load() == loopPlay && r.e.tileHasLoop (0, 4));
-    // χωρίς άσπρη θέση, ενώ παίζει λούπα: ποτέ από πάνω, στην επόμενη άδεια από κάτω, στο μέτρο. Ξανά πριν το μέτρο = ακύρωση
+    // το πετάλι κάνει το ίδιο: ενώ παίζει λούπα, στην επόμενη άδεια από κάτω. Ξανά πριν το μέτρο = ακύρωση
     r.on (41); r.off (41); r.e.pressRec (true); r.step (3);
     CHECK (r.e.loopStateOut[0].load() == loopPlay && row (r, 0) == 4 && r.e.rowPend[0].load() == 5 && r.e.rowPendRec[0].load() == 1);
     r.e.pressRec (true); to (r, now (r) + 5.0);
     CHECK (r.e.loopStateOut[0].load() == loopPlay && row (r, 0) == 4 && r.e.loopLayersOut[0].load() == 1);
-    // αλλαγή πλακιδίου ενώ γράφει: κλείνει και κρατιέται
-    r.e.pressTile (0, 5); r.e.pressRec (true); to (r, now (r) + 5.0);
+    // ακύρωση με το ίδιο pad, και πάτημα άλλης θέσης ενώ γράφει: κλείνει στο μέτρο και κρατιέται
+    r.e.pressTile (0, 5); r.step (2); r.e.pressTile (0, 5); to (r, now (r) + 5.0); CHECK (row (r, 0) == 4);
+    r.e.pressTile (0, 5); to (r, now (r) + 5.0);
     r.on (43); r.step (10); r.off (43);
     CHECK (row (r, 0) == 5);
     r.e.pressTile (0, 3); to (r, now (r) + 9.0);
@@ -108,18 +114,17 @@ static void t_record_pad()
     CHECK (hung (r.fk[0]) <= 1);
 }
 
-static void note (Rig& r, int n, double at, double len = 0.3) { to (r, at); r.on (n); to (r, at + len); r.off (n); }
-// γράφει μία νότα ανά μέτρο και πατά Rec στα presses (beats από την αρχή). Επιστρέφει την αρχή της εγγραφής
+// πετάλι: μετρά ένα μέτρο, γράφει μία νότα ανά μέτρο, πατά Rec στα presses (beats από την αρχή). Επιστρέφει την αρχή της εγγραφής
 static double take (Rig& r, std::vector<double> presses, double until)
 {
-    r.e.pressRec (true); r.step (2);
-    const double s = now (r); r.on (40); r.step (4); r.off (40);
-    const double st = r.e.blocks[0].recStart; CHECK (std::abs (st - s) < 0.05);
+    to (r, 0.7); const double p = now (r);
+    r.e.pressRec (true); to (r, p + 4.05);
+    const double st = r.e.blocks[0].recStart; CHECK (std::abs (st - p - 4.0) < 0.02);
     size_t k = 0;
-    for (int bar = 1; bar < 17 && 4.0 * bar < until; ++bar)
+    for (int bar = 0; bar < 17 && 4.0 * bar < until; ++bar)
     {
         for (; k < presses.size() && presses[k] < 4.0 * bar; ++k) { to (r, st + presses[k]); r.e.pressRec (true); }
-        note (r, 40 + bar % 8, st + 4.0 * bar);
+        note (r, 40 + bar % 8, st + 4.0 * bar + 0.05);
     }
     for (; k < presses.size(); ++k) { to (r, st + presses[k]); r.e.pressRec (true); }
     to (r, st + until);
@@ -128,44 +133,55 @@ static double take (Rig& r, std::vector<double> presses, double until)
 
 static void t_lengths()
 {
-    std::printf ("μήκος λούπας: 1, 2, 4, 8, 16 μέτρα, στη φάση της, χωρίς νότα που κολλάει\n");
-    struct T { std::vector<double> press; double until; double before; double beats; };   // before: στιγμή που γράφει ακόμα (0 = καμία)
-    const T all[] { { { 3.0 }, 4.1, 3.9, 4 }, { { 5.8 }, 6.0, 0, 4 }, { { 6.5 }, 8.1, 7.9, 8 }, { { 9.9 }, 10.1, 0, 8 },
-                    { { 11.0 }, 16.1, 15.9, 16 }, { { 19.5 }, 19.7, 0, 16 }, { { 22.0 }, 32.1, 31.9, 32 }, { { 22.0, 26.0 }, 26.2, 25.9, 16 },
-                    { { 35.0 }, 35.2, 0, 32 }, { { 54.0 }, 64.1, 63.9, 64 }, { {}, 64.1, 63.9, 64 }, { { 2.0, 2.5 }, 4.1, 3.9, 4 } };
+    std::printf ("μήκος λούπας: όσα μέτρα έγραψες, κλείνει στο μέτρο, στη φάση της, χωρίς νότα που κολλάει\n");
+    struct T { std::vector<double> press; double until, before, beats; };   // before: στιγμή που γράφει ακόμα (0 = καμία)
+    const T all[] { { { 3.0 }, 4.1, 3.9, 4 }, { { 4.8 }, 5.0, 0, 4 }, { { 5.5 }, 8.1, 7.9, 8 }, { { 11.0 }, 12.1, 11.9, 12 },
+                    { { 19.5 }, 20.1, 19.9, 20 }, { { 22.0, 22.3 }, 24.1, 23.9, 24 }, { { 54.0 }, 56.1, 55.9, 56 }, { {}, 64.1, 63.9, 64 } };
     for (const auto& t : all)
     {
+        if (t.before > 0) { Rig q; q.add (0, 36, 59); take (q, t.press, t.before); CHECK (q.e.loopStateOut[0].load() == loopRec); }
         Rig r; r.add (0, 36, 59);
-        if (t.before > 0) { Rig q; q.add (0, 36, 59); auto p = t.press; if (p.size() > 1 && p.back() > t.before) {} take (q, p, t.press.size() > 1 && t.press.back() > 20 ? 25.9 : t.before); CHECK (q.e.loopStateOut[0].load() == loopRec); }
         const double st = take (r, t.press, t.until);
         CHECK (r.e.loopStateOut[0].load() == loopPlay);
         CHECK (std::abs (r.e.blocks[0].loopBeats - t.beats) < 1e-9 && std::abs (r.e.blocks[0].loopAnchor - st) < 1e-9);
         CHECK (r.e.blocks[0].layerEv[0].size() == (size_t) (t.beats / 2));   // μία νότα ανά μέτρο (on + off), τίποτα από το μετά
-        // στον επόμενο κύκλο η πρώτη νότα ακούγεται ακριβώς στην αρχή του
         const double n = st + t.beats * std::ceil ((now (r) - st) / t.beats);
         to (r, n - 0.1); const int c = r.fk[0]->ons (40); to (r, n + 0.1); CHECK (r.fk[0]->ons (40) == c + 1);
         CHECK (hung (r.fk[0]) <= 1); to (r, n + 1.0); CHECK (hung (r.fk[0]) == 0);
     }
     {   // νότα που κρατιέται πάνω από το τέλος και αφήνεται μετά: η λούπα τη σταματά στο τέλος της
-        Rig r; r.add (0, 36, 59); r.e.pressRec (true); r.step (2); r.on (40); r.step (4); r.off (40); const double st = r.e.blocks[0].recStart;
-        to (r, st + 3.0); r.on (45); to (r, st + 4.5); r.off (45); to (r, st + 5.0); r.e.pressRec (true); r.step (2);
+        Rig r; r.add (0, 36, 59); r.e.pressRec (true); to (r, 4.1); const double st = r.e.blocks[0].recStart; note (r, 40, st + 0.2);
+        to (r, st + 3.0); r.on (45); to (r, st + 4.5); r.off (45); to (r, st + 4.8); r.e.pressRec (true); r.step (2);
         CHECK (r.e.loopStateOut[0].load() == loopPlay && r.e.blocks[0].loopBeats == 4.0 && r.e.blocks[0].layerEv[0].size() == 4);
         to (r, st + 14.5); CHECK (hung (r.fk[0]) == 0);
     }
-    {   // ο αριθμός στην οθόνη μεγαλώνει
-        Rig r; r.add (0, 36, 59); r.e.pressRec (true); r.step (3); CHECK (r.e.recBarsOut[0].load() == 0);   // περιμένει την πρώτη νότα
-        r.on (40); r.step (2); const double st = r.e.blocks[0].recStart; r.off (40);
-        for (auto [at, n] : { std::pair<double, int> { 2, 1 }, { 5, 2 }, { 9, 4 }, { 17, 8 }, { 33, 16 } }) { to (r, st + at); CHECK (r.e.recBarsOut[0].load() == n); }
+    {   // ο αριθμός στην οθόνη: το μέτρο που γράφεται
+        Rig r; r.add (0, 36, 59); r.e.pressRec (true); r.step (3); CHECK (r.e.recBarsOut[0].load() == 0);
+        to (r, 4.2); const double st = r.e.blocks[0].recStart;
+        for (auto [at, n] : { std::pair<double, int> { 2, 1 }, { 5, 2 }, { 9, 3 }, { 17, 5 } }) { to (r, st + at); CHECK (r.e.recBarsOut[0].load() == n); }
     }
     {   // δεν παίχτηκε τίποτα: δεν μένει λούπα, ούτε εγγραφή που κρέμεται
         Rig r; r.add (0, 36, 59); r.e.pressRec (true); to (r, 5.0); CHECK (r.e.loopStateOut[0].load() == loopRec);
-        r.e.pressRec (true); r.step (2); CHECK (r.e.loopStateOut[0].load() == loopOff && ! r.e.tileHasLoop (0, 0));
+        r.e.pressRec (true); to (r, 8.2); CHECK (r.e.loopStateOut[0].load() == loopOff && ! r.e.tileHasLoop (0, 0));
+    }
+}
+
+static void t_tile_notes()
+{
+    std::printf ("οι νότες που φαίνονται: η θέση τους είναι η στιγμή που ακούγονται\n");
+    Rig r; r.add (0, 36, 59); auto x = mk (40, 4); x.nLayers = 2; x.beats = 8; x.lbeats[1] = 8; x.layers[1] = { { 7.5, true, 45, 100 }, { 0.5, false, 45, 0 } }; r.e.setSlot (0, 1, x);
+    r.e.pressTile (0, 1); r.step (2); const double a = r.e.blocks[0].loopAnchor;
+    TileInfo t; CHECK (r.e.getTile (0, 1, t) && t.beats == 8.0 && t.notes.size() == 10);   // 4 × 2 επαναλήψεις + η νότα που περνά την αρχή, σε δύο κομμάτια
+    for (const auto& n : t.notes)
+    {
+        const double at = a + 8.0 + n.x * 8.0; Rig* q = &r; if (n.x == 0.0f || now (*q) > at - 0.05) continue;
+        to (r, at - 0.04); const auto c = r.fk[0]->ev.size(); to (r, at + 0.04); CHECK (r.fk[0]->ev.size() > c);
     }
 }
 
 static void t_rec_waits()
 {
-    std::printf ("Rec MIDI loop: περιμένει το μέτρο (άλλης στήλης, μετρονόμου), πάει στην επόμενη άδεια, ποτέ πάνω σε λούπα\n");
+    std::printf ("Rec MIDI loop: περιμένει το μέτρο άλλης στήλης, πάει στην επόμενη άδεια, ποτέ πάνω σε λούπα\n");
     {
         Rig r; r.add (0, 36, 59); r.add (1, 60, 83); r.e.setSlot (0, 1, mk (40, 4));
         to (r, 1.3); r.e.pressTile (0, 1); r.step (2); const double a = r.e.blocks[0].loopAnchor;
@@ -288,7 +304,7 @@ static void t_xml()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_launch(); t_cut_long_note(); t_record_pad(); t_lengths(); t_rec_waits(); t_rows(); t_stop_row(); t_scene_from_stop(); t_xml();
+    t_launch(); t_cut_long_note(); t_record_pad(); t_lengths(); t_tile_notes(); t_rec_waits(); t_rows(); t_stop_row(); t_scene_from_stop(); t_xml();
     std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }

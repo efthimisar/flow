@@ -535,9 +535,8 @@ private:
         const auto ub = (size_t) b;
         const bool live = engine.liveRow[ub].load() == r, pend = engine.rowPend[ub].load() == r;
         const int st = engine.loopStateOut[ub].load();
-        if (live && st == loopRec) return blink() ? red : off;
-        if (pend && engine.rowPendRec[ub].load() != 0) return blink() ? red : redDim;   // θα γράψει από το μέτρο
-        if (engine.padBlock.load() == b && engine.padRow.load() == r) return redDim;                                                       // εδώ θα γράψει το πετάλι
+        if (live && st == loopRec) return engine.recClosing[ub].load() == 0 || blink() ? red : redDim;   // σταθερό όσο γράφει, αναβοσβήνει όσο κλείνει
+        if (pend && engine.rowPendRec[ub].load() != 0) return engine.countBlink (b) ? red : off;   // θα γράψει από το μέτρο
         if (! engine.tileHasLoop (b, r)) return off;
         const uint8_t col = colour (hueOf (b), 0);   // σταματημένη: το χρώμα του block χαμηλά
         if (dupBlock == b && dupRow == r) return blink() ? white : col;

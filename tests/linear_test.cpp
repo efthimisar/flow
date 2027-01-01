@@ -25,6 +25,12 @@ static LoopSlot mk (int note, double beats)
 }
 static bool eq (double a, double b, double tol = 0.03) { return std::abs (a - b) < tol; }
 
+static void rec (Rig& r, int b)   // Rec MIDI loop: μετρά ένα μέτρο και αρχίζει
+{
+    r.e.pressMain (b); const double lim = now (r) + 6.0; while (r.e.loopStateOut[(size_t) b].load() != loopRec && now (r) < lim) { r.step (1); poll (r); }
+    r.step (2); poll (r);
+}
+
 static void t_free_and_loop()
 {
     std::printf ("ελεύθερο παίξιμο, εγγραφή λούπας, επαναλήψεις, στοπ, συνεχόμενο παίξιμο\n");
@@ -37,7 +43,7 @@ static void t_free_and_loop()
     to (r, o + 1); r.on (74); to (r, o + 2); r.off (74); r.step (1); poll (r);
     CHECK (L.lane (1).notes.size() == 1 && eq (L.lane (1).notes[0].t, o + 1) && eq (L.lane (1).notes[0].e, o + 2));
     // λούπα στο block 1
-    r.e.pressMain (0); r.step (2); poll (r);
+    rec (r, 0);
     CHECK (L.lane (0).segs.size() == 1 && L.lane (0).segs[0].rec);
     r.on (40); r.step (30); r.off (40); r.step (2); poll (r);
     CHECK (L.lane (0).notes.size() == 1);
@@ -87,7 +93,7 @@ static void t_mute_switch()
     CHECK (r.e.loopLayersOut[0].load() == 1 && L.lane (0).segs.back().notes.size() == 8 && L.lane (0).notes.empty());
     r.e.pressUndo (0); to (r, now (r) + 2); CHECK (! L.lane (0).segs.back().open);
     const size_t n = L.lane (0).segs.size();
-    r.e.pressMain (0); r.step (2); r.on (52); r.step (20); r.off (52); r.step (2); poll (r);
+    rec (r, 0); r.on (52); r.step (20); r.off (52); r.step (2); poll (r);
     CHECK (L.lane (0).segs.back().rec);
     r.e.pressUndo (0); to (r, now (r) + 2);
     CHECK (L.lane (0).segs.size() == n && L.lane (0).notes.size() == 1);   // ακυρώθηκε: μένει ό,τι ακούστηκε, ως ελεύθερο παίξιμο
@@ -227,7 +233,7 @@ static void t_play()
     r.e.pressPlayStop(); r.step (2); CHECK (P.playing); tp[1]->got.clear(); r.e.setPiece (nullptr); r.step (2); CHECK (! P.playing);
     bool on = false; for (const auto& e : tp[1]->got) on = on || (e.a & 0xf0) == 0x90; CHECK (! on);
     // μετά το κομμάτι: μια νέα λούπα ακούγεται
-    r.e.pieceView = 0; r.e.tempo = 120.0; r.e.pressMain (1); r.step (2); r.on (70); r.step (20); r.off (70); const double q = now (r); to (r, q + 3); r.e.pressMain (1); to (r, q + 6); tp[1]->got.clear(); to (r, q + 12);
+    r.e.pieceView = 0; r.e.tempo = 120.0; rec (r, 1); r.on (70); r.step (20); r.off (70); const double q = now (r); to (r, q + 3); r.e.pressMain (1); to (r, q + 6); tp[1]->got.clear(); to (r, q + 12);
     CHECK (tp[1]->got.size() >= 2 && r.e.loopsStopped.load() == 0 && r.e.loopStoppedOut[0].load() != 0);
 }
 

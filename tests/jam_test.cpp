@@ -69,15 +69,17 @@ static void t_loops()
 
 static void t_rec()
 {
-    std::printf ("εγγραφή: το άδειο πλακίδιο περιμένει, το REC γράφει εκεί, αναβοσβήνει κόκκινο, μετά λευκό\n");
+    std::printf ("εγγραφή όπως στο Ableton: ένα pad, αναβοσβήνει στο beat, σταθερό κόκκινο όσο γράφει, ξανά το pad = κλείνει και παίζει λευκό\n");
     Pad p; p.r.add (0, 36, 59); p.send(); p.r.step (2);
-    p.pad (3, 0); p.draw (10000); CHECK (p.led (3, 0) == J::redDim);
-    p.tap (J::kRec); CHECK (p.recs == 1 && p.r.e.padBlock.load() == 0);                                       // REC = Rec Audio, δεν αγγίζει τη λούπα
-    p.pad (3, 0); p.r.step (3); p.r.on (40); p.to (p.now() + 1.0); p.r.off (40); p.draw (10000);
+    const double t0 = p.now(); p.pad (3, 0); p.r.step (1); p.draw (10000); CHECK (p.led (3, 0) == J::red);
+    p.to (t0 + 0.75); p.draw (10000); CHECK (p.led (3, 0) == 0); p.to (t0 + 1.25); p.draw (10000); CHECK (p.led (3, 0) == J::red);
+    p.tap (J::kRec); CHECK (p.recs == 1 && p.r.e.rowPendRec[0].load() == 1);                                  // REC = Rec Audio, δεν αγγίζει τη λούπα
+    p.to (t0 + 4.2); p.r.on (40); p.to (p.now() + 1.0); p.r.off (40); p.draw (10000);
     CHECK (p.r.e.liveRow[0].load() == 3 && p.r.e.loopStateOut[0].load() == loopRec && p.led (3, 0) == J::red && p.j.keys[29] == 14);
-    p.draw (10250); CHECK (p.led (3, 0) == 0);
-    p.to (p.now() + 2.8); p.r.e.pressRec (true); p.to (p.now() + 2.0); p.draw (10000);                        // κλείνει με το πετάλι
-    CHECK (p.r.e.loopStateOut[0].load() == loopPlay && p.led (3, 0) == J::white);
+    p.draw (10250); CHECK (p.led (3, 0) == J::red);
+    p.to (t0 + 7.0); p.pad (3, 0); p.r.step (2); p.draw (10250); CHECK (p.led (3, 0) == J::redDim);           // κλείνει στο τέλος του μέτρου
+    p.to (t0 + 8.2); p.draw (10000);
+    CHECK (p.r.e.loopStateOut[0].load() == loopPlay && p.r.e.blocks[0].loopBeats == 4.0 && p.led (3, 0) == J::white);
 }
 
 static void t_clear_copy()
@@ -92,7 +94,7 @@ static void t_clear_copy()
     CHECK (p.r.e.tileHasLoop (1, 0) && p.r.e.loopStoppedOut[1].load() == 1); p.to (p.now() + 5.0); CHECK (p.r.fk[1]->ons (40) == 0);
     p.pad (0, 1); p.to (p.now() + 6.0); CHECK (p.r.fk[1]->ev.size() > 0 && p.r.e.loopStoppedOut[1].load() == 0);
     p.set (J::kClear, true); p.pad (2, 0); p.pad (1, 0); p.pad (6, 0); p.set (J::kClear, false); p.r.step (3); p.draw (10000);
-    CHECK (! p.r.e.tileHasLoop (0, 2) && ! p.r.e.tileHasLoop (0, 1) && p.led (1, 0) == 0 && p.r.e.padRow.load() == -1);
+    CHECK (! p.r.e.tileHasLoop (0, 2) && ! p.r.e.tileHasLoop (0, 1) && p.led (1, 0) == 0);
     std::map<int, int> h; for (auto& e : p.r.fk[0]->ev) h[e.note] = e.on ? 1 : 0; int n = 0; for (auto& x : h) n += x.second; CHECK (n == 0);   // καμία νότα δεν κολλάει
     const int before = p.r.fk[0]->ons (40); p.to (p.now() + 5.0); CHECK (p.r.fk[0]->ons (40) == before);
 }
@@ -179,7 +181,7 @@ static void t_keys()
     p.tap (J::kEncPush); CHECK (p.loads == 1 && ! p.list); p.tap (J::kBrowse); p.tap (J::kBrowse); CHECK (! p.list && p.loads == 1);
     p.r.e.meterL = 0.1f; p.r.e.meterR = 0.0f; p.draw (10000); CHECK (p.j.keys[37] == 127 && p.j.keys[40] == 127 && p.j.keys[41] == 0 && p.j.keys[45] == 0);
     auto undo = [&] (int c) { p.set (J::kShift, true); p.pad (0, c); p.set (J::kShift, false); };
-    undo (0); CHECK (p.msg == "Nothing to undo" && ! p.r.e.tileHasLoop (0, 0) && p.r.e.padBlock.load() < 0);
+    undo (0); CHECK (p.msg == "Nothing to undo" && ! p.r.e.tileHasLoop (0, 0));
     p.set (J::kClear, true); p.pad (2, 1); p.set (J::kClear, false); CHECK (! p.r.e.tileHasLoop (1, 2));
     p.set (J::kShift, true); p.draw (10000); CHECK (p.led (0, 0) == J::white && p.led (0, 1) == 0); p.set (J::kShift, false);
     undo (0); LoopSlot q; CHECK (p.r.e.getSlot (1, 2, q) && q.beats == 8.0 && q.layers[0].size() == 16); undo (0); CHECK (p.msg == "Nothing to undo");

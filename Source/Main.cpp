@@ -84,7 +84,7 @@ public:
         fxTile.setTooltip (gr ("FX: the audio effects after the instrument. None: opens the plugin list. One: opens / closes its window. More: opens the chain in Settings > Effects"));
         audioInTile.setTooltip (gr ("Audio in: sound arriving at the audio device (e.g. iPad). Its effects are in Settings > Effects. On/Off, input pair and level are in Settings > Sound"));
         folderTile.setTooltip (gr ("Settings: sets, audio and MIDI, master volume, Rec Audio folder, Link, Panic"));
-        recTile.setTooltip ("Rec MIDI loop: " + gr ("records the loop of the selected block (the number inside the circle). It waits for the next bar; press again = the loop closes at 1, 2, 4, 8 or 16 bars and plays. If the block already has a loop, it records in the next empty slot below. Right-click: quantize and pedal"));
+        recTile.setTooltip ("Rec MIDI loop: " + gr ("records the loop of the selected block (the number inside the circle). It waits for the next bar (when nothing plays it counts one bar in); press again = the loop closes at the end of the bar and plays. If the block already has a loop, it records in the next empty slot below. Right-click: quantize and pedal"));
         undoTile.setTooltip (gr ("Delete loop: one press deletes the loop of the selected block, a quick double press deletes only the last layer of an old loop"));
         stopTile.setTooltip ("Rec MIDI loop: " + gr ("one press = stop (at the end of the loop) / play (from the start of the loop) of the selected block; press again before the end cancels the stop. Quick double press = mute / unmute only the second layer of an old loop"));
         tapeTile.setTooltip (gr ("All loops: one press = stop right away (or play all if they are stopped). Quick double press = stop at the end of the longest loop; the same again cancels. Linear view: plays the recorded piece from the line, press again = stop. Rec Audio: REC on the Maschine Jam"));
@@ -6406,7 +6406,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.92"; }
+    const String getApplicationVersion() override { return "0.90.93"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

@@ -1,5 +1,5 @@
 #pragma once
-// Loop view: 6 στήλες (τα blocks του ενεργού set, πάνω από τα 6 πετάλια έντασης) × 8 γραμμές πλακιδίων, δεξιά ▶ 1-8.
+// Loop view: 6 στήλες (τα blocks του ενεργού set, πάνω από τα 6 πετάλια έντασης) × 8 γραμμές πλακιδίων, δεξιά ▶ και ■ των σκηνών 1-8.
 // Ζωγραφίζει και ελέγχει μόνο· όλη η λογική είναι στην Engine (pressTile, launchRow, pressRec), ώστε το Maschine Jam να καλεί τα ίδια.
 #include "Engine.h"
 #include "HobbyStyle.h"
@@ -22,8 +22,9 @@ public:
     {
         float kx, ky, s;
         juce::Rectangle<float> tile (int c, int r) const { return { (40.0f + 202.0f * (float) c) * kx, (122.0f + 59.0f * (float) r) * ky, 192.0f * kx, 52.0f * ky }; }
-        juce::Rectangle<float> row (int r) const        { return { 1262.0f * kx, (122.0f + 59.0f * (float) r) * ky, 92.0f * kx, 52.0f * ky }; }
-        juce::Rectangle<float> set (int i) const        { return { (1262.0f + 47.0f * (float) i) * kx, 604.0f * ky, 45.0f * kx, 30.0f * ky }; }
+        juce::Rectangle<float> row (int r) const        { return { 1252.0f * kx, (122.0f + 59.0f * (float) r) * ky, 58.0f * kx, 52.0f * ky }; }    // ▶ σκηνής
+        juce::Rectangle<float> stop (int r) const       { return { 1317.0f * kx, (122.0f + 59.0f * (float) r) * ky, 43.0f * kx, 52.0f * ky }; }    // ■ σκηνής
+        juce::Rectangle<float> set (int i) const        { return { (1252.0f + 47.0f * (float) i) * kx, 604.0f * ky, 45.0f * kx, 30.0f * ky }; }
     };
     static Geo geo (juce::Rectangle<int> r) { const float kx = (float) r.getWidth() / 1400.0f, ky = (float) r.getHeight() / 657.0f; return { kx, ky, juce::jmin (kx, ky) }; }
 
@@ -35,7 +36,7 @@ public:
         const juce::Colour dark (0xff262220), base (0xff2d2926), white (0xfff3f4f6), dim (0xff968e86), faint (0xff5a514a), panel (0xff3a332e);
         const int set = juce::jlimit (0, numBlocks / setSize - 1, engine.activeSet.load());
         const bool blink = ((juce::Time::getMillisecondCounter() / 250) & 1) != 0;
-        const double now = engine.beatPosOut.load();
+        const double now = engine.heardBeatOut.load();
         auto font = [&] (float h) { return hobby::makeFont (face, h * fs); };
 
         for (int c = 0; c < setSize; ++c)
@@ -76,10 +77,19 @@ public:
             g.setColour (any ? panel : base); g.fillRoundedRectangle (t, cr);
             if (r == wait) { g.setColour (blink ? white : dim); g.drawRoundedRectangle (t.reduced (1.5f), cr, 2.5f * q.s); }
             g.setColour (any ? white : faint);
-            triangle (g, { t.getX() + t.getWidth() * 0.31f, t.getCentreY() }, 8.0f * fs);
+            triangle (g, { t.getX() + t.getWidth() * 0.30f, t.getCentreY() }, 8.0f * fs);
             g.setFont (font (20.0f).boldened());
             g.drawText (juce::String (r + 1), t.withTrimmedLeft (t.getWidth() * 0.5f), juce::Justification::centred, false);
-            if (any) hot.push_back ({ t.expanded (4.0f * q.kx, 3.0f * q.ky), [this, r] { if (onRow) onRow (r); } });
+            if (any) hot.push_back ({ t.expanded (3.0f * q.kx, 3.0f * q.ky), [this, r] { if (onRow) onRow (r); } });
+
+            // ■ σκηνής, όπως η στήλη 8 του Jam: σταματά στο μέτρο ό,τι παίζει σε αυτή τη γραμμή. Όσο περιμένει αναβοσβήνει, ξανά = ακύρωση
+            const auto u = q.stop (r);
+            const int on = engine.rowPlaying (r);
+            g.setColour (on != 0 ? panel : base); g.fillRoundedRectangle (u, cr);
+            g.setColour (on == 0 ? faint : on == 2 && ! blink ? dim : white);
+            g.fillRoundedRectangle (juce::Rectangle<float> (15.0f * fs, 15.0f * fs).withCentre (u.getCentre()), 2.0f * fs);
+            if (on == 2) { g.setColour (blink ? white : dim); g.drawRoundedRectangle (u.reduced (1.5f), cr, 2.5f * q.s); }
+            if (any) hot.push_back ({ u.expanded (3.0f * q.kx, 3.0f * q.ky), [this, r] { engine.stopRow (r); } });
         }
 
         for (int i = 0; i < numBlocks / setSize; ++i)   // 1–6 / 7–12: το ίδιο set με το sustain, άρα πλήκτρα και πετάλια πάνε μαζί
@@ -128,20 +138,20 @@ private:
         const bool stopped = engine.loopsStopped.load() != 0 || engine.loopStoppedOut[ub].load() != 0;
         const bool playing = loop && x.live && ! stopped && x.st == loopPlay;
         const bool leaving = playing && engine.loopStopPendOut[ub].load() != 0;
-        const bool pad = x.act && engine.padBlock.load() == x.b && engine.padRow.load() == x.r;
-        const juce::Rectangle<float> num (t.withTrimmedLeft (t.getWidth() * 0.78f).withTrimmedRight (13.0f * q.kx));
+        const juce::Rectangle<float> num (t.getX(), t.getY(), 34.0f * q.kx, t.getHeight());
         const juce::Point<float> right (t.getRight() - 21.0f * q.kx, t.getCentreY());
         auto fill = [&] (juce::Colour c) { g.setColour (c); g.fillRoundedRectangle (t, cr); };
         auto dot = [&] (juce::Point<float> c, float rad, juce::Colour k) { g.setColour (k); g.fillEllipse (c.x - rad, c.y - rad, 2.0f * rad, 2.0f * rad); };
-        auto bars = [&] (juce::Colour c, double beats)
+        auto number = [&] (juce::Colour c)   // ποια λούπα του block είναι: 1-8 από πάνω προς τα κάτω, σε κάθε block από την αρχή
         {
             g.setColour (c); g.setFont (hobby::makeFont (face, 18.0f * fs).boldened());
-            g.drawText (juce::String (juce::roundToInt (juce::jmax (1.0, beats / beatsPerBar))), num, juce::Justification::centredRight, false);
+            g.drawText (juce::String (x.r + 1), num, juce::Justification::centred, false);
         };
+        const float x0 = t.getX() + 36.0f * q.kx, span = 146.0f * q.kx;   // η λούπα από την αρχή ως το τέλος της, δεξιά από τον αριθμό. Νότες και γραμμή στον ίδιο χώρο: η γραμμή περνά από τη νότα όταν ακούγεται
         auto notes = [&] (juce::Colour c)
         {
             g.setColour (c);
-            const float x0 = t.getX() + 14.0f * q.kx, w = 130.0f * q.kx, h = juce::jmax (2.0f, 4.5f * q.ky), y0 = t.getY() + 9.0f * q.ky, hh = t.getHeight() - 18.0f * q.ky - h;
+            const float w = span, h = juce::jmax (2.0f, 4.5f * q.ky), y0 = t.getY() + 9.0f * q.ky, hh = t.getHeight() - 18.0f * q.ky - h;
             for (const auto& n : tiles[ub][(size_t) x.r].notes)
             {
                 const float nx = juce::jlimit (0.0f, 1.0f, n.x);
@@ -151,33 +161,30 @@ private:
 
         if (rec || (x.pend && x.pendRec))
         {
-            const int len = rec ? engine.recBarsOut[ub].load() : 0;   // γράφει: το μήκος προς το οποίο πάει. 0 = περιμένει (το μέτρο ή την πρώτη νότα)
-            const bool lit = len > 0 || x.blink;
+            const bool lit = rec ? engine.recClosing[ub].load() == 0 || x.blink : engine.countBlink (x.b);   // περιμένει: αναβοσβήνει στο beat · γράφει: σταθερό κόκκινο · κλείνει: αναβοσβήνει ως το τέλος του μέτρου
             fill (lit ? hobby::kRed : base);
-            if (len > 0) bars (white, len * beatsPerBar);
+            number (lit ? white : hobby::kRed);
             dot (t.getCentre(), 8.0f * fs, lit ? white : hobby::kRed);
             return;
         }
-        if (pad) { fill (white); dot (t.getCentre(), 8.0f * fs, hobby::kRed); return; }
-        if (! loop) { fill (base); if (x.act) dot (t.getCentre(), 3.0f * fs, juce::Colour (0xff5a514a)); return; }
+        if (! loop) { fill (base); if (x.act) number (juce::Colour (0xff5a514a)); return; }
 
-        const double beats = tiles[ub][(size_t) x.r].beats;
         if (playing && ! (leaving && x.blink))
         {
             fill (col);
             const double L = engine.loopBeatsOut[ub].load(), a = engine.loopAnchorOut[ub].load();
             if (L > 0.0)
             {
-                const float ph = (float) (std::fmod (std::fmod (x.now - a, L) + L, L) / L), px = t.getX() + ph * t.getWidth();
+                const float ph = (float) (std::fmod (std::fmod (x.now - a, L) + L, L) / L), px = x0 + ph * span;
                 {
                     juce::Graphics::ScopedSaveState ss (g);
                     g.reduceClipRegion (t.withRight (px).getSmallestIntegerContainer());
                     g.setColour (juce::Colours::white.withAlpha (0.22f)); g.fillRoundedRectangle (t, cr);
                 }
                 notes (dark.withAlpha (0.75f));
-                g.setColour (juce::Colours::white); g.fillRect (juce::jmin (px, t.getRight() - 3.0f), t.getY(), 3.0f * juce::jmax (0.7f, q.s), t.getHeight());
+                g.setColour (juce::Colours::white); g.fillRect (px, t.getY(), 3.0f * juce::jmax (0.7f, q.s), t.getHeight());
             }
-            bars (dark, L);
+            number (dark);
             return;
         }
         fill (base); fill (col.withAlpha (x.pend ? 0.30f : 0.20f));
@@ -190,7 +197,7 @@ private:
             g.setColour (col.withAlpha (x.blink ? 1.0f : 0.35f)); g.fillPath (d);
             g.setColour (white); triangle (g, right, 8.0f * fs);
         }
-        else bars (col, beats);
+        number (x.pend ? white : col);
     }
 };
 }
