@@ -2,6 +2,7 @@
 //   autosave_test play   γράφει λούπες, πλακίδια και Rec Audio-In loop, περιμένει την αυτόματη αποθήκευση και «κολλάει» (_exit χωρίς κλείσιμο)
 //   autosave_test quit   ανοίγει ξανά, επαναφέρει, αλλάζει μία λούπα και κλείνει κανονικά αμέσως μετά
 //   autosave_test check  ανοίγει ξανά και ελέγχει ότι σώθηκαν όλα
+//   autosave_test s88 <serum_default_state.bin>   οι οθόνες των plugins στο S88, από τα κουμπιά του (Serum 2, s88.json, plugin χωρίς οθόνες)
 // Θέλει JUCE_MODAL_LOOPS_PERMITTED=1. MainT.cpp = το Main.cpp χωρίς το START_JUCE_APPLICATION.
 #include <sstream>
 #include <map>
@@ -42,6 +43,24 @@ static juce::String xmlAttrLayers (juce::XmlElement& root, int slot)   // οι �
     return {};
 }
 
+struct OwnPrm : public juce::HostedAudioProcessorParameter
+{
+    OwnPrm (int i, juce::String n, float v) : id (i), name (n), value (v) {}
+    juce::String getParameterID() const override { return juce::String (id); }
+    float getValue() const override { return value; } void setValue (float v) override { value = v; } float getDefaultValue() const override { return 0; }
+    juce::String getName (int) const override { return name; } juce::String getLabel() const override { return {}; }
+    juce::String getText (float v, int) const override { return juce::String (v, 2); } float getValueForText (const juce::String&) const override { return 0; }
+    int id; juce::String name; float value;
+};
+struct OwnPlug : public Fake
+{
+    juce::String nm; juce::MemoryBlock st; std::vector<OwnPrm*> ps;
+    OwnPlug (juce::String n, std::initializer_list<int> ids) : nm (n) { for (int i : ids) { ps.push_back (new OwnPrm (i, "P" + juce::String (i), 0.5f)); addHostedParameter (std::unique_ptr<juce::HostedAudioProcessorParameter> (ps.back())); } }
+    const juce::String getName() const override { return nm; }
+    void getStateInformation (juce::MemoryBlock& b) override { b = st; }
+    void setStateInformation (const void* d, int n) override { st.replaceAll (d, (size_t) n); }
+};
+
 int main (int argc, char** argv)
 {
     using namespace juce;
@@ -59,6 +78,35 @@ int main (int argc, char** argv)
     auto sameAudio = [&] (int seed) { int n = 0; std::vector<std::vector<float>> got; if (! e.audioLoop.snapshot (n, got) || n != len || got.size() != 2) return false; const auto want = audio (seed); for (size_t l = 0; l < 2; ++l) for (size_t i = 0; i < want[l].size(); ++i) if (std::abs (want[l][i] - got[l][i]) > 1.0f / 30000.0f) return false; return true; };
     auto loop = [] (int note) { flow::LoopSnapshot q; q.beats = 8.0; q.layers = { { { 0.0, true, note, 100 }, { 1.0, false, note, 0 }, { 4.5, true, note + 3, 90 }, { 5.0, false, note + 3, 0 } } }; return q; };
     // τα ψεύτικα plugins δεν ξαναφορτώνονται από περιγραφή: στην επαναφορά ελέγχεται το αρχείο για τις ζωντανές λούπες, και η εφαρμογή για πλακίδια και ήχο
+    if (mode == "s88")
+    {
+        const auto folder = flow::S88Art::userFolder ("Own"); folder.createDirectory();
+        folder.getChildFile ("s88.json").replaceWithText (R"({"format":1,"match":"name","pages":[{"name":"ONE","params":["P1","P2"]},{"name":"TWO","params":["P3"]}]})");
+        auto* serum = new OwnPlug ("Serum 2", { 1000000, 1000001, 1000039, 2000000, 2000003, 3000000, 4000000, 7000000 });
+        OK (argc > 2 && File::getCurrentWorkingDirectory().getChildFile (String::fromUTF8 (argv[2])).loadFileAsData (serum->st));
+        auto* own = new OwnPlug ("Own", { 1, 2, 3 }); auto* plain = new OwnPlug ("Plain", { 1, 2 });
+        int b = 0; for (auto* p : { plain, serum, own }) { e.swapPlugin (b, std::unique_ptr<AudioPluginInstance> (p), false); e.lo[(size_t) b] = 36 + b * 12; e.hi[(size_t) b] = 47 + b * 12; e.zoneSeq[(size_t) b] = b + 1; ++b; }
+        pump (100);
+        auto tap = [&] (int c) { m.handleS88Control (c, 1); m.handleS88Control (c, 0); };
+        auto draw = [&] { Image l (Image::RGB, 480, 272, true), r (Image::RGB, 480, 272, true); Graphics gl (l), gr2 (r); m.drawS88Plug (gl, gr2); m.drawS88PlugTabs (gl, 0); m.drawS88PlugTabs (gr2, 1); m.drawS88Strip (gl, 0); m.s88LiveLamps(); m.s88PlugSig(); };
+        m.selected = 0; tap (40); tap (41); OK (! m.s88PlugLayer());                        // το παλιό κουμπί Params δεν κάνει τίποτα
+        m.handleS88Control (200, 50); OK (plain->ps[0]->value == 0.5f);
+        tap (7); OK (! m.s88PlugLayer() && ! m.s88PlugLock);                                // χωρίς δικές του οθόνες: τίποτα
+        m.selected = 1; tap (7); OK (m.s88PlugLayer() && m.s88SerumOn()); draw();
+        m.handleS88Control (203, 5); m.handleS88Control (200, 51); OK (serum->ps[2]->value > 0.55f);
+        for (int c : { 36, 37, 38, 39, 40 }) { tap (c); OK (m.s88Serum.getPage() == c - 35 && m.s88PlugLayer()); draw(); } tap (41); OK (m.s88Serum.getPage() == 5);
+        OK (m.s88TopLamps[5].load() > 0 && m.s88TopLamps[6].load() == 0);
+        tap (36); m.handleS88Control (200, 51); OK (serum->ps[4]->value > 0.55f); m.handleS88Control (100, 1); OK (m.s88Serum.sub() == 1); pump (300);
+        m.selected = 0; OK (! m.s88PlugLayer()); m.selected = 1; OK (m.s88PlugLayer());      // άλλο block χωρίς οθόνες: φαίνεται το Flow
+        tap (7); OK (! m.s88PlugLayer());
+        m.handleS88Control (7, 1); OK (m.s88PlugLayer()); tap (37); m.handleS88Control (7, 0); OK (! m.s88PlugLayer());   // κρατημένο: όσο το κρατάς
+        m.selected = 2; tap (7); OK (m.s88PlugLayer() && ! m.s88SerumOn()); draw(); OK (m.s88PageParam (1) == own->ps[1] && m.s88PageParam (2) == nullptr);
+        m.handleS88Control (100, 1); OK (m.s88PageParam (0) == own->ps[2]); tap (35); OK (m.s88PageParam (0) == own->ps[0]); tap (29); OK (m.s88Page == 1); tap (37); OK (m.s88Page == 1);
+        m.handleS88Control (200, 51); OK (own->ps[2]->value > 0.55f);
+        e.swapPlugin (2, std::make_unique<OwnPlug> ("Plain", std::initializer_list<int> { 1 }), false); OK (! m.s88PlugLayer() && m.s88PageParam (0) == nullptr);   // άλλαξε το plugin
+        folder.deleteRecursively();
+        std::printf ("s88: %d έλεγχοι, %d αποτυχίες\n", cnt, bad); std::fflush (stdout); _exit (bad ? 1 : 0);
+    }
     if (mode == "play")
     {
         OK (! m.hasSessionBackup());
