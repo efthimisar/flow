@@ -6,6 +6,7 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "SmartCore.h"
+#include "FollowChord.h"
 #include "RecorderEngine.h"
 #include "LinearTake.h"
 #include "LinearPlayer.h"
@@ -81,7 +82,7 @@ namespace flow
     inline bool isBlackKey (int n) { const int m = n % 12; return m == 1 || m == 3 || m == 6 || m == 8 || m == 10; }
 
     // γεγονός loop: phase σε beats μέσα στο loop (στην εγγραφή: απόλυτη θέση beat)
-    struct LoopEvent { double phase; bool on; int note; int vel; bool isRaw = false; int d2 = 0; };   // isRaw: note = status, vel = data1, d2 = data2 (CC, pitch bend, aftertouch)
+    struct LoopEvent { double phase; bool on; int note; int vel; bool isRaw = false; int d2 = 0; int src = -1; };   // isRaw: note = status, vel = data1, d2 = data2 (CC, pitch bend, aftertouch). src: πάνω σε ποια συγχορδία γράφτηκε η νότα (FollowChord::pack, -1 = άγνωστο)
 
     // ζευγάρια on/off νοτών ενός layer (με τη σειρά του vector). {on, off}: off = -1 αν δεν έχει off. Νότα που τυλίγεται (off πριν το on) ζευγαρώνει κυκλικά.
     inline void pairLoopNotes (const std::vector<LoopEvent>& ev, std::vector<std::array<int, 2>>& out)
@@ -302,10 +303,11 @@ namespace flow
             }
             return (sxx > 1.0e-9f && syy > 1.0e-9f) ? sxy / std::sqrt (sxx * syy) : 0.0f;
         }
+        static const float* keyMajor() { static const float v[12] = { 6.35f, 2.23f, 3.48f, 2.33f, 4.38f, 4.09f, 2.52f, 5.19f, 2.39f, 3.66f, 2.29f, 2.88f }; return v; }
+        static const float* keyMinor() { static const float v[12] = { 6.33f, 2.68f, 3.52f, 5.38f, 2.60f, 3.53f, 2.54f, 4.75f, 3.98f, 2.69f, 3.34f, 3.17f }; return v; }
         void keyAutoUpdate()
         {
-            static const float maj[12] = { 6.35f, 2.23f, 3.48f, 2.33f, 4.38f, 4.09f, 2.52f, 5.19f, 2.39f, 3.66f, 2.29f, 2.88f };
-            static const float mnr[12] = { 6.33f, 2.68f, 3.52f, 5.38f, 2.60f, 3.53f, 2.54f, 4.75f, 3.98f, 2.69f, 3.34f, 3.17f };
+            const float* const maj = keyMajor(); const float* const mnr = keyMinor();
             const uint64_t lo = pressBits[0].load(), hi = pressBits[1].load();
             const uint64_t nlo = lo & ~prevPressLo, nhi = hi & ~prevPressHi;
             prevPressLo = lo; prevPressHi = hi;
@@ -2166,6 +2168,7 @@ namespace flow
             dispatchIncoming (numSamples, gs, sr);
             keyAutoUpdate();
             followUpdateTarget();
+            followMasterLoop (blkBeat0, blkBeat0 + (double) numSamples * blkBps);
             processPedalTaps (gs, sr);
             tapActiveOut = (lastTapT > 0 && (double) (gs - lastTapT) < 3.0 * sr) ? 1 : 0;
 
@@ -2432,6 +2435,8 @@ namespace flow
             int rawIndex = -1;
             bool rawLoop = false;
             int d2 = 0;
+            int src = -1;      // LoopEvt: LoopEvent::src
+            double at = 0.0;   // LoopEvt: η στιγμή της νότας σε beats
         };
 
         struct Block
@@ -2538,11 +2543,164 @@ namespace flow
             return t[juce::jlimit (0, 2, type)];
         }
 
-        // η νότα της λούπας μεταφέρεται από την κλίμακα που ηχογράφησες στην κλίμακα της συγχορδίας, βαθμίδα προς βαθμίδα
+        bool follows (int b) const { return followOn.load() != 0 && followBlock[(size_t) b].load() != 0 && b != mfBlock.load(); }   // το MF block είναι η πηγή: δεν ακολουθεί
+
+        // η νότα που παίζεις μεταφέρεται από την κλίμακα που ηχογράφησες στην κλίμακα της συγχορδίας, βαθμίδα προς βαθμίδα
         int followMapNote (int b, int note) const
         {
-            if (followOn.load() == 0 || followBlock[(size_t) b].load() == 0 || b == mfBlock.load()) return note;   // το MF block είναι η πηγή: δεν ακολουθεί
+            if (! follows (b)) return note;
             return followMapNoteTo (note, followRoot.load(), followType.load(), followTRoot.load(), followTType.load());
+        }
+        // το ίδιο τη στιγμή x (beats): όταν οδηγεί η λούπα του Master, μετρά η συγχορδία εκείνης της στιγμής
+        int followMapNoteAt (int b, int note, double x) const
+        {
+            if (! follows (b)) return note;
+            const auto* c = loopLeads ? masterChordAt (x + followEarly) : nullptr;
+            if (c == nullptr) return followMapNote (b, note);
+            return followMapNoteTo (note, followRoot.load(), followType.load(), c->root, c->type < 0 ? followType.load() : c->type);
+        }
+
+        // ---- Η λούπα του Master οδηγεί: τα πλήκτρα που κρατάς στο Master υπερισχύουν· όταν τα αφήσεις, συνεχίζει η λούπα
+        static constexpr double followEarly = 0.125;   // beats: μια νότα λίγο πριν από τη συγχορδία (ή συγχορδία που άνοιξε λίγο αργά) πάει στη νέα
+        struct MasterLoop { ChordTrack track; double from = 0.0, until = 1.0e18; bool on = false; };
+        MasterLoop mLoop, mNext;                       // αυτή που παίζει · αυτή που μπαίνει μέσα σε αυτόν τον buffer
+        bool liveLeads = false, loopLeads = false;
+        FollowChord lastLead;                          // η τελευταία συγχορδία που οδήγησε (από πλήκτρα ή λούπα)
+        int seenMf = -1;
+
+        const FollowChord* masterChordAt (double x) const
+        {
+            if (mNext.on && x - followEarly >= mNext.from - 1.0e-9) return mNext.track.at (x - mNext.from);
+            if (mLoop.on && x - followEarly < mLoop.until) return mLoop.track.at (x - mLoop.from);
+            return nullptr;
+        }
+
+        template <typename Layers>
+        static void readMaster (MasterLoop& m, const Layers& layers, int n, unsigned mute, const std::array<double, maxLayers>& beats, const std::array<int, maxLayers>& mode, double whole)
+        {
+            auto len = [&] (int l) { return beats[(size_t) l] > 0.0 ? beats[(size_t) l] : whole; };
+            uint64_t h = 1469598103934665603ull;
+            auto mix = [&h] (uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+            bool cyc = false;
+            for (int l = 0; l < n; ++l) if (((mute >> l) & 1u) == 0 && mode[(size_t) l] == 0) cyc = true;
+            auto uses = [&] (int l) { return ((mute >> l) & 1u) == 0 && (! cyc || mode[(size_t) l] == 0); };
+            for (int l = 0; l < n; ++l)
+            {
+                if (! uses (l)) continue;
+                mix ((uint64_t) std::llround (len (l) * 1.0e6));
+                for (const auto& e : layers[(size_t) l]) { mix ((uint64_t) std::llround (e.phase * 1.0e6)); mix ((uint64_t) (e.note | (e.vel << 8) | (e.d2 << 16) | (e.on ? 1 << 24 : 0) | (e.isRaw ? 1 << 25 : 0))); }
+            }
+            if (h == m.track.key) return;              // ίδιες νότες: ίδιες συγχορδίες
+            m.track.key = h; m.track.len = whole; m.track.ev.clear();
+            for (int l = 0; l < n; ++l)
+            {
+                const double L = len (l);
+                if (! uses (l) || L <= 0.0) continue;
+                for (double at = 0.0; at < whole - 1.0e-6; at += L)
+                    for (const auto& e : layers[(size_t) l])
+                    {
+                        if (m.track.ev.size() >= m.track.ev.capacity() || at + e.phase >= whole) continue;
+                        if (! e.isRaw) m.track.ev.push_back ({ at + e.phase, e.on, e.note, false });
+                        else if ((e.note & 0xf0) == 0xb0 && e.vel == 64) m.track.ev.push_back ({ at + e.phase, e.d2 >= 64, 0, true });
+                    }
+            }
+            m.track.build();
+        }
+
+        void readMasterLoops (double beat0)
+        {
+            mLoop.on = mNext.on = false;
+            const int mf = mfBlock.load();
+            if (mf < 0 || mf >= numBlocks) return;
+            const auto& B = blocks[(size_t) mf];
+            if (B.plugin == nullptr || blockOff[(size_t) mf].load() != 0) return;
+            if (B.loopState == loopPlay && B.nLayers > 0 && B.loopBeats > 0.0 && ! B.userStopped && loopsStopped.load() == 0 && (B.playAt < 0.0 || beat0 + blkBps * blkSamples > B.playAt))
+            {
+                bool cyc = false; double once = -1.0;
+                for (int l = 0; l < B.nLayers; ++l)
+                    if (((B.muteMask >> l) & 1u) == 0) { if (B.layerMode[(size_t) l] == 0) cyc = true; else once = std::max (once, std::max (B.layerStart[(size_t) l], B.layerArm[(size_t) l])); }
+                if (cyc || once >= 0.0)
+                {
+                    readMaster (mLoop, B.layerEv, B.nLayers, B.muteMask, B.layerBeats, B.layerMode, B.loopBeats);
+                    mLoop.from = cyc ? B.loopAnchor : once;
+                    mLoop.until = B.stopLoopAt >= 0.0 ? B.stopLoopAt : cyc ? 1.0e18 : once + B.loopBeats;
+                    mLoop.on = ! mLoop.track.list.empty();
+                }
+            }
+            if (B.swRow >= 0)                          // η νέα λούπα μπαίνει σε αυτόν τον buffer: τα άλλα block μπορεί να παίξουν πριν από το Master
+            {
+                mLoop.until = std::min (mLoop.until, B.swAt - 1.0e-9);
+                const bool same = B.swRow == liveRow[(size_t) mf].load();
+                const auto& x = slots[(size_t) mf][(size_t) B.swRow];
+                if (B.swRec) return;
+                if (same && B.nLayers > 0) readMaster (mNext, B.layerEv, B.nLayers, B.muteMask, B.layerBeats, B.layerMode, B.loopBeats);
+                else if (! same && x.nLayers > 0) readMaster (mNext, x.layers, x.nLayers, x.mute, x.lbeats, x.lmode, x.beats);
+                else return;
+                mNext.from = B.swAt; mNext.on = ! mNext.track.list.empty();
+            }
+        }
+
+        // από ποια συγχορδία ξεκινά μια νότα που γράφεται τώρα: αυτή που ακούς από το Master, ή η κλίμακα πηγής αν η νότα μεταφέρεται ήδη όσο παίζεις
+        int recordSource (int b, double x) const
+        {
+            if (mfBlock.load() < 0 || b == mfBlock.load()) return -1;
+            const auto& B = blocks[(size_t) b];
+            if (follows (b) && ! (B.loopState == loopPlay && B.nLayers > 0)) return followRoot.load() | (followType.load() << 4);
+            if (liveLeads) return lastLead.pack();
+            if (const auto* c = loopLeads ? masterChordAt (x + followEarly) : nullptr) return c->pack();
+            return -1;
+        }
+
+        // λούπα χωρίς γραμμένη συγχορδία (παλιό set, ή χωρίς Master τότε): η κλίμακά της από τις δικές της νότες. Η πρώτη νότα του κύκλου βαραίνει περισσότερο
+        static int loopSource (const Block& B)
+        {
+            std::array<float, 12> h {};
+            double first = 1.0e18; int fn = -1, mask = 0;
+            for (int l = 0; l < B.nLayers; ++l)
+                for (const auto& e : B.layerEv[(size_t) l])
+                {
+                    if (! e.on || e.isRaw) continue;
+                    h[(size_t) (e.note % 12)] += 1.0f; mask |= 1 << (e.note % 12);
+                    if (e.phase < first - 1.0e-6 || (std::abs (e.phase - first) <= 1.0e-6 && e.note < fn)) { first = e.phase; fn = e.note; }
+                }
+            if (fn < 0) return -1;
+            h[(size_t) (fn % 12)] += 2.0f;
+            float best = -2.0f; FollowChord c;
+            for (int r = 0; r < 12; ++r)
+                for (int t = 0; t < 2; ++t)
+                    if (const float q = keyCorr (h, t == 0 ? keyMajor() : keyMinor(), r); q > best) { best = q; c.root = r; c.type = t; }
+            if (((mask >> ((c.root + 3) % 12)) & 1) == 0 && ((mask >> ((c.root + 4) % 12)) & 1) == 0) c.type = -1;
+            return c.pack();
+        }
+
+        // οι νότες που βγάζει τώρα μια νότα λούπας (χωρίς transpose). Επιστρέφει πόσες· 0 = μία, στο out[0] (όχι Poly)
+        int followLoopNote (const Block& B, int b, int note, int src, double x, std::array<int, maxPolyVoices>& out) const
+        {
+            out[0] = note;
+            if (! follows (b)) return 0;
+            const bool poly = followPolyBlock[(size_t) b].load() != 0;
+            int sR = followRoot.load(), sT = followType.load();
+            if (mfBlock.load() >= 0)                   // με Master κάθε νότα ξέρει τη δική της πηγή. Με χειροκίνητη κλίμακα μετρά αυτή, όπου δεν είναι γραμμένη άλλη
+            {
+                if (src < 0 && followAuto.load() != 0) src = loopSource (B);
+                if (src >= 0) { sR = FollowChord::rootOf (src); sT = FollowChord::typeOf (src); }
+            }
+            auto map = [&] (int tR, int tT) { const int s = sT < 0 ? (tT < 0 ? 0 : tT) : sT; return followMapNoteTo (note, sR, s, tR, tT < 0 ? s : tT); };
+            if (const auto* c = loopLeads ? masterChordAt (x + followEarly) : nullptr)
+            {
+                if (! poly) { out[0] = map (c->root, c->type); return 0; }
+                for (int v = 0; v < c->n; ++v) out[(size_t) v] = map (c->voice[(size_t) v], sT);
+                return c->n;
+            }
+            if (poly && followVoiceN.load() > 0)
+            {
+                const int nv = juce::jlimit (1, maxPolyVoices, followVoiceN.load());
+                for (int v = 0; v < nv; ++v) out[(size_t) v] = map (followVoiceRoot[(size_t) v].load(), sT);
+                return nv;
+            }
+            if (mfBlock.load() >= 0 && ! lastLead.ok()) return 0;   // το Master δεν έχει παίξει ακόμη συγχορδία: η λούπα μένει όπως γράφτηκε
+            out[0] = map (followTRoot.load(), followTType.load());
+            return 0;
         }
 
         static int followMapNoteTo (int note, int sR, int sT, int tR, int tT)
@@ -2566,6 +2724,14 @@ namespace flow
             const uint64_t lo = pressBits[0].load(), hi = pressBits[1].load();
             const bool newPress = ((lo & ~tgtPrevLo) | (hi & ~tgtPrevHi)) != 0;
             tgtPrevLo = lo; tgtPrevHi = hi;
+            const int mf = mfBlock.load();
+            if (mf != seenMf) { seenMf = mf; liveLeads = false; lastLead = {}; }
+            if (liveLeads)                             // άφησες όλα τα πλήκτρα του Master: η λούπα του ξαναοδηγεί
+            {
+                bool any = false;
+                for (int n = 0; n < 128 && ! any; ++n) any = (((n < 64 ? lo >> n : hi >> (n - 64)) & 1u) != 0) && noteBelongsToMf (n);
+                if (! any) liveLeads = false;
+            }
             // Ο στόχος αλλάζει μόνο όταν πατηθεί νέο πλήκτρο. Όταν αφήνεις τη συγχορδία, τα πλήκτρα δεν σηκώνονται ταυτόχρονα
             // και η «χαμηλότερη νότα που έμεινε» θα έσερνε τη ρίζα σε άλλη νότα (τα latched blocks γύριζαν σε λάθος νότα).
             if (! newPress) return;
@@ -2590,14 +2756,19 @@ namespace flow
                 if (cnt > 0)
                 {
                     followVoiceN = cnt;
-                    if (pcs < 3) { followTRoot = followVoiceRoot[0].load(); followTType = followType.load(); }
+                    if (pcs < 3)
+                    {
+                        followTRoot = followVoiceRoot[0].load(); followTType = followType.load();
+                        if (mf >= 0) { liveLeads = true; lastLead = {}; lastLead.root = followTRoot.load(); }
+                    }
                 }
                 // με 3+ νότες συνεχίζει παρακάτω: ρίζα και τύπος της συγχορδίας για τα live (latched) blocks
             }
             if (pcs < 3) return;
-            const int root = lowest % 12;
-            const bool m3 = ((mask >> ((root + 3) % 12)) & 1) != 0, M3 = ((mask >> ((root + 4) % 12)) & 1) != 0;
-            const int type = (m3 && ! M3) ? 1 : (M3 && ! m3) ? 0 : followType.load();
+            int root = 0, third = -1;
+            identifyChord (mask, lowest, root, third);
+            const int type = third < 0 ? followType.load() : third;
+            if (mf >= 0) { liveLeads = true; lastLead = {}; lastLead.root = root; lastLead.type = third; }
             if (root * 2 + type != lastChordKey) { lastChordKey = root * 2 + type; ++chordGen; }   // αλλαγή συγχορδίας: ξαναπαίζουν τα hold-at-end
             if (followOn.load() == 0)    // με σβηστό Follow: μαθαίνει την τονικότητα πηγής από την τελευταία συγχορδία
             {
@@ -2606,6 +2777,32 @@ namespace flow
             }
             followTRoot = root;
             followTType = type;
+        }
+
+        // μετά το rowsProcess και το followUpdateTarget: τι λέει η λούπα του Master σε αυτόν τον buffer. Ο γενικός στόχος (κρατημένες νότες, arpeggiator) ακολουθεί κι αυτός
+        void followMasterLoop (double beat0, double beat1)
+        {
+            readMasterLoops (beat0);
+            loopLeads = ! liveLeads && (mLoop.on || mNext.on);
+            if (! loopLeads) return;
+            if (followOn.load() == 0)                  // με σβηστό Follow: η πρώτη συγχορδία της λούπας είναι η τονικότητα πηγής
+            {
+                const auto& c = (mNext.on ? mNext : mLoop).track.list.front().c;
+                followHomeRoot = c.root; followHomeType = c.type < 0 ? followType.load() : c.type; followHomeSet = 1;
+                return;
+            }
+            if (const auto* c = masterChordAt (beat1 - 1.0e-6))
+            {
+                lastLead = *c;
+                followTRoot = c->root; followTType = c->type < 0 ? followType.load() : c->type;
+                for (int v = 0; v < c->n; ++v) followVoiceRoot[(size_t) v] = c->voice[(size_t) v];
+                followVoiceN = c->n;
+            }
+            if (const auto* c = masterChordAt (beat0 + followEarly))   // λίγο νωρίτερα, ώστε τα hold-at-end να προλαβαίνουν το μέτρο
+            {
+                const int k = c->root * 2 + (c->type < 0 ? followType.load() : c->type);
+                if (k != lastChordKey) { lastChordKey = k; ++chordGen; }
+            }
         }
 
         static float smartLevel (float meanSquare)
@@ -3688,7 +3885,7 @@ private:
             {
                 // Follow: ένα block χωρίς λούπα που παίζει (π.χ. με arpeggiator) ακολουθεί κι αυτό τη συγχορδία
                 const bool looped = B.loopState == loopPlay && B.nLayers > 0;
-                const int fn = looped ? note : followMapNote (b, note);
+                const int fn = looped ? note : followMapNoteAt (b, note, blkBeat0 + (double) pos * blkBps);
                 B.outNote[(size_t) note] = (uint8_t) juce::jlimit (0, 127, fn + transpose[(size_t) b].load());
                 const size_t o = (size_t) B.outNote[(size_t) note];
                 if (! B.loopOutHeld[o]) B.out.addEvent (juce::MidiMessage::noteOn (1, B.outNote[(size_t) note], (juce::uint8) vel), pos);   // η λούπα την κρατά ήδη: δεν ξαναχτυπά
@@ -3705,13 +3902,14 @@ private:
 
             if (B.loopState == loopRec)
             {
-                B.rec.push_back ({ blkBeat0 + (double) pos * blkBps, on, note, vel });
+                const double bt = blkBeat0 + (double) pos * blkBps;
+                B.rec.push_back ({ bt, on, note, vel, false, 0, on ? recordSource (b, bt) : -1 });
                 B.recOpen.set ((size_t) note, on);
             }
             else if (B.loopState == loopOff || B.loopState == loopPlay)
             {
                 const double bt = blkBeat0 + (double) pos * blkBps;
-                B.preRec.push_back ({ bt, on, note, vel });
+                B.preRec.push_back ({ bt, on, note, vel, false, 0, on ? recordSource (b, bt) : -1 });
                 size_t cut = 0;
                 while (cut < B.preRec.size() && B.preRec[cut].phase < bt - 4.0 * beatsPerBar) ++cut;   // κρατάμε μέχρι 4 μέτρα πίσω
                 if (cut > 0) B.preRec.erase (B.preRec.begin(), B.preRec.begin() + (long) cut);
@@ -4004,7 +4202,7 @@ private:
 
                 double p = std::fmod (a - anchor, len);   // φάση μέσα στη λούπα, από την αρχή της
                 if (p < 0.0) p += len;
-                dst.push_back ({ p, e.on, e.note, e.vel });
+                dst.push_back ({ p, e.on, e.note, e.vel, false, 0, e.src });
             }
 
             // Η ίδια νότα που παίζεται γρήγορα: μετά το snap το off της πρώτης μπορεί να πέσει μετά το on της δεύτερης και να την κόψει.
@@ -4440,7 +4638,7 @@ private:
                         Action a;
                         a.pos = juce::jlimit (0, numSamples - 1, (int) ((x - beat0) / blkBps));
                         a.order = 3; a.kind = Kind::LoopEvt;
-                        a.note = e.note; a.on = e.on; a.rawLoop = e.isRaw; a.d2 = e.d2;
+                        a.note = e.note; a.on = e.on; a.rawLoop = e.isRaw; a.d2 = e.d2; a.src = e.src; a.at = x;
                         a.vel = (e.on && ! e.isRaw) ? juce::jmax (1, (int) std::lround ((float) e.vel * lgain)) : e.vel;
                         actions.push_back (a);
                     };
@@ -4581,16 +4779,15 @@ private:
                         }
                         if (a.on)
                         {
-                            const bool poly = followPolyBlock[(size_t) b].load() != 0 && followOn.load() != 0 && followBlock[(size_t) b].load() != 0
-                                              && b != mfBlock.load() && followVoiceN.load() > 0;
-                            if (poly)
+                            std::array<int, maxPolyVoices> to {};
+                            const int nv = followLoopNote (B, b, a.note, a.src, a.at, to);
+                            if (nv > 0)   // Poly: μία φωνή για κάθε νότα της συγχορδίας
                             {
-                                const int nv = juce::jlimit (1, maxPolyVoices, followVoiceN.load());
                                 const int vel = juce::jlimit (1, 127, (int) std::lround ((float) a.vel / std::sqrt ((float) nv)));
                                 int cnt = 0;
                                 for (int v = 0; v < nv; ++v)
                                 {
-                                    const int o = juce::jlimit (0, 127, followMapNoteTo (a.note, followRoot.load(), followType.load(), followVoiceRoot[(size_t) v].load(), followType.load()) + transpose[(size_t) b].load());
+                                    const int o = juce::jlimit (0, 127, to[(size_t) v] + transpose[(size_t) b].load());
                                     bool dup = false;
                                     for (int k = 0; k < cnt; ++k) dup = dup || B.loopOutV[(size_t) a.note][(size_t) k] == o;
                                     if (dup) continue;
@@ -4603,7 +4800,7 @@ private:
                             else
                             {
                                 B.loopVoiceN[(size_t) a.note] = 0;
-                                B.loopOut[(size_t) a.note] = (uint8_t) juce::jlimit (0, 127, followMapNote (b, a.note) + transpose[(size_t) b].load());
+                                B.loopOut[(size_t) a.note] = (uint8_t) juce::jlimit (0, 127, to[0] + transpose[(size_t) b].load());
                                 const size_t o = (size_t) B.loopOut[(size_t) a.note];
                                 if (! B.liveOutHeld[o]) B.out.addEvent (juce::MidiMessage::noteOn (1, B.loopOut[(size_t) a.note], (juce::uint8) a.vel), a.pos);
                                 B.loopOutHeld.set (o);

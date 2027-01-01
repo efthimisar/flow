@@ -9,9 +9,11 @@ inline juce::String loopToText (const std::vector<LoopEvent>& ev)
     juce::StringArray tokens;
     for (auto& e : ev)
         tokens.add (e.isRaw ? juce::String (e.phase, 6) + ":2:" + juce::String (e.note) + ":" + juce::String (e.vel) + ":" + juce::String (e.d2)
-                            : juce::String (e.phase, 6) + ":" + juce::String (e.on ? 1 : 0) + ":" + juce::String (e.note) + ":" + juce::String (e.vel));
+                            : juce::String (e.phase, 6) + ":" + juce::String (e.on ? 1 : 0) + ":" + juce::String (e.note) + ":" + juce::String (e.vel) + (e.on && e.src >= 0 ? ":" + juce::String (e.src) : juce::String()));
     return tokens.joinIntoString (" ");
 }
+
+inline int srcFromText (int v) { return v >= 0 && (v & 15) < 12 && (v >> 4) < 3 ? v : -1; }
 
 inline std::vector<LoopEvent> loopFromText (const juce::String& text)
 {
@@ -24,8 +26,8 @@ inline std::vector<LoopEvent> loopFromText (const juce::String& text)
         f.addTokens (t, ":", "");
         if (f.size() == 5 && f[1].getIntValue() == 2)
             ev.push_back ({ f[0].getDoubleValue(), true, juce::jlimit (0, 255, f[2].getIntValue()), juce::jlimit (0, 127, f[3].getIntValue()), true, juce::jlimit (0, 127, f[4].getIntValue()) });
-        else if (f.size() == 4)
-            ev.push_back ({ f[0].getDoubleValue(), f[1].getIntValue() != 0, juce::jlimit (0, 127, f[2].getIntValue()), juce::jlimit (0, 127, f[3].getIntValue()) });
+        else if (f.size() == 4 || f.size() == 5)   // 5ο πεδίο: η συγχορδία πάνω στην οποία γράφτηκε (Follow)
+            ev.push_back ({ f[0].getDoubleValue(), f[1].getIntValue() != 0, juce::jlimit (0, 127, f[2].getIntValue()), juce::jlimit (0, 127, f[3].getIntValue()), false, 0, f.size() == 5 ? srcFromText (f[4].getIntValue()) : -1 });
     }
     return ev;
 }

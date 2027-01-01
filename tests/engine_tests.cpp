@@ -15,6 +15,7 @@
 #include <cmath>
 #define private public
 #include "../Source/Engine.h"
+#include "../Source/SlotXml.h"
 #undef private
 #include <cstdio>
 #include <mutex>
@@ -436,6 +437,180 @@ static void t_play_stop_all()
     CHECK (e.audioLoop.getState() == AudioLoop::Stopped);                       // το είχες σταματήσει εσύ: το Play όλων δεν το ξεκινά
 }
 
+
+// ---- Follow: οι νότες που βγαίνουν. Το Master (block 3) παίζεται μετά το μπάσο (block 0) μέσα στον ίδιο buffer
+struct FollowRig : Rig
+{
+    static constexpr int M = 3;
+    FollowRig (bool on = true)
+    {
+        add (0, 21, 47); add (M, 48, 84);
+        e.mfBlock = M;
+        if (on) e.setFollow (1);
+    }
+    using Notes = std::vector<std::array<double, 3>>;   // αρχή, διάρκεια, νότα
+    static std::vector<LoopEvent> events (const Notes& ns, double L, int src = -1)
+    {
+        std::vector<LoopEvent> v;
+        for (auto& n : ns) { v.push_back ({ n[0], true, (int) n[2], 100, false, 0, src }); v.push_back ({ std::fmod (n[0] + n[1], L), false, (int) n[2], 0 }); }
+        return v;
+    }
+    void loop (int b, double L, const Notes& ns, int src = -1)
+    {
+        auto& B = e.blocks[(size_t) b];
+        B.layerEv[0] = events (ns, L, src); B.nLayers = 1; B.loopBeats = B.layerBeats[0] = L; B.layerMode[0] = 0; B.loopAnchor = 0.0; B.loopState = loopPlay;
+    }
+    void slot (int b, int row, double L, const Notes& ns) { LoopSlot x; x.nLayers = 1; x.beats = x.lbeats[0] = L; x.layers[0] = events (ns, L); e.setSlot (b, row, x); }
+    void upTo (double beat) { while (e.beatPos < beat) step (1); }
+    std::vector<int> played (int b, double beat)        // οι νότες που ξεκίνησαν ως το beat
+    {
+        fk[b]->ev.clear(); upTo (beat);
+        std::vector<int> v; for (auto& x : fk[b]->ev) if (x.on) v.push_back (x.note);
+        return v;
+    }
+};
+using V = std::vector<int>;
+static FollowRig::Notes chord (double at, double dur, std::initializer_list<int> ns, double strum = 0.0)
+{
+    FollowRig::Notes v; int i = 0;
+    for (int n : ns) v.push_back ({ at + strum * i++, dur, (double) n });
+    return v;
+}
+static FollowRig::Notes operator+ (FollowRig::Notes a, const FollowRig::Notes& b) { a.insert (a.end(), b.begin(), b.end()); return a; }
+static std::string txt (const V& v) { std::string s; for (int n : v) s += std::to_string (n) + " "; return s; }
+#define PLAYS(v, ...) do { const V got = (v), want = V __VA_ARGS__; CHECK (got == want); if (got != want) std::printf ("     βγήκαν: %s\n", txt (got).c_str()); } while (0)
+
+static void t_follow_chords()
+{
+    std::printf ("Follow: οι συγχορδίες της λούπας του Master\n");
+    auto track = [] (double L, const FollowRig::Notes& n) { ChordTrack t; t.len = L; for (auto& x : n) { t.ev.push_back ({ x[0], true, (int) x[2], false }); t.ev.push_back ({ std::fmod (x[0] + x[1], L), false, (int) x[2], false }); } t.build(); return t; };
+    auto is = [] (const FollowChord* c, int r, int t) { return c != nullptr && c->root == r && c->type == t; };
+    { auto t = track (8, chord (0, 3.9, { 57, 60, 64 }) + chord (4, 3.9, { 53, 57, 60 })); CHECK (t.list.size() == 2 && is (t.at (0), 9, 1) && is (t.at (3.99), 9, 1) && is (t.at (4), 5, 0) && is (t.at (7.9), 5, 0)); }
+    { auto t = track (8, chord (0, 3.5, { 57, 60, 64 }, 0.15) + chord (4, 3.5, { 53, 57, 60 }, 0.15)); CHECK (t.list.size() == 2 && is (t.at (0), 9, 1) && is (t.at (4), 5, 0)); }          // απλωμένες
+    { auto t = track (8, chord (0, 4.1, { 57, 60, 64 }) + chord (4, 4.1, { 55, 59, 62 })); CHECK (is (t.at (0), 9, 1) && is (t.at (4), 7, 0)); }                                           // legato: οι παλιές κρατούν λίγο πάνω στη νέα
+    { auto t = track (8, FollowRig::Notes { { 0, 7.9, 60 }, { 0, 3.9, 57 }, { 0, 3.9, 64 }, { 4, 3.9, 53 }, { 4, 3.9, 57 } }); CHECK (is (t.at (1), 9, 1) && is (t.at (5), 5, 0)); }          // κοινή νότα που μένει πατημένη
+    { auto t = track (4, chord (3.9, 3.8, { 57, 60, 64 }, 0.1)); CHECK (t.list.size() == 1 && is (t.at (0), 9, 1) && is (t.at (2), 9, 1)); }                                                  // πάνω στην αρχή του κύκλου
+    { auto t = track (8, FollowRig::Notes { { 0, .2, 57 }, { .5, .2, 60 }, { 1, .2, 64 }, { 4, .2, 53 }, { 4.5, .2, 57 }, { 5, .2, 60 } }); CHECK (is (t.at (0), 9, 1) && is (t.at (4), 5, 0)); } // αρπισμός με το χέρι
+    { auto t = track (4, chord (0, 3, { 52, 55, 60 })); CHECK (is (t.at (0), 0, 0)); }      // C/E
+    { auto t = track (4, chord (0, 3, { 55, 60, 64 })); CHECK (is (t.at (0), 0, 0)); }      // C/G
+    { auto t = track (4, chord (0, 3, { 48, 52, 57 })); CHECK (is (t.at (0), 9, 1)); }      // Am/C
+    { auto t = track (4, chord (0, 3, { 53, 60, 64, 67 })); CHECK (is (t.at (0), 5, -1)); } // F με C από πάνω: μένει F
+    { auto t = track (4, chord (0, 3, { 57, 60, 64, 67 })); CHECK (is (t.at (0), 9, 1)); }  // Am7
+    { auto t = track (4, chord (0, 3, { 50, 57 })); CHECK (t.list.empty()); }
+}
+
+static void t_follow_loop_leads()
+{
+    std::printf ("Follow: η λούπα του Master οδηγεί το μπάσο\n");
+    const FollowRig::Notes bassA { { 0, .5, 33 }, { 1, .5, 36 }, { 2, .5, 40 }, { 3, .5, 33 } };   // A C E A
+    const auto twoChords = chord (0, 3.9, { 57, 60, 64 }) + chord (4, 3.9, { 55, 59, 62 });        // Am, G
+    {   FollowRig r; r.loop (3, 8, twoChords); r.loop (0, 4, bassA);
+        PLAYS (r.played (0, 3.9), { 33, 36, 40, 33 });
+        PLAYS (r.played (0, 7.9), { 31, 35, 38, 31 });      // η πρώτη νότα του μέτρου είναι ήδη στη νέα συγχορδία
+        PLAYS (r.played (0, 11.9), { 33, 36, 40, 33 });
+        PLAYS (r.played (3, 15.9), { 55, 59, 62 }); }       // το ίδιο το Master δεν αλλάζει
+    {   FollowRig r; r.loop (3, 4, chord (0, 3.9, { 50, 53, 57 })); r.loop (0, 4, bassA);          // μία μόνο συγχορδία, Dm: το μπάσο πάει σε αυτήν
+        PLAYS (r.played (0, 3.9), { 38, 41, 45, 38 }); }
+    {   FollowRig r; r.loop (3, 4, chord (0, 3.7, { 50, 53, 57 }, 0.08)); r.loop (0, 4, bassA);    // στρωτή, όχι ακριβώς μαζί
+        PLAYS (r.played (0, 3.9), { 38, 41, 45, 38 }); }
+    {   FollowRig r (false); r.loop (3, 8, twoChords); r.loop (0, 4, bassA);                        // Follow σβηστό
+        PLAYS (r.played (0, 7.9), { 33, 36, 40, 33, 33, 36, 40, 33 }); }
+    {   FollowRig r; r.e.followBlock[0] = 0; r.loop (3, 8, twoChords); r.loop (0, 4, bassA);
+        PLAYS (r.played (0, 7.9), { 33, 36, 40, 33, 33, 36, 40, 33 }); }
+    {   FollowRig r; r.loop (3, 8, twoChords); r.loop (0, 4, bassA); r.e.activeSet = 1;             // ανοιχτό το άλλο set
+        PLAYS (r.played (0, 3.9), { 33, 36, 40, 33 }); PLAYS (r.played (0, 7.9), { 31, 35, 38, 31 }); }
+    {   FollowRig r; r.loop (3, 8, twoChords); r.loop (0, 4, { { 3.75, 0.5, 33 } });                // νότα 1/16 πριν από την αλλαγή: ακόμη η παλιά, και δεν κολλάει
+        r.upTo (8.5); CHECK (r.fk[0]->ons (33) == 1 && r.fk[0]->offs (33) == 1 && r.fk[0]->ons (31) == 1 && r.fk[0]->offs (31) == 1); }
+}
+
+static void t_follow_live_wins()
+{
+    std::printf ("Follow: ό,τι κρατάς στο Master υπερισχύει της λούπας του\n");
+    FollowRig r;
+    r.loop (3, 4, chord (0, 3.9, { 57, 60, 64 })); r.loop (0, 1, { { 0, .5, 33 } });
+    PLAYS (r.played (0, 1.6), { 33, 33 });
+    r.on (53); r.on (57); r.on (60);                        // F
+    PLAYS (r.played (0, 5.6), { 29, 29, 29, 29 });
+    r.off (57); r.off (53);                                 // όσο μένει έστω ένα πλήκτρο, μένει και η συγχορδία
+    PLAYS (r.played (0, 7.6), { 29, 29 });
+    r.off (60);
+    PLAYS (r.played (0, 9.6), { 33, 33 });                  // πίσω στη λούπα
+    r.e.blocks[3].userStopped = true;
+    PLAYS (r.played (0, 11.6), { 33, 33 });                 // το Master σταμάτησε: μένει η τελευταία
+    r.on (55); r.on (59); r.on (62); r.off (55); r.off (59); r.off (62);
+    PLAYS (r.played (0, 13.6), { 31, 31 });                 // όπως πριν: χωρίς λούπα μένει ό,τι έπαιξες τελευταίο
+}
+
+static void t_follow_switch()
+{
+    std::printf ("Follow: άλλη λούπα στο Master, η πρώτη νότα του μέτρου αλλάζει μαζί της\n");
+    FollowRig r;
+    r.loop (3, 4, chord (0, 3.9, { 57, 60, 64 })); r.slot (3, 1, 4, chord (0, 3.9, { 53, 57, 60 })); r.loop (0, 4, { { 0, 1, 33 }, { 2, 1, 33 } });
+    PLAYS (r.played (0, 1.0), { 33 });
+    r.e.pressTile (3, 1);
+    PLAYS (r.played (0, 3.9), { 33 });
+    PLAYS (r.played (0, 7.9), { 29, 29 });
+}
+
+static void t_follow_poly()
+{
+    std::printf ("Follow Poly: μία φωνή για κάθε νότα της συγχορδίας της λούπας\n");
+    FollowRig r; r.e.followPolyBlock[0] = 1;
+    r.loop (3, 8, chord (0, 3.9, { 57, 60, 64 }) + chord (4, 3.9, { 55, 59, 62 })); r.loop (0, 4, { { 0, 1, 33 } });
+    PLAYS (r.played (0, 3.9), { 33, 36, 40 - 12 });
+    PLAYS (r.played (0, 7.9), { 31, 35, 38 });
+    for (int n = 20; n < 60; ++n) CHECK (r.fk[0]->ons (n) == r.fk[0]->offs (n));
+}
+
+static void t_follow_recorded()
+{
+    std::printf ("Follow: μπάσο γραμμένο πάνω στις συγχορδίες δεν μετακινείται δεύτερη φορά\n");
+    const auto twoChords = chord (0, 3.9, { 57, 60, 64 }) + chord (4, 3.9, { 55, 59, 62 });
+    FollowRig r (false); r.e.snapQ = 2;
+    r.loop (3, 8, twoChords);
+    r.e.metroOn = false;
+    r.upTo (5); r.e.pressRec (0); r.upTo (8.0);             // Rec MIDI loop, από το επόμενο μέτρο
+    r.upTo (8.02); r.on (33); r.upTo (9); r.off (33); r.upTo (12.02); r.on (31); r.upTo (13); r.off (31);
+    r.upTo (15); r.e.pressRec (0); r.upTo (16.5);
+    auto& B = r.e.blocks[0];
+    CHECK (B.loopState == loopPlay && B.loopBeats == 8.0);
+    int a = -2, g = -2; for (auto& e : B.layerEv[0]) if (e.on) { if (e.note == 33) a = e.src; if (e.note == 31) g = e.src; }
+    CHECK (a == (9 | 16) && g == 7);
+    r.e.setFollow (1); r.upTo (23.9);
+    PLAYS (r.played (0, 31.9), { 33, 31 });                 // ίδιες συγχορδίες: ίδιο μπάσο
+    r.loop (3, 8, chord (0, 7.9, { 53, 57, 60 }));
+    PLAYS (r.played (0, 39.9), { 29, 29 });                 // όλο F: όλα πάνε στη F
+    const auto back = loopFromText (loopToText (B.layerEv[0]));   // το set τα θυμάται
+    CHECK (back.size() == B.layerEv[0].size());
+    for (size_t i = 0; i < back.size() && i < B.layerEv[0].size(); ++i) CHECK (back[i].src == B.layerEv[0][i].src && back[i].on == B.layerEv[0][i].on && back[i].note == B.layerEv[0][i].note);
+    const auto old = loopFromText ("0.000000:1:33:100 0.500000:0:33:0 0.600000:2:176:64:127");
+    CHECK (old.size() == 3 && old[0].src == -1 && old[2].isRaw && old[2].d2 == 127);
+}
+
+static void t_follow_live_play()
+{
+    std::printf ("Follow: ό,τι παίζεις στο μπάσο ακούγεται και γράφεται το ίδιο\n");
+    FollowRig r (false); r.e.snapQ = 2;
+    r.loop (3, 4, chord (0, 3.9, { 57, 60, 64 }));
+    r.upTo (1); r.e.setFollow (1);
+    r.loop (3, 8, chord (0, 3.9, { 57, 60, 64 }) + chord (4, 3.9, { 55, 59, 62 }));
+    r.fk[0]->ev.clear();
+    r.upTo (2); r.e.pressRec (0); r.upTo (4.02); r.on (33); r.upTo (5); r.off (33); r.upTo (7); r.e.pressRec (0); r.upTo (8.0 - 0.02);
+    CHECK (r.fk[0]->ons (31) == 1 && r.fk[0]->offs (31) == 1 && r.fk[0]->ons (33) == 0);   // πάνω στη G ακούς G
+    PLAYS (r.played (0, 11.9), { 33 });
+    PLAYS (r.played (0, 15.9), { 31 });
+}
+
+static void t_follow_no_master()
+{
+    std::printf ("Follow χωρίς Master: όπως πριν, οδηγούν μόνο τα πλήκτρα\n");
+    FollowRig r (false); r.e.mfBlock = -1; r.e.followAuto = 0; r.e.followSetScale (9, 1); r.e.setFollow (1);
+    r.loop (3, 4, chord (0, 3.9, { 50, 53, 57 })); r.e.followBlock[3] = 0; r.loop (0, 1, { { 0, .5, 33 } });
+    PLAYS (r.played (0, 1.6), { 33, 33 });
+    r.on (53); r.on (57); r.on (60);
+    PLAYS (r.played (0, 3.6), { 29, 29 });
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -443,6 +618,7 @@ int main()
     t_transpose(); t_all_keys(); t_empty_set(); t_many_switches();
    
     t_loop_edit(); t_live_note(); t_play_stop_all();
+    t_follow_chords(); t_follow_loop_leads(); t_follow_live_wins(); t_follow_switch(); t_follow_poly(); t_follow_recorded(); t_follow_live_play(); t_follow_no_master();
     std::printf("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }
