@@ -4,6 +4,7 @@
 //   autosave_test check  ανοίγει ξανά και ελέγχει ότι σώθηκαν όλα
 //   autosave_test block  η οθόνη Block του S88: τα 8 knobs, το βελάκι, ο encoder
 //   autosave_test list   η λίστα plugins του S88: ο τοίχος
+//   autosave_test fx     οι οθόνες FX και MIDI FX του S88
 //   autosave_test s88 <serum_default_state.bin>   οι οθόνες των plugins στο S88, από τα κουμπιά του (Serum 2, s88.json, plugin χωρίς οθόνες)
 // Θέλει JUCE_MODAL_LOOPS_PERMITTED=1. MainT.cpp = το Main.cpp χωρίς το START_JUCE_APPLICATION.
 #include <sstream>
@@ -61,6 +62,22 @@ struct OwnPlug : public Fake
     const juce::String getName() const override { return nm; }
     void getStateInformation (juce::MemoryBlock& b) override { b = st; }
     void setStateInformation (const void* d, int n) override { st.replaceAll (d, (size_t) n); }
+};
+
+struct OwnFormat : public juce::AudioPluginFormat   // «φορτώνει» OwnPlug, για τα εφέ που διαλέγεις από τη λίστα
+{
+    juce::String getName() const override { return "Own"; }
+    void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&, const juce::String&) override {}
+    bool fileMightContainThisPluginType (const juce::String& f) override { return f.startsWith ("own:"); }
+    juce::String getNameOfPluginFromIdentifier (const juce::String& f) override { return f; }
+    bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+    bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+    juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+    void createPluginInstance (const juce::PluginDescription& d, double, int, PluginCreationCallback cb) override { cb (std::make_unique<OwnPlug> (d.name, std::initializer_list<int> { 1, 2 }), {}); }
+    bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override { return false; }
 };
 
 int main (int argc, char** argv)
@@ -135,7 +152,7 @@ int main (int argc, char** argv)
         auto& l = m.loopsView.getList();
         auto go = [&] (int c) { m.handleS88Control (c, 1); m.handleS88Control (c, 0); pump (25); };   // τα πλακίδια πατιούνται ασύγχρονα
         auto turn = [&] (int d) { m.handleS88Control (100, d); };
-        auto draw = [&] { Image a (Image::RGB, 480, 272, true), b (Image::RGB, 480, 272, true); Graphics gl (a), g2 (b); m.drawS88Wall (gl, g2); m.drawS88Strip (gl, 0, m.s88ListTab, true); m.drawS88Strip (g2, 1, m.s88ListTab, true); };
+        auto draw = [&] { Image a (Image::RGB, 480, 272, true), b (Image::RGB, 480, 272, true); Graphics gl (a), g2 (b); m.drawS88Wall (gl, g2); m.drawS88Strip (gl, 0, m.s88ListTab, m.s88ListBlock); m.drawS88Strip (g2, 1, m.s88ListTab, m.s88ListBlock); };
         m.knownPlugins.clear();
         for (int i = 0; i < 40; ++i)
         {
@@ -153,16 +170,56 @@ int main (int argc, char** argv)
         for (int i = 0; i < 7; ++i) turn (1); go (4); OK (l.wallPos (l.wall()) == 7); go (41); OK (l.wall().size() >= 30 && ! l.isFav (l.wallItem()) && m.favPlugins.size() == 14 && l.getItems()[l.wallItem()] == "Plug 24" && l.wallPos (l.wall()) >= 14); go (41); OK (m.favPlugins.size() == 15 && l.wallPos (l.wall()) == 7); go (3); OK (l.wallPos (l.wall()) == 15); const int all = (int) l.wall().size(); for (int i = 0; i < 60; ++i) turn (1); OK (l.wallPos (l.wall()) == all - 1); go (3); OK (l.wallPos (l.wall()) == all - 1); draw();
         go (36); OK (! l.isVisible() && m.isEmptyZone (b) && e.pendingBlock() < 0);                              // VST ξανά = κλείσιμο, η ζώνη μένει
         go (36); OK (l.isVisible() && l.wallPos (l.wall()) == 0); go (35); OK (! l.isVisible() && e.pendingBlock() < 0);   // Block: πίσω στα blocks, χωρίς νέο block
-        go (36); go (39); OK (! l.isVisible() && m.s88RingsOpen); m.s88RingsOpen = false;
+        go (36); go (39); OK (! l.isVisible() && m.s88RingsOpen); go (35); OK (! m.s88RingsOpen && e.pendingBlock() < 0);
         m.favPlugins.clear(); m.s88WallTop = 0; go (36); OK (l.wall().size() >= 30); for (int i = 0; i < 3; ++i) go (3); OK (l.wallPos (l.wall()) == 24 && m.s88WallTop >= 0); draw(); OK (m.s88WallTop == 2); go (36);   // χωρίς αγαπημένα: όλα
         e.swapPlugin (1, std::unique_ptr<AudioPluginInstance> (new OwnPlug ("Synth", { 1, 2 })), false); e.setZone (1, 36, 47); pump (60); m.selectBlock (1);
-        go (38); OK (l.isVisible() && m.s88ListTab == 3 && m.s88ListBlock == 1); draw(); go (38); OK (! l.isVisible());
-        go (37); OK (l.isVisible() && m.s88ListTab == 2); draw(); go (37); OK (! l.isVisible());
+        go (38); OK (! l.isVisible() && m.s88Chain == 3); go (1); OK (l.isVisible() && m.s88ListTab == 3 && m.s88ListBlock == 1); draw(); go (38); OK (! l.isVisible() && m.s88Chain == 3);
+        go (1); go (37); OK (! l.isVisible() && m.s88Chain == 2); go (1); OK (l.isVisible() && m.s88ListTab == 2); draw(); go (35); OK (! l.isVisible() && m.s88Chain == 0 && e.pendingBlock() < 0);
         go (1); turn (1); go (1); OK (l.isVisible() && m.s88ListTab == 1 && m.s88ListBlock == 1);               // SWAP
         int picked = -1; StringArray n; for (int i = 0; i < 20; ++i) n.add ("P" + String (i)); l.open ("VST", "instruments", Colours::white, n, n, [&] (int i) { picked = i; }, [] {}, [] {});
         go (3); turn (1); go (1); OK (picked == 9 && ! l.isVisible());
         l.open ("VST", "instruments", Colours::white, {}, {}, [&] (int) { picked = -2; }, [] {}, [] {}); turn (1); go (3); draw(); go (1); OK (picked == 9); l.close();
         std::printf ("list: %d έλεγχοι, %d αποτυχίες\n", cnt, bad); std::fflush (stdout); _exit (bad ? 1 : 0);
+    }
+    if (mode == "fx")   // οι οθόνες FX και MIDI FX του S88
+    {
+        auto& l = m.loopsView.getList();
+        auto go = [&] (int c) { m.handleS88Control (c, 1); m.handleS88Control (c, 0); pump (25); };
+        auto turn = [&] (int d) { m.handleS88Control (100, d); };
+        auto sig = [&] { const auto a = m.s88ChainSig(); Image x (Image::RGB, 480, 272, true), y (Image::RGB, 480, 272, true); Graphics gl (x), g2 (y); m.drawS88Chain (gl, g2); m.drawS88Strip (gl, 0, m.s88Chain, m.selected); m.drawS88Strip (g2, 1, m.s88Chain, m.selected); return a; };
+        auto chain = [&] (int b = 0) { String s; for (int i = 0; i < e.numFx (b); ++i) s += e.getFx (b, i)->getName(); return s; };
+        {   // xvfb χωρίς window manager: τα παράθυρα των plugins βγάζουν BadAtom, που αλλιώς κλείνει το πρόγραμμα
+            static DynamicLibrary x11 ("libX11.so.6"); using Fn = int (*) (void*, void*);
+            if (auto* set = reinterpret_cast<Fn (*) (Fn)> (x11.getFunction ("XSetErrorHandler"))) set ([] (void*, void*) { return 0; });
+        }
+        m.formatManager.addFormat (std::make_unique<OwnFormat>());
+        m.knownPlugins.clear();
+        for (int i = 0; i < 9; ++i) { PluginDescription d; d.name = String::charToString ((juce_wchar) ('A' + i)); d.pluginFormatName = "Own"; d.fileOrIdentifier = "own:" + d.name; d.uniqueId = i + 1; d.numInputChannels = d.numOutputChannels = 2; if (i == 8) d.category = "midi"; m.knownPlugins.addType (d); }
+        auto pick = [&] (const char* n) { for (int i = 0; i < 20 && l.getItems()[l.wallItem()] != n; ++i) turn (1); OK (l.getItems()[l.wallItem()] == n); go (1); pump (80); };
+        m.selectBlock (-1); go (38); OK (m.s88Chain == 0);                                                      // χωρίς block δεν ανοίγει
+        for (int i = 0; i < 2; ++i) { e.swapPlugin (i, std::unique_ptr<AudioPluginInstance> (new OwnPlug ("Synth", { 1, 2 })), false); e.setZone (i, 36 + i * 12, 47 + i * 12); }
+        pump (60); m.selectBlock (0);
+        go (38); OK (m.s88ChainOpen() && ! m.s88BlockOpen() && m.s88FxCur == 0); sig();
+        go (1); OK (l.isVisible()); pick ("A"); OK (chain() == "A" && ! l.isVisible() && m.s88ChainOpen());
+        for (const char* n : { "B", "C", "D", "E" }) { for (int i = 0; i < 9; ++i) turn (1); go (1); OK (l.isVisible()); pick (n); }
+        OK (chain() == "ABCDE"); sig();
+        for (int i = 0; i < 9; ++i) turn (-1); OK (m.s88FxCur == 0); go (3); OK (m.s88FxCur == 4); go (2); OK (m.s88FxCur == 0); turn (1); go (3); OK (m.s88FxCur == 5); go (2); OK (m.s88FxCur == 1); go (4); go (5); OK (m.s88FxCur == 1);
+        const int held = e.holdMode[0].load(); for (int i = 0; i < 16; ++i) m.handleS88Control (205, 16); OK (e.holdMode[0].load() == held);   // τα knobs δεν πειράζουν το block
+        go (1); OK (m.s88FxAct == MainComponent::fxOpen); auto a = sig(); turn (-1); OK (m.s88FxAct == -1 && m.s88FxCur == 1 && sig() != a);
+        m.pluginWindows.clear(); go (1); go (1); OK (m.pluginWindows.count (e.getFx (0, 1)) == 1 && m.panelIndex == 1); go (1); OK (m.pluginWindows.count (e.getFx (0, 1)) == 0);   // OPEN ανοίγει και κλείνει
+        turn (1); turn (1); OK (m.s88FxAct == MainComponent::fxMove); go (2); go (2); OK (m.s88FxTo == 3 && chain() == "ABCDE" && m.s88ChainAt (1) == 2 && m.s88ChainAt (3) == 1); a = sig(); go (1); OK (chain() == "ACDBE" && m.s88FxCur == 3 && m.s88FxTo < 0 && sig() != a);
+        for (int i = 0; i < 9; ++i) go (3); OK (m.s88FxTo == 0 && m.s88ChainAt (0) == 3 && m.s88ChainAt (3) == 2 && m.s88ChainAt (4) == 4); turn (1); OK (m.s88FxTo < 0 && chain() == "ACDBE");   // έφυγε χωρίς πάτημα
+        turn (-1); for (int i = 0; i < 9; ++i) go (3); go (1); OK (chain() == "BACDE" && m.s88FxCur == 0);
+        turn (-1); OK (m.s88FxAct == MainComponent::fxSwap); go (1); OK (l.isVisible()); pick ("F"); OK (chain() == "FACDE" && m.s88FxCur == 0);
+        turn (1); turn (1); OK (m.s88FxAct == MainComponent::fxDelete); go (1); OK (chain() == "FACDE"); sig(); m.selectBlock (1); sig(); OK (m.s88FxAct == -1 && m.s88FxCur == 0 && m.s88ChainOpen()); m.selectBlock (0); sig();
+        go (1); turn (1); turn (1); turn (1); go (1); turn (-1); turn (1); go (1); OK (chain() == "FACDE"); go (1); pump (40); OK (chain() == "ACDE" && m.s88FxAct == -1);
+        for (const char* n : { "F", "G", "H", "B" }) { for (int i = 0; i < 9; ++i) turn (1); go (1); pick (n); }
+        OK (e.numFx (0) == 8); for (int i = 0; i < 9; ++i) turn (1); OK (m.s88FxCur == 7); go (1); OK (m.s88FxAct == MainComponent::fxOpen && ! l.isVisible()); sig();   // γεμάτη: χωρίς +
+        go (37); OK (m.s88Chain == 2 && m.s88FxCur == 0 && m.s88FxAct == -1); sig(); go (1); OK (l.isVisible() && m.s88ListTab == 2); pick ("I"); OK (e.getMidiFx (0) != nullptr); turn (1); OK (m.s88FxCur == 0);
+        go (1); turn (1); turn (1); OK (m.s88FxAct == MainComponent::fxDelete); sig(); turn (-1); OK (m.s88FxAct == MainComponent::fxSwap); go (1); OK (l.isVisible()); pick ("A"); OK (e.getMidiFx (0)->getName() == "A");
+        turn (1); go (1); go (1); OK (e.getMidiFx (0) == nullptr && e.numFx (0) == 8);
+        go (37); OK (m.s88Chain == 0 && m.s88BlockOpen()); go (38); go (35); OK (m.s88Chain == 0 && e.pendingBlock() < 0); go (35); OK (e.pendingBlock() >= 0);   // Block: πίσω, και μετά νέο block
+        std::printf ("fx: %d έλεγχοι, %d αποτυχίες\n", cnt, bad); std::fflush (stdout); _exit (bad ? 1 : 0);
     }
     if (mode == "s88")
     {

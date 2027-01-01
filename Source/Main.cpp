@@ -40,9 +40,6 @@ public:
           keyboardView (engine, selected, message, typeface),
           header (typeface),
           blockTile (Symbol::Block, typeface),
-          vstTile (Symbol::Vst, typeface),
-          mfxTile (Symbol::Thru, typeface),
-          fxTile (Symbol::Fx, typeface),
           audioInTile (Symbol::Speaker, typeface),
           holdTile (Symbol::Hold, typeface),
           chordTile (Symbol::Chord, typeface),
@@ -79,10 +76,7 @@ public:
             t->setRound (true);
 
         blockTile.setTooltip (gr ("Block: loads a new plugin into a new block. Right-click: ★ special block (the selected block always plays live on top of the others, without a loop. White strip above the keys: drag = position, ends = range) and on/off pedal"));
-        vstTile.setTooltip (gr ("VST: opens / closes the instrument window (green = the block has a VST). Right-click: replace, remove"));
-        mfxTile.setTooltip (gr ("MIDI FX: MIDI effect (e.g. Stepic) before the instrument. If there is no plugin, opens a file chooser. Right-click: replace, remove"));
         audioInTile.setTooltip (gr ("Audio in: sound arriving at the audio device (e.g. iPad). The circles 1, 2, 3 and the + are in the panel header. On/Off, input pair and level are in Settings > Audio in"));
-        fxTile.setTooltip (gr ("FX: chain of audio effects after the instrument. The circles 1, 2, 3 and the + are in the panel header. Right-click: add"));
         folderTile.setTooltip (gr ("Settings: sets, audio and MIDI, master volume, Rec Audio folder, Link, Panic"));
         recTile.setTooltip ("Rec MIDI loop: " + gr ("records the loop of the selected block (the number inside the circle). It waits for the next bar; press again = the loop closes at 1, 2, 4, 8 or 16 bars and plays. If the block already has a loop, it records in the next empty slot below. Right-click: quantize and pedal"));
         undoTile.setTooltip (gr ("Delete loop: one press deletes the loop of the selected block, a quick double press deletes only the last layer of an old loop"));
@@ -106,9 +100,6 @@ public:
         setupJam();
 
         blockTile.onClick = [this] { if (learnClick (flow::ctlSpecial)) return; startZoneFirst(); };   // zones first: το Block ορίζει πάντα πρώτα τη ζώνη, μετά το VST βάζει plugin στη ζώνη
-        vstTile.onClick = [this] { onVstClick(); };
-        mfxTile.onClick = [this] { onMidiFxClick(); };
-        fxTile.onClick = [this] { onFxClick(); };
         audioInTile.onClick = [this] { onAudioInClick(); };
 
         holdTile.onClick = [this] { cycleHold (selected); };
@@ -427,9 +418,9 @@ public:
 
 private:
     //==========================================================================
-    std::array<ValueTile*, 11> tiles()   // ο μετρονόμος δεν υπάρχει πια: το δαχτυλίδι του loop δείχνει τον ρυθμό
+    std::array<ValueTile*, 8> tiles()   // ο μετρονόμος δεν υπάρχει πια: το δαχτυλίδι του loop δείχνει τον ρυθμό
     {
-        return { &blockTile, &vstTile, &mfxTile, &audioInTile, &fxTile, &motionTile, &recTile, &undoTile, &stopTile, &tapeTile, &folderTile };
+        return { &blockTile, &audioInTile, &motionTile, &recTile, &undoTile, &stopTile, &tapeTile, &folderTile };
     }
 
     bool isActive (int b) const { return b >= 0 && b < flow::numBlocks && engine.active[(size_t) b].load() != 0; }
@@ -697,7 +688,7 @@ private:
         header.setBounds (pluginBezel.getX() + 5, pluginBezel.getY(), pluginBezel.getWidth() - 10, headerH);
         hobby::kBrandY = (float) pluginBezel.getY() + (float) headerH * 0.5f - 8.0f;
 
-        // τρεις ομάδες: αριστερά 5 τετράγωνα (Block, VST, MIDI FX, FX, Rec motion). Στη μέση τα 4 στρογγυλά (στο κέντρο του ελεύθερου χώρου). Δεξιά μετρονόμος και ρυθμίσεις.
+        // τρεις ομάδες: αριστερά 3 τετράγωνα (Block, Audio in, Rec motion· τα VST, MIDI FX, FX είναι στο S88). Στη μέση τα 4 στρογγυλά (στο κέντρο του ελεύθερου χώρου). Δεξιά μετρονόμος και ρυθμίσεις.
         const auto strip = stripBezel.reduced (5);
         const int ty = strip.getY() + 5;
         const int leftX = strip.getX() + 14;
@@ -707,7 +698,7 @@ private:
         const int midX = leftEnd + jmax (4, (rightStart - leftEnd - midW) / 2);
 
         int x = leftX;
-        for (auto* t : { &blockTile, &vstTile, &mfxTile, &audioInTile, &fxTile, &motionTile })
+        for (auto* t : { &blockTile, &audioInTile, &motionTile })
         {
             t->setBounds (x, ty, 52, 52);
             x += 60;
@@ -1094,23 +1085,6 @@ private:
         toggleWindowForPanel (same);
     }
 
-    void onMidiFxClick()
-    {
-        if (! isActive (selected)) { setMessage (gr ("Load an instrument (VST) first")); return; }
-        if (engine.getMidiFx (selected) != nullptr)
-        {
-            loopsView.getList().close();
-            const bool same = panelMode == panelMidiFx;
-            panelMode = panelMidiFx;
-            updateEditor();
-            toggleWindowForPanel (same);
-        }
-        else
-        {
-            loadMidiFxInto (selected);
-        }
-    }
-
     int chainTarget() const { return panelMode == panelMaster ? -1 : panelMode == panelInput ? -2 : selected; }
 
     void onAudioInClick()
@@ -1349,6 +1323,7 @@ private:
         {
             if (listOpen) list.wallStep (v > 0 ? 1 : -1);
             else if (s88RingsOpen) orbShapeStep (s88Ring, v > 0 ? 1 : -1);   // Orb Rings: περιστροφή = σχέδιο του επιλεγμένου ring
+            else if (s88ChainOpen()) s88ChainTurn (v > 0 ? 1 : -1);
             else if (s88BlockOpen()) s88BlockTurn (v > 0 ? 1 : -1);
             return;
         }
@@ -1409,30 +1384,31 @@ private:
                 default: break;
             }
         }
+        if (! listOpen && ctl >= 1 && ctl <= 5 && s88ChainOpen())
+        {
+            if (ctl == 1) s88ChainPush(); else if (ctl >= 4) s88ChainTurn (ctl == 5 ? 1 : -1); else s88ChainRow (ctl == 2 ? -1 : 1);
+            return;
+        }
         if (! listOpen && ctl >= 1 && ctl <= 5 && s88BlockOpen())
         {
             if (ctl == 1) s88BlockPush(); else s88BlockTilt (ctl == 5 ? 1 : ctl == 4 ? -1 : 0, ctl == 2 ? 1 : ctl == 3 ? -1 : 0);
             return;
         }
-        if (listOpen && (ctl == 35 || ctl == 39 || ctl == 35 + s88ListTab))   // το ίδιο κουμπί ξανά κλείνει τη λίστα· Block και Orb Rings πάνε στη δική τους οθόνη
+        if (listOpen && ctl >= 35 && ctl <= 39)   // το ίδιο κουμπί ξανά κλείνει τη λίστα, τα άλλα πάνε στη δική τους οθόνη
         {
             list.close();
-            s88RingsOpen = ctl == 39;
-            return;
+            if (ctl == 35 + s88ListTab) return;
         }
-        if (s88RingsOpen && ctl >= 35 && ctl <= 38)   // άλλο κουμπί (Block, VST, MIDI FX, FX) κλείνει την οθόνη Orb Rings
-        {
-            s88RingsOpen = false;
-            if (knobStage != 0) stopKnobLearn();
-        }
+        if (ctl == 35 && (listOpen || s88RingsOpen || s88ChainOpen())) { s88Home(); return; }   // Block από άλλη οθόνη: πίσω στα blocks· από εκεί: νέο block
+        if (ctl >= 36 && ctl <= 38 && s88RingsOpen) s88CloseRings();   // άλλο κουμπί κλείνει την οθόνη Orb Rings
         if (ctl >= 35 && ctl <= 39) s88PlugLock = false;   // άλλο κουμπί κλείνει τις οθόνες του plugin
         switch (ctl)
         {
             case 35: blockTile.triggerClick(); break;
-            case 36: vstTile.triggerClick(); break;
-            case 37: mfxTile.triggerClick(); break;
-            case 38: fxTile.triggerClick(); break;
-            case 39: if (! s88RingsOpen) { s88RingsOpen = true; s88Ring = 0; s88Slot = 0; } else motionTile.triggerClick(); break;   // 1ο πάτημα: οθόνη Orb Rings· 2ο: Rec motion (η οθόνη μένει)
+            case 36: s88Chain = 0; onVstClick(); break;
+            case 37: s88ChainButton (2); break;
+            case 38: s88ChainButton (3); break;
+            case 39: s88Chain = 0; if (! s88RingsOpen) { s88RingsOpen = true; s88Ring = 0; s88Slot = 0; } else motionTile.triggerClick(); break;   // 1ο πάτημα: οθόνη Orb Rings· 2ο: Rec motion (η οθόνη μένει)
             default: break;
         }
     }
@@ -1484,7 +1460,8 @@ private:
     //  1  λογότυπο: όταν δεν έχει ανοίξει το Flow (στην έναρξη και στο κλείσιμο)
     //  2  Block, η βασική: αριστερά όλα τα blocks στα 2 set, δεξιά οι λειτουργίες του επιλεγμένου (ή τι περιμένει η ζώνη)
     //  3  λίστα plugins ανοιχτή: τοίχος με εικόνες και ονόματα
-    //  4  Orb Rings, και οι οθόνες των plugins (κουμπί PLUG-IN)
+    //  4  FX και MIDI FX του block
+    //  5  Orb Rings, και οι οθόνες των plugins (κουμπί PLUG-IN)
     static constexpr int s88StripH = 40;
     uint32 s88SplashUntil = 0;    // μέχρι πότε μένει το λογότυπο μετά τη σύνδεση
 
@@ -1901,19 +1878,19 @@ private:
                       : "Device '" + d->getName() + "': " + String (n) + " input channels, level " + String (roundToInt (engine.audioInPk.load() * 100.0f)) + "%";
     }
 
-    void drawS88Strip (Graphics& g, int screen, int active = -1, bool listOpen = false)   // active = το κουμπί της οθόνης που βλέπεις
+    void drawS88Strip (Graphics& g, int screen, int active = -1, int block = -2)   // active = το κουμπί της οθόνης που βλέπεις· block = ποιο block αφορά (-1 = master ή Audio In, -2 = δεν το γράφει)
     {
         static const char* words[8] = { "Block", "VST", "MIDI FX", "FX", "Orb Rings", "", "", "" };
         g.setColour (Colour (0xff151313));
         g.fillRect (0, 0, KeyScreens::width, s88StripH - 2);
         g.setFont (hobby::makeFont (typeface, 20.0f).boldened());
-        const Colour lit = ! listOpen ? blockLight (s88Cursor()) : s88ListBlock >= 0 ? blockLight (s88ListBlock) : Colour (0xffe8e4e0);
-        if (listOpen && screen == 1 && s88ListBlock >= 0)   // σε ποιο block θα μπει το plugin
+        const Colour lit = block == -2 ? blockLight (s88Cursor()) : block >= 0 ? blockLight (block) : Colour (0xffe8e4e0);
+        if (screen == 1 && block >= 0)
         {
             g.setColour (lit); g.fillEllipse (447.0f, 6.0f, 26.0f, 26.0f);
-            g.setColour (Colour (0xff1c1a19)); g.drawText (String (s88ListBlock + 1), Rectangle<float> (447.0f, 6.0f, 26.0f, 26.0f), Justification::centred, false);
+            g.setColour (Colour (0xff1c1a19)); g.drawText (String (block + 1), Rectangle<float> (447.0f, 6.0f, 26.0f, 26.0f), Justification::centred, false);
         }
-        if (listOpen && screen == 1)   // 7ο κουμπί: αγαπημένο ναι / όχι για το επιλεγμένο plugin
+        if (screen == 1 && loopsView.getList().isVisible())   // λίστα, 7ο κουμπί: αγαπημένο ναι / όχι για το επιλεγμένο plugin
         {
             const bool fav = loopsView.getList().isFav (loopsView.getList().wallItem());
             g.setColour (Colour (0xff1f1d1c)); g.fillRoundedRectangle (244.0f, 5.0f, 112.0f, 28.0f, 7.0f);
@@ -1967,7 +1944,7 @@ private:
     }
 
     // 3: η λίστα plugins, ένας τοίχος και στις δύο οθόνες: 2 σειρές των 8, τα αγαπημένα πρώτα με αστέρι. Πάνω δεξιά το block όπου θα μπει
-    std::map<String, Image> s88WallThumbs;   // οι εικόνες στο μέγεθος του πλακιδίου, όσο είναι ανοιχτή η λίστα
+    std::map<String, Image> s88WallThumbs;   // οι εικόνες στο μέγεθος του πλακιδίου, όσο είναι ανοιχτή η λίστα ή τα FX
     int s88WallTop = 0;                      // πρώτη ορατή σειρά
     int s88ListTab = 1, s88ListBlock = -1;   // 1 VST, 2 MIDI FX, 3 FX· block (-1 = master ή Audio In)
     Image s88WallThumb (const String& name)
@@ -1998,27 +1975,30 @@ private:
         for (int k = s88WallTop * cols; k < jmin (total, (s88WallTop + 2) * cols); ++k)
         {
             const int col = k % cols, idx = wall[(size_t) k];
-            auto& g = col < 4 ? gl : gRt;
-            const Rectangle<float> r (4.0f + (float) (col % 4) * 120.0f, 44.0f + (float) (k / cols - s88WallTop) * 114.0f, 112.0f, 110.0f), pic (r.getX() + 6.0f, r.getY() + 6.0f, 100.0f, 68.0f);
-            const String& name = list.getItems()[idx];
-            g.setColour (k == sel ? Colour (0xff2b2826) : Colour (0xff1f1d1c)); g.fillRoundedRectangle (r, 10.0f);
-            if (const auto im = s88WallThumb (name); im.isValid())
-            {
-                Graphics::ScopedSaveState ss (g);
-                Path clip; clip.addRoundedRectangle (pic, 6.0f); g.reduceClipRegion (clip);
-                g.setColour (Colours::white); g.drawImageAt (im, (int) pic.getX(), (int) pic.getY());
-            }
-            else { g.setColour (Colour (0xff5f5953)); g.setFont (font (50.0f)); g.drawText (name.substring (0, 1).toUpperCase(), pic, Justification::centred, false); }
-            if (list.isFav (idx))
-            {
-                const Point<float> c (r.getRight() - 13.0f, r.getY() + 13.0f);
-                g.setColour (Colours::black); g.fillEllipse (c.x - 9.0f, c.y - 9.0f, 18.0f, 18.0f);
-                Path star; star.addStar (c, 5, 2.8f, 6.8f); g.setColour (Colour (0xffe8b94a)); g.fillPath (star);
-            }
-            g.setColour (k == sel ? Colours::white : Colour (0xffb9b3ac)); g.setFont (font (20.0f));
-            g.drawFittedText (name, Rectangle<float> (r.getX() + 5.0f, r.getY() + 76.0f, 102.0f, 30.0f).toNearestInt(), Justification::centred, name.length() > 15 ? 2 : 1, 0.6f);
-            if (k == sel) { g.setColour (Colours::white); g.drawRoundedRectangle (r.reduced (1.5f), 9.0f, 3.0f); }
+            drawS88PlugTile (col < 4 ? gl : gRt, { 4.0f + (float) (col % 4) * 120.0f, 44.0f + (float) (k / cols - s88WallTop) * 114.0f, 112.0f, 110.0f }, list.getItems()[idx], k == sel, list.isFav (idx));
         }
+    }
+    void drawS88PlugTile (Graphics& g, Rectangle<float> r, const String& name, bool sel, bool fav)   // εικόνα (ή το πρώτο γράμμα) και όνομα
+    {
+        auto font = [this] (float size) { return hobby::makeFont (typeface, size).boldened(); };
+        const Rectangle<float> pic (r.getX() + 6.0f, r.getY() + 6.0f, 100.0f, 68.0f);
+        g.setColour (sel ? Colour (0xff2b2826) : Colour (0xff1f1d1c)); g.fillRoundedRectangle (r, 10.0f);
+        if (const auto im = s88WallThumb (name); im.isValid())
+        {
+            Graphics::ScopedSaveState ss (g);
+            Path clip; clip.addRoundedRectangle (pic, 6.0f); g.reduceClipRegion (clip);
+            g.setColour (Colours::white); g.drawImageAt (im, (int) pic.getX(), (int) pic.getY());
+        }
+        else { g.setColour (Colour (0xff5f5953)); g.setFont (font (50.0f)); g.drawText (name.substring (0, 1).toUpperCase(), pic, Justification::centred, false); }
+        if (fav)
+        {
+            const Point<float> c (r.getRight() - 13.0f, r.getY() + 13.0f);
+            g.setColour (Colours::black); g.fillEllipse (c.x - 9.0f, c.y - 9.0f, 18.0f, 18.0f);
+            Path star; star.addStar (c, 5, 2.8f, 6.8f); g.setColour (Colour (0xffe8b94a)); g.fillPath (star);
+        }
+        g.setColour (sel ? Colours::white : Colour (0xffb9b3ac)); g.setFont (font (20.0f));
+        g.drawFittedText (name, Rectangle<float> (r.getX() + 5.0f, r.getY() + 76.0f, 102.0f, 30.0f).toNearestInt(), Justification::centred, name.length() > 15 ? 2 : 1, 0.6f);
+        if (sel) { g.setColour (Colours::white); g.drawRoundedRectangle (r.reduced (1.5f), 9.0f, 3.0f); }
     }
 
     String s88Sig;
@@ -2035,7 +2015,7 @@ private:
     int s88Row = 0;
     uint32 s88BlockTapAt = 0, s88RemoveArmUntil = 0;
     float s88BlockAcc[8] = {};
-    bool s88BlockOpen() { return ! s88RingsOpen && engine.pendingBlock() < 0 && ! s88PlugLayer(); }
+    bool s88BlockOpen() { return ! s88RingsOpen && ! s88ChainOpen() && engine.pendingBlock() < 0 && ! s88PlugLayer(); }
     bool s88SlotUsed (int b) const { return isActive (b) || isEmptyZone (b) || loadingSlots.contains (b); }
     int s88Cursor() const
     {
@@ -2094,7 +2074,7 @@ private:
         const int c = s88Cursor();
         if (loadingSlots.contains (c)) return;
         if (isActive (c)) s88SetAct (actZone);
-        else if (isEmptyZone (c)) vstTile.triggerClick();   // έχει ζώνη, δεν έχει plugin
+        else if (isEmptyZone (c)) onVstClick();   // έχει ζώνη, δεν έχει plugin
         else startZoneFirst (c);
     }
     void s88ZoneCancel()
@@ -2255,6 +2235,82 @@ private:
         }
     }
 
+    // ---- Οθόνες FX και MIDI FX (S88) ----
+    // Αριστερά τα εφέ του block με τη σειρά τους και ένα + για καινούριο· δεξιά OPEN, SWAP, MOVE, DELETE. Το MIDI FX έχει μία θέση και δεν έχει MOVE.
+    enum { fxOpen = 0, fxSwap, fxMove, fxDelete };
+    int s88Chain = 0;                       // 0 = κλειστή, 2 = MIDI FX, 3 = FX (η θέση του κουμπιού)
+    int s88ChainBlock = -1, s88FxCur = 0;   // το εφέ που διάλεξες (όσα είναι τα εφέ = το +)
+    int s88FxAct = -1, s88FxTo = -1;        // η ενέργεια· η νέα θέση που περιμένει το πάτημα στο MOVE
+    uint32 s88FxArmUntil = 0;
+    bool s88ChainOpen() { return s88Chain != 0 && ! s88RingsOpen && engine.pendingBlock() < 0 && ! s88PlugLayer() && isActive (selected); }
+    int s88ChainCount() { return s88Chain == 2 ? (engine.getMidiFx (selected) != nullptr ? 1 : 0) : engine.numFx (selected); }
+    int s88ChainMax() const { return s88Chain == 2 ? 1 : maxFxPerChain; }
+    AudioPluginInstance* s88ChainPlug (int i) { return s88Chain == 2 ? (i == 0 ? engine.getMidiFx (selected) : nullptr) : engine.getFx (selected, i); }
+    void s88FxSet (int a) { s88FxAct = a; s88FxTo = -1; s88FxArmUntil = 0; }
+    void s88ChainCheck()   // άλλο block, ή άλλαξε η αλυσίδα από αλλού
+    {
+        if (s88ChainBlock != selected) { s88ChainBlock = selected; s88FxCur = 0; s88FxSet (-1); }
+        const int n = s88ChainCount();
+        s88FxCur = jlimit (0, jmin (n, s88ChainMax() - 1), s88FxCur);
+        if (s88FxCur >= n && s88FxAct >= 0) s88FxSet (-1);
+        if (s88FxTo >= n) s88FxTo = -1;
+    }
+    void s88CloseRings() { s88RingsOpen = false; if (knobStage != 0) stopKnobLearn(); }
+    void s88Home() { if (s88RingsOpen) s88CloseRings(); s88Chain = 0; s88PlugLock = false; }
+    void s88ChainButton (int tab)
+    {
+        if (! isActive (selected)) { setMessage (gr ("Load an instrument (VST) first")); return; }
+        if (s88ChainOpen() && s88Chain == tab) { s88Chain = 0; return; }   // το ίδιο κουμπί ξανά: πίσω στα blocks
+        s88Chain = tab; s88ChainBlock = selected; s88FxCur = 0; s88FxSet (-1);
+    }
+    void s88ChainTurn (int d)
+    {
+        s88ChainCheck();
+        if (s88FxAct < 0) { s88FxCur = jlimit (0, jmin (s88ChainCount(), s88ChainMax() - 1), s88FxCur + d); return; }
+        int a = jmin (3, s88FxAct + d);   // πριν από το OPEN: πίσω στα εφέ
+        if (a == fxMove && s88Chain == 2) a += d;
+        s88FxSet (a);
+    }
+    void s88ChainRow (int d)   // κλίση πάνω / κάτω: η άλλη σειρά, και στο MOVE η θέση του εφέ
+    {
+        s88ChainCheck();
+        if (s88FxAct == fxMove) { s88FxTo = jlimit (0, s88ChainCount() - 1, (s88FxTo >= 0 ? s88FxTo : s88FxCur) - d); return; }   // πάνω = μεγαλύτερος αριθμός, όπως στα blocks
+        if (s88FxAct < 0 && s88FxCur + 4 * d >= 0 && (s88FxCur + 4 * d) / 4 <= jmin (s88ChainCount(), s88ChainMax() - 1) / 4) s88FxCur = jmin (s88FxCur + 4 * d, s88ChainCount(), s88ChainMax() - 1);
+    }
+    void s88ChainPush()
+    {
+        s88ChainCheck();
+        const int b = selected, i = s88FxCur;
+        auto* p = s88ChainPlug (i);
+        if (p == nullptr) { if (s88Chain == 2) loadMidiFxInto (b); else addFxTo (b); return; }   // πάνω στο +
+        switch (s88FxAct)
+        {
+            case -1: s88FxSet (fxOpen); break;
+            case fxOpen:   // το παράθυρο του εφέ στον Mac: ανοίγει, και με δεύτερο πάτημα κλείνει
+                if (panelMode == panelMaster) header.onMaster();
+                panelMode = s88Chain == 2 ? panelMidiFx : panelFx;
+                panelIndex = s88Chain == 2 ? 0 : i;
+                updateEditor();
+                toggleWindowForPanel (true);
+                break;
+            case fxSwap: if (s88Chain == 2) loadMidiFxInto (b); else swapFxAt (b, p); break;
+            case fxMove:
+                if (const int to = s88FxTo; to >= 0 && to != i)
+                {
+                    for (int k = i; k != to; k += to > i ? 1 : -1) moveFxAt (b, k, to > i ? 1 : -1);
+                    s88FxCur = to;
+                }
+                s88FxTo = -1;
+                break;
+            case fxDelete:
+                if (Time::getMillisecondCounter() >= s88FxArmUntil) { s88FxArmUntil = Time::getMillisecondCounter() + 3000; setMessage (gr ("Press again to delete the effect")); break; }
+                s88FxSet (-1);
+                if (s88Chain == 2) removeMidiFx (b); else removeFxAt (b, i);
+                break;
+            default: break;
+        }
+    }
+
     // ---- Αλλαγή σειράς των blocks (ίδιο set) ----
     // Σε κάθε block δίνεις με κλίση πάνω/κάτω τον νέο αριθμό του. Ο αριθμός κρατιέται (δεν μετακινείται τίποτα) μέχρι να πατήσεις τον encoder στο MOVE:
     // τότε γίνονται όλες οι αλλαγές μαζί. Αν ο αριθμός που διάλεξες τον έχει άλλο block, τον παίρνει εκείνο ο δικός σου (αντιμετάθεση, δεν σπρώχνονται τα ενδιάμεσα).
@@ -2390,6 +2446,79 @@ private:
         return s + String (s88PendCount());
     }
 
+    enum { icoZone = 0, icoSwap, icoMove, icoDelete, icoOpen };
+    void drawS88Action (Graphics& g, int i, int icon, const String& label, bool on, bool off, bool red, int from = 0, int to = 0, Colour num = Colours::white)   // ένα από τα 4 ψηλά πλακίδια δεξιά· from / to = οι αριθμοί του MOVE
+    {
+        auto font = [this] (float size) { return hobby::makeFont (typeface, size).boldened(); };
+        const Colour white (0xffffffff), dim (0xff77716a);
+        const Rectangle<float> r (4.0f + (float) i * 120.0f, 46.0f, 112.0f, 218.0f);
+        const Colour k = red ? hobby::kRed : off ? dim.withAlpha (0.4f) : on ? white : dim;
+        const float cx = r.getCentreX(), cy = 135.0f;
+        g.setColour (Colour (0xff1f1d1c)); g.fillRoundedRectangle (r, 10.0f);
+        g.setColour (k);
+        if (on) g.drawRoundedRectangle (r.reduced (1.5f), 9.0f, 3.0f);
+        if (icon == icoZone) { g.fillRect (cx - 28.0f, cy - 14.0f, 4.0f, 28.0f); g.fillRect (cx + 24.0f, cy - 14.0f, 4.0f, 28.0f); g.fillRect (cx - 26.0f, cy - 2.0f, 52.0f, 4.0f); }
+        else if (icon == icoOpen) { g.drawRoundedRectangle (cx - 27.0f, cy - 19.0f, 54.0f, 38.0f, 5.0f, 4.0f); g.fillRect (cx - 26.0f, cy - 9.0f, 52.0f, 4.0f); }
+        else if (icon == icoSwap)
+            for (float s : { 1.0f, -1.0f })
+            {
+                const float y = cy - 9.0f * s;
+                g.drawLine (cx - 20.0f * s, y, cx + 14.0f * s, y, 4.0f);
+                Path a; a.addTriangle (cx + 26.0f * s, y, cx + 12.0f * s, y - 9.0f, cx + 12.0f * s, y + 9.0f); g.fillPath (a);
+            }
+        else if (icon == icoMove)
+        {
+            if (from != to) { g.setColour (num); g.setFont (font (34.0f)); g.drawText (String (from) + String::fromUTF8 (" \xe2\x86\x92 ") + String (to), r.withY (cy - 22.0f).withHeight (44.0f), Justification::centred, false); g.setColour (k); }
+            else for (float d : { -18.0f, 0.0f, 18.0f }) g.fillEllipse (cx + d - 5.0f, cy - 5.0f, 10.0f, 10.0f);
+            if (on)   // κλίση πάνω / κάτω = ο αριθμός
+                for (float s : { -1.0f, 1.0f }) { Path a; a.addTriangle (cx, cy + s * 48.0f, cx - 9.0f, cy + s * 38.0f, cx + 9.0f, cy + s * 38.0f); g.fillPath (a); }
+        }
+        else { g.drawLine (cx - 13.0f, cy - 13.0f, cx + 13.0f, cy + 13.0f, 4.0f); g.drawLine (cx - 13.0f, cy + 13.0f, cx + 13.0f, cy - 13.0f, 4.0f); }
+        g.setFont (font (22.0f)); g.drawText (label, r.withY (218.0f).withHeight (28.0f), Justification::centred, false);
+    }
+
+    // FX / MIDI FX: οι θέσεις όπως θα είναι μετά το MOVE που περιμένει
+    int s88ChainAt (int place) const
+    {
+        if (s88FxTo < 0 || s88FxTo == s88FxCur) return place;
+        if (place == s88FxTo) return s88FxCur;
+        return s88FxCur < s88FxTo ? (place >= s88FxCur && place < s88FxTo ? place + 1 : place) : (place > s88FxTo && place <= s88FxCur ? place - 1 : place);
+    }
+    String s88ChainSig()
+    {
+        s88ChainCheck();
+        String s = "C" + String (s88Chain) + "," + String (selected) + "," + String (s88FxCur) + "," + String (s88FxAct) + "," + String (s88FxTo) + "," + String ((int) s88Blink) + String ((int) (Time::getMillisecondCounter() < s88FxArmUntil));
+        for (int i = 0; i < s88ChainCount(); ++i) if (auto* p = s88ChainPlug (i)) s += "|" + p->getName();
+        return s;
+    }
+    void drawS88Chain (Graphics& gl, Graphics& gRt)
+    {
+        auto font = [this] (float size) { return hobby::makeFont (typeface, size).boldened(); };
+        const int n = s88ChainCount(), shown = s88FxTo >= 0 ? s88FxTo : s88FxCur;
+        gl.fillAll (Colours::black); gRt.fillAll (Colours::black);
+        for (int i = 0; i < s88ChainMax(); ++i)
+        {
+            const Rectangle<float> r (4.0f + (float) (i % 4) * 120.0f, 44.0f + (float) (i / 4) * 114.0f, 112.0f, 110.0f);
+            if (auto* p = i < n ? s88ChainPlug (s88ChainAt (i)) : nullptr) { drawS88PlugTile (gl, r, p->getName(), i == shown, false); continue; }
+            gl.setColour (Colour (0xff121110)); gl.fillRoundedRectangle (r, 10.0f);
+            if (i != n) continue;
+            gl.setColour (i == shown ? Colours::white : Colour (0xff5a544e));
+            gl.fillRect (r.getCentreX() - 11.0f, r.getCentreY() - 2.0f, 22.0f, 4.0f); gl.fillRect (r.getCentreX() - 2.0f, r.getCentreY() - 11.0f, 4.0f, 22.0f);
+            if (i == shown) gl.drawRoundedRectangle (r.reduced (1.5f), 9.0f, 3.0f);
+        }
+        if (s88FxCur >= n)
+        {
+            gRt.setColour (Colour (0xff1f1d1c)); gRt.fillRoundedRectangle (4.0f, 46.0f, 472.0f, 218.0f, 10.0f);
+            gRt.setColour (Colours::white); gRt.setFont (font (46.0f)); gRt.drawText (s88Chain == 2 ? "NEW MIDI FX" : "NEW FX", Rectangle<float> (4.0f, 104.0f, 472.0f, 60.0f), Justification::centred, false);
+            return;
+        }
+        const bool armed = Time::getMillisecondCounter() < s88FxArmUntil;
+        drawS88Action (gRt, 0, icoOpen, "OPEN", s88FxAct == fxOpen, false, false);
+        drawS88Action (gRt, 1, icoSwap, "SWAP", s88FxAct == fxSwap, false, false);
+        drawS88Action (gRt, 2, icoMove, shown != s88FxCur ? "APPLY" : "MOVE", s88FxAct == fxMove, s88Chain == 2, false, s88FxCur + 1, shown + 1, blockLight (selected));
+        drawS88Action (gRt, 3, icoDelete, armed ? "AGAIN" : "DELETE", s88FxAct == fxDelete, false, armed);
+    }
+
     void drawS88Block (Graphics& gl, Graphics& gRt)
     {
         const int c = s88Cursor(), pb = engine.pendingBlock();
@@ -2445,40 +2574,10 @@ private:
         if (s88Act >= 0)
         {
             const bool armed = Time::getMillisecondCounter() < s88RemoveArmUntil;
-            static const char* acts[4] = { "ZONE", "SWAP", "MOVE", "DELETE" };
-            for (int i = 0; i < 4; ++i)
-            {
-                const Rectangle<float> r (4.0f + (float) i * 120.0f, 46.0f, 112.0f, 218.0f);
-                const bool on = s88Act == i, off = i == actZone && engine.isAs (c), red = i == actDelete && armed;
-                const Colour k = red ? hobby::kRed : off ? dim.withAlpha (0.4f) : on ? white : dim;
-                const float cx = r.getCentreX(), cy = 135.0f;
-                gRt.setColour (box); gRt.fillRoundedRectangle (r, 10.0f);
-                gRt.setColour (k);
-                if (on) gRt.drawRoundedRectangle (r.reduced (1.5f), 9.0f, 3.0f);
-                String label (acts[i]);
-                if (i == actZone) { gRt.fillRect (cx - 28.0f, cy - 14.0f, 4.0f, 28.0f); gRt.fillRect (cx + 24.0f, cy - 14.0f, 4.0f, 28.0f); gRt.fillRect (cx - 26.0f, cy - 2.0f, 52.0f, 4.0f); }
-                else if (i == actSwap)
-                    for (float s : { 1.0f, -1.0f })
-                    {
-                        const float y = cy - 9.0f * s;
-                        gRt.drawLine (cx - 20.0f * s, y, cx + 14.0f * s, y, 4.0f);
-                        Path a; a.addTriangle (cx + 26.0f * s, y, cx + 12.0f * s, y - 9.0f, cx + 12.0f * s, y + 9.0f); gRt.fillPath (a);
-                    }
-                else if (i == actMove)
-                {
-                    if (s88ShownNumber (c) != c + 1) { gRt.setColour (bcol); gRt.setFont (font (34.0f)); gRt.drawText (String (c + 1) + String::fromUTF8 (" \xe2\x86\x92 ") + String (s88ShownNumber (c)), r.withY (cy - 22.0f).withHeight (44.0f), Justification::centred, false); gRt.setColour (k); }
-                    else for (float d : { -18.0f, 0.0f, 18.0f }) gRt.fillEllipse (cx + d - 5.0f, cy - 5.0f, 10.0f, 10.0f);
-                    if (on)   // κλίση πάνω / κάτω = ο αριθμός
-                        for (float s : { -1.0f, 1.0f }) { Path a; a.addTriangle (cx, cy + s * 48.0f, cx - 9.0f, cy + s * 38.0f, cx + 9.0f, cy + s * 38.0f); gRt.fillPath (a); }
-                    if (on && (s88PendCount() > 0 || s88ShownNumber (c) != c + 1)) label = "APPLY";
-                }
-                else
-                {
-                    gRt.drawLine (cx - 13.0f, cy - 13.0f, cx + 13.0f, cy + 13.0f, 4.0f); gRt.drawLine (cx - 13.0f, cy + 13.0f, cx + 13.0f, cy - 13.0f, 4.0f);
-                    if (armed) label = "AGAIN";
-                }
-                gRt.setFont (font (22.0f)); gRt.drawText (label, r.withY (218.0f).withHeight (28.0f), Justification::centred, false);
-            }
+            drawS88Action (gRt, 0, icoZone, "ZONE", s88Act == actZone, engine.isAs (c), false);
+            drawS88Action (gRt, 1, icoSwap, "SWAP", s88Act == actSwap, false, false);
+            drawS88Action (gRt, 2, icoMove, s88Act == actMove && (s88PendCount() > 0 || s88ShownNumber (c) != c + 1) ? "APPLY" : "MOVE", s88Act == actMove, false, false, c + 1, s88ShownNumber (c), bcol);
+            drawS88Action (gRt, 3, icoDelete, armed ? "AGAIN" : "DELETE", s88Act == actDelete, false, armed);
             return;
         }
 
@@ -2612,7 +2711,8 @@ private:
         list.alwaysShowSel = true;
         s88Blink = (orbRecArmed || autoRecBlock >= 0) && ((Time::getMillisecondCounter() / 400) & 1) != 0;
         const bool splash = Time::getMillisecondCounter() < s88SplashUntil;
-        if (! open) { s88WallThumbs.clear(); s88WallTop = 0; }
+        const bool chain = ! open && s88ChainOpen();
+        if (! open) { s88WallTop = 0; if (! chain) s88WallThumbs.clear(); }
         if (open)
         {
             String sig = "L" + String (s88ListTab) + "/" + String (s88ListBlock) + "/" + String (list.wallItem());
@@ -2637,6 +2737,12 @@ private:
             if (sig == s88Sig) return;
             s88Sig = sig;
         }
+        else if (chain)
+        {
+            const String sig = s88ChainSig();
+            if (sig == s88Sig) return;
+            s88Sig = sig;
+        }
         else   // η βασική οθόνη: όλα τα blocks
         {
             const String sig = s88BlockSig();
@@ -2655,12 +2761,14 @@ private:
             if (! open && s88Sig.startsWith ("O")) drawS88OrbRings (gl, gRt);
             if (! open && s88Sig.startsWith ("PLG")) drawS88Plug (gl, gRt);
             if (! open && s88Sig.startsWith ("B")) drawS88Block (gl, gRt);
+            if (chain && s88Sig.startsWith ("C")) drawS88Chain (gl, gRt);
             if (open) drawS88Wall (gl, gRt);
             if (! open && s88Sig.startsWith ("PLG") && s88PlugLayer()) { drawS88PlugTabs (gl, 0); drawS88PlugTabs (gRt, 1); }
             else
             {
-                const int tab = open ? s88ListTab : s88Sig.startsWith ("O") ? 4 : s88Sig.startsWith ("B") ? 0 : -1;
-                drawS88Strip (gl, 0, tab, open); drawS88Strip (gRt, 1, tab, open);
+                const int tab = open ? s88ListTab : chain ? s88Chain : s88Sig.startsWith ("O") ? 4 : s88Sig.startsWith ("B") ? 0 : -1;
+                const int b = open ? s88ListBlock : chain ? selected : -2;
+                drawS88Strip (gl, 0, tab, b); drawS88Strip (gRt, 1, tab, b);
             }
         }
         std::vector<uint8_t> buf;
@@ -3642,55 +3750,6 @@ private:
         loopsView.setToolLamps (std::move (l));
     }
 
-    void showVstMenu()
-    {
-        PopupMenu menu;
-        const bool v = isActive (selected);
-        menu.addItem (2, gr ("\xe2\x87\x84"), v);
-        menu.addItem (3, gr ("\xe2\x9c\x95"), v);
-
-        menu.showMenuAsync (PopupMenu::Options().withTargetComponent (&vstTile),
-                            [safe = SafePointer<MainComponent> (this)] (int result)
-        {
-            if (safe == nullptr) return;
-            if (result == 2) safe->replaceInstrument();
-            if (result == 3) safe->removeBlock (safe->selected);
-        });
-    }
-
-    void showMidiFxMenu()
-    {
-        const bool v = isActive (selected);
-        const bool has = v && engine.getMidiFx (selected) != nullptr;
-        PopupMenu menu;
-        menu.addItem (1, gr ("\xe2\x87\x84"), v);
-        menu.addItem (2, gr ("\xe2\x9c\x95"), has);
-
-        menu.showMenuAsync (PopupMenu::Options().withTargetComponent (&mfxTile),
-                            [safe = SafePointer<MainComponent> (this)] (int result)
-        {
-            if (safe == nullptr) return;
-            if (result == 1) safe->loadMidiFxInto (safe->selected);
-            if (result == 2) safe->removeMidiFx (safe->selected);
-        });
-    }
-
-    void showFxMenu()
-    {
-        const bool v = isActive (selected);
-        PopupMenu menu;
-        menu.addItem (1, gr ("+"), v && engine.numFx (selected) < maxFxPerChain);
-        menu.addItem (2, gr ("\xe2\x9c\x95"), v && engine.numFx (selected) > 0);
-
-        menu.showMenuAsync (PopupMenu::Options().withTargetComponent (&fxTile),
-                            [safe = SafePointer<MainComponent> (this)] (int result)
-        {
-            if (safe == nullptr) return;
-            if (result == 1) safe->addFxTo (safe->selected);
-            if (result == 2) safe->clearFx (safe->selected);
-        });
-    }
-
     void showCircleMenu (int i)
     {
         const int target = chainTarget();
@@ -4177,6 +4236,31 @@ private:
         updateEditor();
         refreshAll();
         saveNow (true);
+    }
+
+    void swapFxAt (int block, AudioPluginInstance* was)   // άλλο εφέ στην ίδια θέση· το παλιό φεύγει μόνο όταν φορτώσει το καινούριο
+    {
+        pickPlugin (gr ("FX: choose an effect"), 1, block, [this, block, was] (const PluginDescription& d)
+        {
+            loadAux (d, MemoryBlock(), "f" + String (block) + "_swap", [this, block, was] (PluginPtr p)
+            {
+                int at = -1;
+                for (int k = 0; isActive (block) && k < engine.numFx (block); ++k) if (engine.getFx (block, k) == was) at = k;
+                if (at < 0) return;   // σβήστηκε όσο φόρτωνε
+                closeEditor();
+                auto old = engine.removeFx (block, at);
+                if (old != nullptr) forgetPlugin (old.get());
+                old.reset();
+                engine.addFx (block, std::move (p));
+                for (int k = engine.numFx (block) - 1; k > at; --k) engine.moveFx (block, k, -1);
+                selected = block; engine.selectedBlock = block;
+                panelMode = panelFx; panelIndex = at;
+                updateEditor();
+                toggleWindowForPanel (false);
+                refreshAll();
+                saveAfterLoad();
+            });
+        });
     }
 
     void clearFx (int target)
@@ -5909,17 +5993,10 @@ private:
         const double t = Time::getMillisecondCounterHiRes() * 0.001;
 
         // κουμπιά plugin: πράσινο = αυτό που δείχνει τώρα ο editor. Τελείες: υπάρχει plugin / πόσα FX
-        const bool hasMfx = valid && engine.getMidiFx (sel) != nullptr;
-        const int nfx = valid ? engine.numFx (sel) : 0;
         // πράσινο = υπάρχει (block / VST / MIDI FX / FX στο επιλεγμένο block), άσπρο = δεν υπάρχει
         const Colour tileWhite (0xfff3f4f6), dimGrey = hobby::kIconGrey.withAlpha (0.4f);
         const float blink = (std::fmod (t, 0.8) < 0.4) ? 1.0f : 0.0f;
         blockTile.setIconColour (valid ? tileWhite : dimGrey);   // άσπρο = λειτουργεί, απαλό γκρι = σβηστό
-        vstTile.setIconColour (valid ? tileWhite : dimGrey);
-        mfxTile.setIconColour (hasMfx ? tileWhite : dimGrey);
-        mfxTile.setDots (hasMfx ? 1 : 0);
-        fxTile.setIconColour (nfx > 0 ? tileWhite : dimGrey);
-        fxTile.setDots (jmin (nfx, 3));
         audioInTile.setIconColour (engine.audioInOn.load() != 0 ? tileWhite : dimGrey);
         audioInTile.setDots (jmin (engine.numFx (-2), 3));
 
@@ -6286,7 +6363,7 @@ private:
     SettingsScreen settingsScreen { typeface };
     bool audioFromSettings = false;
     int lastTapeDbg = 0; bool lastTapePend = false;
-    ValueTile blockTile, vstTile, mfxTile, fxTile, audioInTile, holdTile, chordTile, recTile, undoTile, stopTile, tapeTile, metroTile, folderTile, smartTile, motionTile;
+    ValueTile blockTile, audioInTile, holdTile, chordTile, recTile, undoTile, stopTile, tapeTile, metroTile, folderTile, smartTile, motionTile;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };
