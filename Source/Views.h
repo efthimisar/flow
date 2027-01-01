@@ -1280,6 +1280,7 @@ public:
         return String (nm[((root % 12) + 12) % 12]) + (type == 1 ? "m" : "");
     }
 
+    int bpmShown = 0; uint32 bpmLitUntil = 0;
     void paintViewSwitch (Graphics& g)
     {
         const float s = homeGeom().s, cw = 35.0f * s, ch = 26.0f * s, pad = 2.5f * s;
@@ -1319,6 +1320,15 @@ public:
         g.setColour (Colour (0xff968e86)); g.strokePath (p, PathStrokeType (2.0f * s));
         hot.insert (hot.begin(), { f.expanded (0.0f, 7.0f * s), [this] { if (onFull) onFull(); } });
         tipZones.push_back ({ f, full ? String ("Back to a window") : String ("Fill the screen") });
+        if (view != viewPerformance)   // tempo: γκρι, άσπρο για λίγο όταν αλλάζει ή χτυπάς tap. Όχι στο Performance
+        {
+            const int bpm = (int) std::lround (engine.tempo.load());
+            const uint32 now = Time::getMillisecondCounter();
+            if (bpm != bpmShown) { if (bpmShown > 0) bpmLitUntil = now + 1500; bpmShown = bpm; }
+            g.setColour (now < bpmLitUntil || engine.tapActiveOut.load() != 0 ? Colours::white : Colour (0xffa39c94));
+            g.setFont (hobby::makeFont (typeface, 17.0f * s));
+            g.drawText (String (bpm) + " BPM", f.withX (f.getX() - 88.0f * s).withWidth (82.0f * s), Justification::centredRight, false);
+        }
     }
 
     void paintHome (Graphics& g)
