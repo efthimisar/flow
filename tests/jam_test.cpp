@@ -224,6 +224,11 @@ static void t_linear_curves()
     touch (0, 10); touch (0, 1020); touch (0, 900); touch (0, 0); CHECK (at (0, 0, 4) < 0.95f && at (0, 0, 4) > 0.8f);      // πάνω από το τέρμα δεν μαζεύει
     p.tap (J::kRight); CHECK (p.msg == "Cutoff"); touch (7, 500); touch (7, 200); touch (7, 0); CHECK (at (0, 1, 60) < 0.25f); p.tap (J::kRight); CHECK (p.msg == "Volume"); p.tap (J::kLeft); CHECK (p.msg == "Cutoff");
     p.tap (J::kGroupA + 1); p.draw (10000); CHECK (lit (0) == 9 && L.lane (1).curves.empty()); touch (1, 800); touch (1, 395); touch (1, 0); CHECK (L.lane (1).curves.size() == 1 && eq (at (1, 0, 12), 0.4, 0.03) && eq (at (1, 0, 40), 0.8, 1e-4));   // block χωρίς καμπύλη: ίσια στην τωρινή ένταση
+    // σειρά 7: ο ήχος του Audio In, ίδια στα δύο sets
+    { auto q = L.snapshot(); q.lanes[LinearTake::audio].clips = { { 0, 16, 0, 0 } }; L.restore (q); } p.r.e.pieceSeek = 40.0; p.draw (10000); CHECK (p.led (6, 0) == J::whiteDim && p.led (6, 1) == J::whiteDim && p.led (6, 2) == 0);
+    p.set (J::kDuplicate, true); p.pad (6, 0); p.pad (6, 4); p.set (J::kDuplicate, false); p.r.e.activeSet = 1; p.draw (10000); CHECK (L.lane (LinearTake::audio).clips.size() == 2 && p.led (6, 4) == J::whiteDim); p.r.e.activeSet = 0;
+    p.set (J::kClear, true); p.pad (6, 0); p.set (J::kClear, false); CHECK (eq (L.lane (LinearTake::audio).clips[0].s, 8, 1e-6) && eq (L.lane (LinearTake::audio).clips[0].from, 8, 1e-6));
+    p.set (J::kPad1 + 48 + 4, true); p.turn (1); p.set (J::kPad1 + 48 + 4, false); CHECK (eq (L.lane (LinearTake::audio).clips.back().s, 36, 1e-6));
     // αλλάζει οθόνη, βγαίνει το καλώδιο: τίποτα πιασμένο
     touch (1, 300); touch (1, 400); p.view = 0; p.draw (10000); CHECK (! L.isShaping()); touch (1, 600); touch (1, 0); p.view = 2; p.draw (10000); CHECK (p.j.keys[21] == 14);
     p.tap (J::kAuto); touch (1, 300); touch (1, 400); p.j.disconnected(); CHECK (! L.isShaping());

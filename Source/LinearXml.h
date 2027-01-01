@@ -3,6 +3,7 @@
 #include <memory>
 #include <juce_core/juce_core.h>
 #include "LinearTake.h"
+#include "LinearSound.h"
 #include <cstring>
 
 namespace flow
@@ -71,15 +72,21 @@ inline void linearToXml (const LinearTake& take, juce::XmlElement& root, LinearX
     if (d.bar >= 0.0) x->setAttribute ("bar", d.bar);
     tm.clear(); for (const auto& q : d.runs) tm.add (juce::String (q.t, 4) + ":" + (q.on ? "1" : "0"));
     x->setAttribute ("run", tm.joinIntoString (" "));
-    for (int b = 0; b < LinearTake::kBlocks; ++b)
+    if (! d.soundName.empty()) x->setAttribute ("audio", juce::String::fromUTF8 (d.soundName.c_str()));   // ο ήχος είναι σε δικό του αρχείο
+    for (int b = 0; b < LinearTake::kLanes; ++b)
     {
         const auto& l = d.lanes[(size_t) b];
-        if (l.notes.empty() && l.segs.empty() && l.midi.empty() && l.cuts.empty() && l.curves.empty()) continue;
+        if (l.notes.empty() && l.segs.empty() && l.midi.empty() && l.cuts.empty() && l.curves.empty() && l.clips.empty()) continue;
         auto* lx = x->createNewChildElement ("Lane");
         lx->setAttribute ("b", b);
         juce::StringArray t;
         for (const double q : l.cuts) t.add (juce::String (q, 4));
         if (! t.isEmpty()) lx->setAttribute ("cuts", t.joinIntoString (" "));
+        for (const auto& k : l.clips)
+        {
+            auto* cx = lx->createNewChildElement ("Sound");
+            cx->setAttribute ("from", k.s); cx->setAttribute ("to", k.e); cx->setAttribute ("at", k.from); if (k.in > 0.0) cx->setAttribute ("in", k.in);
+        }
         t.clear();
         for (const auto& n : l.notes) t.add (juce::String (n.t, 3) + ":" + juce::String (n.e - n.t, 3) + ":" + juce::String (n.note));
         if (! t.isEmpty()) lx->createNewChildElement ("Notes")->addTextElement (t.joinIntoString (" "));
@@ -126,15 +133,21 @@ inline void linearFromXml (LinearTake& take, const juce::XmlElement& root, MapFn
         d.length = juce::jlimit (0.0, 100000.0, x->getDoubleAttribute ("beats", 0.0));
         juce::StringArray tm; tm.addTokens (x->getStringAttribute ("tempo"), " ", ""); tm.removeEmptyStrings();
         for (const auto& q : tm) d.tempo.push_back ({ q.upToFirstOccurrenceOf (":", false, false).getDoubleValue(), juce::jlimit (20.0, 999.0, q.fromFirstOccurrenceOf (":", false, false).getDoubleValue()) });
+        if (const auto a = x->getStringAttribute ("audio"); LinearSound::isOurs (a)) d.soundName = a.toStdString();
         d.clock = x->getDoubleAttribute ("clock", 0.0); if (! std::isfinite (d.clock)) d.clock = 0.0;
         d.bar = x->getDoubleAttribute ("bar", -1.0); if (! (d.bar < 4.0)) d.bar = -1.0;
         tm.clear(); tm.addTokens (x->getStringAttribute ("run"), " ", ""); tm.removeEmptyStrings();
         for (const auto& q : tm) d.runs.push_back ({ q.upToFirstOccurrenceOf (":", false, false).getDoubleValue(), q.fromFirstOccurrenceOf (":", false, false).getIntValue() != 0 });
         for (auto* lx : x->getChildWithTagNameIterator ("Lane"))
         {
-            const int b = mapSlot (lx->getIntAttribute ("b", -1));
-            if (b < 0 || b >= LinearTake::kBlocks) continue;
+            const int was = lx->getIntAttribute ("b", -1), b = was == LinearTake::audio ? was : mapSlot (was);
+            if (b < 0 || b >= LinearTake::kLanes) continue;
             auto& l = d.lanes[(size_t) b];
+            for (auto* cx : lx->getChildWithTagNameIterator ("Sound"))
+            {
+                const LinearTake::Clip k { cx->getDoubleAttribute ("from"), juce::jmin (d.length, cx->getDoubleAttribute ("to")), cx->getDoubleAttribute ("at"), juce::jlimit (0.0, 16.0, cx->getDoubleAttribute ("in")) };
+                if (b == LinearTake::audio && k.s >= 0.0 && k.e > k.s && k.from >= 0.0 && (l.clips.empty() || k.s >= l.clips.back().e - 0.001) && l.clips.size() < 10000) l.clips.push_back (k);
+            }
             juce::StringArray ct; ct.addTokens (lx->getStringAttribute ("cuts"), " ", ""); ct.removeEmptyStrings();
             for (const auto& q : ct) if (const double v = q.getDoubleValue(); v >= 0.0 && v <= d.length && l.cuts.size() < 10000) l.cuts.push_back (v);
             std::sort (l.cuts.begin(), l.cuts.end());

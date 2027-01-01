@@ -4616,7 +4616,7 @@ private:
             dir.createDirectory();
             auto f = dir.getChildFile (File::createLegalFileName (name)).withFileExtension ("flowset");
             auto xml = createSetXml (true, true);
-            if (xml->writeTo (f)) { currentSetName = f.getFileNameWithoutExtension(); setMessage (gr ("Saved: ") + f.getFileName()); }
+            if (xml->writeTo (f)) { saveLinearSound (f); currentSetName = f.getFileNameWithoutExtension(); setMessage (gr ("Saved: ") + f.getFileName()); }
             else                  setMessage (gr ("Could not write the file"));
         };
         h.saveElsewhere = [this] { saveSetToFile(); };
@@ -5503,7 +5503,7 @@ private:
             if (f == File()) return;
             f = f.withFileExtension ("flowset");
             auto xml = createSetXml (true, true);
-            if (xml->writeTo (f)) { currentSetName = f.getFileNameWithoutExtension(); setMessage (gr ("Saved: ") + f.getFileName()); }
+            if (xml->writeTo (f)) { saveLinearSound (f); currentSetName = f.getFileNameWithoutExtension(); setMessage (gr ("Saved: ") + f.getFileName()); }
             else                  setMessage (gr ("Could not write the file"));
         });
     }
@@ -5521,7 +5521,7 @@ private:
             setMessage (gr ("This is not a Flow set"));
             return;
         }
-        applySet (*xml, {});
+        applySet (*xml, {}); loadLinearSound (f);
         currentSetName = f.getFileNameWithoutExtension();
         if (setNewer != 0)         setMessage (gr ("This set is from a newer Flow, some things may be missing"));
         else if (setDropped > 0)   setMessage (gr ("Loaded, but ") + String (setDropped) + gr (" blocks did not fit (maximum 12)"));
@@ -5547,6 +5547,43 @@ private:
 
     // Το session (τελευταία κατάσταση) και το αντίγραφό του είναι ξεχωριστά αρχεία δίπλα στις ρυθμίσεις: το γράψιμο γίνεται σε background thread,
     // ώστε το κύριο νήμα (και ο ήχος) να μη μπλοκάρονται για μισό δευτερόλεπτο σε κάθε αποθήκευση.
+    // ο ήχος του Linear: δίπλα στην αυτόματη αποθήκευση, και για τα sets στον φάκελο Audio δίπλα στο αρχείο τους
+    static String linearSoundName (const XmlElement& set) { auto* x = set.getChildByName ("Linear"); const String n = x != nullptr ? x->getStringAttribute ("audio") : String(); return flow::LinearSound::isOurs (n) ? n : String(); }
+    void saveLinearSound (const File& setFile)
+    {
+        auto s = engine.linear.getSound();
+        const auto name = String::fromUTF8 (engine.linear.getSoundName().c_str());
+        if (name.isEmpty() || engine.linear.isOn()) return;
+        const auto target = setFile.getSiblingFile ("Audio").getChildFile (name), mine = sessionFile().getSiblingFile (name);
+        if (target.existsAsFile()) return;
+        SafePointer<MainComponent> safe (this);
+        sessionWriter.addJob ([s, target, mine, safe]   // s κενό: ο ήχος φορτώνεται ακόμη, αρκεί το αρχείο της αυτόματης αποθήκευσης
+        {
+            if (s != nullptr ? s->write (target) : (target.getParentDirectory().createDirectory().wasOk() && mine.copyFileTo (target))) return;
+            flow::flowLog ("linear audio: FAILED to write " + target.getFullPathName());
+            MessageManager::callAsync ([safe] { if (safe != nullptr) safe->setMessage (gr ("Could not write the audio of the Linear")); });
+        });
+    }
+    void loadLinearSound (const File& setFile)
+    {
+        const auto name = engine.linear.getSoundName();
+        if (name.empty() || engine.linear.getSound() != nullptr) return;
+        const auto file = String::fromUTF8 (name.c_str());
+        const File a = setFile.getSiblingFile ("Audio").getChildFile (file), b = sessionFile().getSiblingFile (file);
+        SafePointer<MainComponent> safe (this);
+        sessionWriter.addJob ([a, b, name, safe]
+        {
+            auto s = setFileOr (a, b);
+            MessageManager::callAsync ([s, name, safe]
+            {
+                if (safe == nullptr || safe->engine.linear.getSoundName() != name) return;
+                flow::flowLog (String ("linear audio: ") + (s != nullptr ? "loaded" : "not found"));
+                if (s != nullptr) { safe->engine.linear.setSound (s, name); safe->saveNow(); }
+                else safe->setMessage (gr ("The audio of the Linear was not found"));
+            });
+        });
+    }
+    static std::shared_ptr<const flow::LinearSound> setFileOr (const File& a, const File& b) { if (a.existsAsFile()) if (auto s = flow::LinearSound::read (a)) return s; return b.existsAsFile() ? flow::LinearSound::read (b) : nullptr; }
     File sessionFile() { return properties.getUserSettings()->getFile().getSiblingFile ("Flow-session.xml"); }
     File sessionBackupFile() { return properties.getUserSettings()->getFile().getSiblingFile ("Flow-session-backup.xml"); }
     ThreadPool sessionWriter { 1 };
@@ -5554,6 +5591,8 @@ private:
     std::shared_ptr<XmlElement> latestSession;   // το πιο πρόσφατο set που περιμένει εγγραφή (οι ενδιάμεσες εγγραφές παραλείπονται, η τελευταία γράφεται πάντα)
     File latestSessionTarget;
     bool sessionJobQueued = false;
+    std::shared_ptr<const flow::LinearSound> latestSound;   // ο ήχος του Linear, γράφεται μία φορά: δεν αλλάζει ποτέ
+    String backupSoundName;
     std::shared_ptr<flow::SessionAudio> latestAudio;   // ήχος του Rec Audio-In loop που περιμένει εγγραφή (γράφεται πριν από το session που τον αναφέρει)
     String audioName, backupAudioName;                 // αρχείο ήχου του τωρινού session και του αντιγράφου του
     String writtenAudioName;                           // μόνο το background thread: ο τελευταίος ήχος που γράφτηκε σωστά
@@ -5587,7 +5626,7 @@ private:
     {
         for (int i = 0; i < 6000; ++i)   // έως 30 δλ
         {
-            { const ScopedLock sl (sessionLock); if (! sessionJobQueued) return; }
+            { const ScopedLock sl (sessionLock); if (! sessionJobQueued && sessionWriter.getNumJobs() == 0) return; }
             Thread::sleep (5);
         }
         flow::flowLog ("session write: still running at close");
@@ -5608,7 +5647,7 @@ private:
     {
         {
             const ScopedLock sl (sessionLock);
-            latestSession = std::move (xml); latestSessionTarget = target;
+            latestSession = std::move (xml); latestSessionTarget = target; latestSound = engine.linear.getSound();
             if (audio != nullptr) latestAudio = audio;
             if (sessionJobQueued) return;
             sessionJobQueued = true;
@@ -5617,13 +5656,13 @@ private:
         {
             for (;;)
             {
-                std::shared_ptr<XmlElement> x; File t; std::shared_ptr<flow::SessionAudio> au; StringArray keep;
+                std::shared_ptr<XmlElement> x; File t; std::shared_ptr<flow::SessionAudio> au; std::shared_ptr<const flow::LinearSound> snd; StringArray keep, keepSound;
                 {
                     const ScopedLock sl (sessionLock);
                     if (latestSession == nullptr) { sessionJobQueued = false; return; }
                     x = std::move (latestSession); latestSession = nullptr; t = latestSessionTarget;
                     au = std::move (latestAudio); latestAudio = nullptr;
-                    keep.add (backupAudioName);
+                    keep.add (backupAudioName); keepSound.add (backupSoundName); snd = std::move (latestSound); latestSound = nullptr;
                 }
                 const auto t0 = Time::getMillisecondCounter();
                 if (au != nullptr && au->name.isNotEmpty() && ! au->write (t.getSiblingFile (au->name)))
@@ -5631,12 +5670,18 @@ private:
                     flow::flowLog ("session write: audio-in loop FAILED");
                     audioWriteFailed = true;   // ξαναδοκιμάζεται στην επόμενη αποθήκευση
                 }
+                keepSound.add (linearSoundName (*x));
+                if (snd != nullptr)
+                {
+                    const auto sf = t.getSiblingFile (String::fromUTF8 (snd->name.c_str())); keepSound.add (sf.getFileName());
+                    if (! sf.existsAsFile() && ! snd->write (sf)) flow::flowLog ("session write: linear audio FAILED");   // ξαναδοκιμάζεται στην επόμενη αποθήκευση
+                }
                 const String wanted = x->getStringAttribute ("audioLoopFile");
                 if (wanted.isEmpty() || t.getSiblingFile (wanted).existsAsFile()) writtenAudioName = wanted;
                 else x->setAttribute ("audioLoopFile", writtenAudioName);   // δεν γράφτηκε: το session κρατά τον τελευταίο ήχο που σώθηκε
                 keep.add (writtenAudioName);
                 const bool ok = writeXmlFile (t, *x);
-                if (ok) flow::SessionAudio::removeOthers (t.getParentDirectory(), keep);
+                if (ok) { flow::SessionAudio::removeOthers (t.getParentDirectory(), keep); flow::LinearSound::removeOthers (t.getParentDirectory(), keepSound); }
                 const auto ms = (int) (Time::getMillisecondCounter() - t0);
                 if (! ok || ms >= 200) flow::flowLog ("session write: " + String (ok ? "ok" : "FAILED") + ", " + String (ms) + " ms (background), " + String ((int) (t.getSize() / 1024)) + " KB");
             }
@@ -5659,7 +5704,7 @@ private:
         if (xml == nullptr || ! xml->hasTagName ("FlowSet")) return;
         for (auto* b : xml->getChildWithTagNameIterator ("Block")) { (void) b; ++backupBlocks; }
         backupHasAudio = flow::SessionAudio::isOurs (xml->getStringAttribute ("audioLoopFile"));
-        { const ScopedLock sl (sessionLock); backupAudioName = xml->getStringAttribute ("audioLoopFile"); }
+        { const ScopedLock sl (sessionLock); backupAudioName = xml->getStringAttribute ("audioLoopFile"); backupSoundName = linearSoundName (*xml); }
         backupTempo = (int) std::lround (xml->getDoubleAttribute ("tempo", 110.0));
     }
 
@@ -5748,7 +5793,7 @@ private:
     {
         std::unique_ptr<XmlElement> xml (readSessionXml (sessionBackupFile(), "sessionBackup"));
         if (xml == nullptr || ! xml->hasTagName ("FlowSet")) return;
-        applySet (*xml, startupCrashed);
+        applySet (*xml, startupCrashed); loadLinearSound (sessionFile());
         engine.tempo = jlimit (40.0, 240.0, xml->getDoubleAttribute ("tempo", 110.0));
         saveNow();
     }

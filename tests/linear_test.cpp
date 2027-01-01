@@ -399,10 +399,60 @@ static void t_curves()
     LinearTake w; w.restore (piece()); CHECK (w.lane (0).curves.empty() && w.beginCurve (0, 0, 0.7f) && ! w.canUndo() && w.shapeCurve ({ { 8, 4, 4, 0.2f } }) && eq (w.lane (0).curves[0].at (8), 0.9, 1e-3) && eq (w.lane (0).curves[0].at (20), 0.7, 1e-4)); w.endCurve(); CHECK (w.undo() && w.lane (0).curves.empty());
 }
 
+static void t_sound()
+{
+    std::printf ("Audio In: γράφεται, ξαναπαίζει στο δείγμα, κόβεται χωρίς κλικ, το ένα μέσα στο άλλο, αρχείο\n");
+    Rig r; r.add (0, 0, 127); r.e.recorder.setFolder (dir()); LinearView v (r.e); auto& L = r.e.linear; auto& P = r.e.piece;
+    const int A = LinearTake::audio; r.e.audioInOn = 1; r.e.audioInLevel = 1.0f;
+    juce::AudioBuffer<float> in (2, 128), out (2, 128); juce::int64 n = 0; double f = 220; float amp = 0.0f; std::vector<float> got;
+    auto run = [&] (int blocks, bool sound)
+    {
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int i = 0; i < 128; ++i, ++n) { amp += (sound ? 0.5f : 0.0f) > amp ? 0.0005f : amp > 0.0005f && ! sound ? -0.0005f : amp < 0.0004f ? -amp : 0.0f; for (int c = 0; c < 2; ++c) in.setSample (c, i, amp * (float) std::sin (2 * 3.14159265358979 * f * (double) n / 48000.0)); }
+            out.clear(); const float* ip[2] { in.getReadPointer (0), in.getReadPointer (1) }; float* op[2] { out.getWritePointer (0), out.getWritePointer (1) };
+            r.e.audioDeviceIOCallbackWithContext (ip, 2, op, 2, 128, {}); for (int i = 0; i < 128; ++i) got.push_back (out.getSample (0, i));
+            if (b % 8 == 7) v.poll (true);
+        }
+    };
+    auto jump = [&] { float m = 0; for (size_t i = 1; i < got.size(); ++i) m = std::max (m, std::abs (got[i] - got[i - 1])); return m; };
+    r.e.limiterOn = 0; run (40, false);
+    r.e.recorder.pressButton(); for (int i = 0; i < 400 && r.e.recorder.getState() != RecorderEngine::State::Recording; ++i) juce::Thread::sleep (5);
+    run (16, false); CHECK (L.isOn()); run (375, false); run (1125, true); CHECK (! r.e.linearCapture.livePeaks().empty() && r.e.linearCapture.livePeaks().back() > 150);   // 1 δλ σιωπή, 3 δλ ήχος, 4 δλ σιωπή, 2 δλ άλλος τόνος
+    run (1500, false); f = 330; run (750, true); run (188, false);
+    r.e.recorder.pressButton(); for (int i = 0; i < 400 && r.e.recorder.getState() == RecorderEngine::State::Recording; ++i) juce::Thread::sleep (5); run (16, false); CHECK (! L.isOn());
+    const auto& C = L.lane (A).clips; const double bps = r.e.tempo.load() / 60.0;
+    for (auto& k : C) std::printf ("  [%.2f %.2f]", k.s, k.e); std::printf (" len %.2f sound %d started\n", L.length(), L.getSound() != nullptr);
+    CHECK (C.size() == 2); if (C.size() != 2) return;
+    std::printf ("  clips %.3f-%.3f, %.3f-%.3f beats\n", C[0].s, C[0].e, C[1].s, C[1].e);
+    CHECK (std::abs ((C[0].e - C[0].s) / bps - 3.35) < 0.05 && std::abs ((C[1].s - C[0].s) / bps - 7.0) < 0.03 && L.parts (A).size() == 2);
+    // παίζει ακριβώς το ίδιο
+    f = 220; r.e.pieceSeek = 0.0; run (1, false); got.clear(); r.e.pressPlayStop(); run (3600, false); CHECK (r.e.piecePlaying.load() != 0);
+    { auto s = L.getSound(); double e = 0; juce::int64 from = (juce::int64) ((C[0].s / bps + 1.0) * 48000); float top = 0;
+      for (juce::int64 off = -256; off <= 256; ++off) { double d = 0; for (int i = 0; i < 2000; ++i) d += std::abs (got[(size_t) (from + off + i)] - r.e.masterPos.load() * r.e.masterPos.load() * s->at (from + i, 0)); if (off == -256 || d < e) e = d; } for (float x : got) top = std::max (top, std::abs (x)); CHECK (e / 2000 < 1e-3 && top > 0.3f); }
+    CHECK (jump() < 0.023f); r.e.pressPlayStop(); run (20, false); got.clear(); run (4, false); CHECK (std::abs (got.back()) < 1e-6f);
+    // μια κοψιά δεν ακούγεται, ένα σβήσιμο στη μέση δεν κάνει κλικ
+    const double m = C[0].s + 2.0; CHECK (L.split (A, m) && L.parts (A).size() == 3); r.e.pieceSeek = m - 0.5; run (1, false); v.poll (true); got.clear(); r.e.pressPlayStop(); run (300, false); CHECK (jump() < 0.017f); r.e.pressPlayStop(); run (20, false);
+    CHECK (L.erase (A, m, m + 0.7) && L.lane (A).clips.size() == 3); r.e.pieceSeek = m - 0.5; run (1, false); v.poll (true); got.clear(); r.e.pressPlayStop(); run (500, false); CHECK (jump() < 0.03f); r.e.pressPlayStop(); run (20, false); L.undo(); L.undo(); CHECK (L.lane (A).clips.size() == 2 && ! L.canUndo());
+    // σέρνω το δεύτερο πάνω στο τέλος του πρώτου: πέρασμα, όχι διακοπή
+    { const double by = C[0].e - 2.0 - C[1].s; CHECK (L.beginMove (A, C[1].s, C[1].e) && L.moveTo (by)); L.endMove(); }
+    CHECK (L.lane (A).clips.size() == 2 && eq (L.lane (A).clips[1].in, 2.0, 0.01) && eq (L.lane (A).clips[0].e, L.lane (A).clips[1].s, 1e-9));
+    { const double s = L.lane (A).clips[1].s; r.e.pieceSeek = s - 0.5; run (1, false); v.poll (true); got.clear(); r.e.pressPlayStop(); run ((int) (2.4 / bps * 375), false); CHECK (jump() < 0.03f); float lo = 9; for (size_t a = 2000; a + 2400 < got.size(); a += 800) { float t = 0; for (size_t i = a; i < a + 2400; ++i) t = std::max (t, std::abs (got[i])); lo = std::min (lo, t); } CHECK (lo > 0.25f); r.e.pressPlayStop(); run (20, false); }
+    L.undo();
+    // το αντίστροφο: το πρώτο πάνω στην αρχή του δεύτερου
+    { const double by = C[1].s + 1.0 - C[0].e; CHECK (L.beginMove (A, C[0].s, C[0].e) && L.moveTo (by)); L.endMove(); CHECK (L.lane (A).clips.size() == 2 && eq (L.lane (A).clips[1].in, 1.0, 0.01)); L.undo(); }
+    // μαζί με όλα τα blocks, και αρχείο
+    CHECK (L.copy (LinearTake::all, 0, 8, 24)); L.undo();
+    juce::XmlElement root ("F"); linearToXml (L, root); LinearTake u; linearFromXml (u, root, [] (int i) { return i; }); CHECK (u.lane (A).clips.size() == 2 && eq (u.lane (A).clips[1].s, C[1].s, 1e-6) && u.getSoundName() == L.getSoundName() && u.getSound() == nullptr);
+    const auto file = dir().getChildFile (juce::String (L.getSoundName())); CHECK (L.getSound()->write (file)); auto back = LinearSound::read (file);
+    CHECK (back != nullptr && back->length == L.getSound()->length && u.setSound (back, back->name)); bool same = back != nullptr; if (same) for (juce::int64 i = 0; i < back->length; i += 37) same = same && std::abs (back->at (i, 1) - L.getSound()->at (i, 1)) < 1e-6f; CHECK (same);
+    std::printf ("  αρχείο %d KB για %.1f δλ\n", (int) (file.getSize() / 1024), (double) back->length / back->rate); juce::ignoreUnused (P);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play(); t_curves();
+    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play(); t_curves(); t_sound();
     dir().deleteRecursively();
     std::printf ("%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     std::fflush (stdout); _exit (fails ? 1 : 0);

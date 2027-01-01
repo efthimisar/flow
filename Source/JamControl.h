@@ -5,7 +5,7 @@
 //
 //   Λούπες   στήλες 1-6 = blocks, 7 = ▶ σκηνής, 8 = ■ σκηνής · κουμπιά 1-6 = ■ του block
 //   STEP     τα 64 pads = 4 μέτρα σε 1/16 της λούπας του επιλεγμένου block · encoder = ποια νότα, πατημένος = ύψος, με SHIFT = 1/16 νωρίτερα / αργότερα
-//   Linear   σειρές 1-6 = blocks, 8 στήλες = όλο το κομμάτι, 8 μέτρα ή 8 χτύποι (πάτημα encoder) · όσο γράφει το Rec Audio τα pads μένουν λούπες
+//   Linear   σειρές 1-6 = blocks, 7 = Audio In, 8 στήλες = όλο το κομμάτι, 8 μέτρα ή 8 χτύποι (πάτημα encoder) · όσο γράφει το Rec Audio τα pads μένουν λούπες
 //            pad = πήγαινε εκεί (στο άφημα) · pad + encoder = σύρσιμο · PAD MODE = μαχαιράκι · CLEAR = γόμα · DUPLICATE = αντιγραφή · κουμπιά 1-8 = όλα τα blocks
 //            AUTO = τα 8 strips είναι η καμπύλη του επιλεγμένου block, ένα ανά στήλη: σύρσιμο πάνω ή κάτω από όπου κι αν πιάσεις, SHIFT = πιο λεπτά
 //            CLEAR + strip = όπως παίχτηκε, SHIFT + CLEAR = ολόκληρη όπως παίχτηκε, σταυρός ◄ ► = ποια καμπύλη (Volume, Cutoff...)
@@ -202,7 +202,7 @@ private:
         if (m == modeLinear)
         {
             if (held[kShift] && r == 0 && c < 2) { if (c == 0) say (engine.linear.undo() ? "Undo" : "Nothing to undo"); else say (engine.linear.redo() ? "Redo" : "Nothing to redo"); return; }
-            if (r < setSize) linearDown (r, c);
+            if (r <= setSize) linearDown (r, c);
             return;
         }
         if (m == modeStep) { stepDown (r * 8 + c); return; }
@@ -553,7 +553,9 @@ private:
     int linRev = -1, linSet = -1, linZoom = -1, linPage = -1;
     int zoom = 0, page8 = 0, partBars = 2;                       // 0 όλο το κομμάτι · 1 ένα μέτρο ανά στήλη · 2 ένας χτύπος
     double linOff = 0.0;
-    std::array<std::array<bool, 8>, setSize> filled {};
+    std::array<std::array<bool, 8>, setSize + 1> filled {};      // η τελευταία σειρά: Audio In, ίδια στα δύο sets
+    int laneOf (int row, int set) const { return row == setSize ? LinearTake::audio : set * setSize + row; }
+    uint8_t rowColour (int row, int set, int level) const { return row == setSize ? (uint8_t) (whiteDim + level / 2) : colour (hueOf (set * setSize + row), level); }
     struct Grab { int row = none, col = 0, last = 0; bool used = false; } grab;    // το pad που κρατιέται, και ως πού
     struct Src { int row = none, col = 0; double from = 0.0, to = 0.0, next = 0.0; bool open = false; } src;   // τι αντιγράφει το DUPLICATE
 
@@ -562,7 +564,7 @@ private:
     double partStart (int c) const { return juce::jmax (0.0, base() + (page8 * 8 + c) * unit()); }
     double partEnd (int c) const { return base() + (page8 * 8 + c + 1) * unit(); }
     bool inPiece (int c) const { return partEnd (c) > 0.02 && partStart (c) < engine.linear.length() - 0.05; }
-    int blockOf (int row) const { return row == everyBlock ? LinearTake::all : curSet() * setSize + row; }
+    int blockOf (int row) const { return row == everyBlock ? LinearTake::all : laneOf (row, curSet()); }
     void letGo() { if (engine.linear.isMoving()) engine.linear.endMove(); grab = Grab(); src = Src(); }
 
     void scan (int set)
@@ -576,12 +578,13 @@ private:
         if (t.revision() == linRev && set == linSet && zoom == linZoom && page8 == linPage) return;
         linRev = t.revision(); linSet = set; linZoom = zoom; linPage = page8;
         const double org = t.originBeat();
-        for (int c = 0; c < setSize; ++c)
+        for (int c = 0; c <= setSize; ++c)
         {
             auto& f = filled[(size_t) c]; f.fill (false);
-            const auto& l = t.lane (set * setSize + c);
+            const auto& l = t.lane (laneOf (c, set));
             auto mark = [&] (double a, double e) { for (int p = 0; p < 8; ++p) if (inPiece (p) && a < juce::jmin (len, partEnd (p)) - 0.02 && e > partStart (p) + 0.02) f[(size_t) p] = true; };
             for (const auto& n : l.notes) mark (n.t - org, n.open ? len : n.e - org);
+            for (const auto& k : l.clips) mark (k.s, k.e);
             for (const auto& s : l.segs) mark (s.s - org, s.open ? len : s.e - org);
         }
     }
@@ -596,14 +599,14 @@ private:
         {
             if (! inPiece (p)) continue;
             pads[(size_t) p] = p == cur ? white : whiteDim;
-            for (int c = 0; c < setSize; ++c)
-                if (filled[(size_t) c][(size_t) p]) pad (c, p) = p == cur ? white : colour (hueOf (set * setSize + c), 0);
+            for (int c = 0; c <= setSize; ++c)
+                if (filled[(size_t) c][(size_t) p]) pad (c, p) = p == cur ? white : rowColour (c, set, 0);
         }
         auto show = [&] (int row, double from, double to)       // ό,τι κρατάς: τέρμα φωτεινό, στο χρώμα του block
         {
             for (int p = 0; p < 8; ++p)
                 if (from < partEnd (p) - 0.02 && to > partStart (p) + 0.02)
-                    for (int c = 0; c < setSize; ++c) if (row == c || (row == everyBlock && filled[(size_t) c][(size_t) p])) pad (c, p) = blink() ? white : colour (hueOf (set * setSize + c), 2);
+                    for (int c = 0; c <= setSize; ++c) if (row == c || (row == everyBlock && filled[(size_t) c][(size_t) p])) pad (c, p) = blink() ? white : rowColour (c, set, 2);
         };
         if (src.row != none) show (src.row, src.from, src.to);
         else if (engine.linear.isMoving()) { const auto q = engine.linear.movingPart(); show (grab.row, q.s, q.e); }

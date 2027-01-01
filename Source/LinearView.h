@@ -20,7 +20,7 @@ public:
     // σχεδιασμένο σε 1400 × 657, όπως το Loop view
     static constexpr float laneX = 212.0f, laneW = 1148.0f, laneY = 122.0f, laneH = 70.0f, laneStep = 79.0f;
     // το επιλεγμένο block έχει ψηλότερη σειρά: πάνω οι νότες, κάτω η καμπύλη. Όσο γράφει το Rec Audio όλες είναι ίσες
-    static constexpr float tallH = 134.0f, shortH = 60.0f, laneGap = 8.0f, curveY = 62.0f, curveH = 64.0f;
+    static constexpr float tallH = 134.0f, shortH = 60.0f, soundH = 46.0f, laneGap = 8.0f, curveY = 62.0f, curveH = 64.0f;
     struct Row { float y, h; bool curve; };
     mutable std::array<int, 4> tallSeen { -1, -1, -1, -1 }; mutable int tallWas = -1;
     int tallRow (int set) const
@@ -31,13 +31,22 @@ public:
         tallSeen = { t.revision(), b, set, t.isOn() ? 1 : 0 };
         return tallWas = ! t.isOn() && t.length() > 0.0 && b >= set * setSize && b < (set + 1) * setSize && t.hasContent (b, 0.0, t.length()) ? b - set * setSize : -1;
     }
+    // ο ήχος του Audio In, κοινός για τα δύο sets: μια χαμηλή σειρά πάνω από όλες, μόνο όταν υπάρχει
+    static constexpr int soundRow = setSize;
+    static juce::Colour soundColour() { return juce::Colour (0xffd9d2ca); }
+    bool showSound() const { return engine.linear.isOn() ? engine.linearCapture.heard() : ! engine.linear.lane (LinearTake::audio).clips.empty(); }
+    int numRowsShown() const { return showSound() ? setSize + 1 : setSize; }
+    static int blockAt (int row, int set) { return row == soundRow ? LinearTake::audio : set * setSize + row; }
     Row rowAt (int c, int set) const
     {
-        const int tall = tallRow (set);
-        if (tall < 0) return { laneY + laneStep * (float) c, laneH, false };
-        return { laneY + (shortH + laneGap) * (float) c + (c > tall ? tallH - shortH : 0.0f), c == tall ? tallH : shortH, c == tall };
+        const bool snd = showSound(); const int tall = tallRow (set);
+        if (c == soundRow) return { laneY, soundH, false };
+        const float y0 = laneY + (snd ? soundH + laneGap : 0.0f), room = 6.0f * laneStep - (y0 - laneY);
+        if (tall < 0) return { y0 + room / 6.0f * (float) c, room / 6.0f - (laneStep - laneH), false };
+        const float low = snd ? shortH - 10.0f : shortH, high = room - 5.0f * (low + laneGap);
+        return { y0 + (low + laneGap) * (float) c + (c > tall ? high - low : 0.0f), c == tall ? juce::jmin (tallH, high) : low, c == tall };
     }
-    int rowFrom (float y, int set) const { for (int c = 0; c < setSize; ++c) { const auto r = rowAt (c, set); if (y >= r.y - 0.5f * laneGap && y < r.y + r.h + 0.5f * laneGap) return c; } return -1; }
+    int rowFrom (float y, int set) const { for (int c = 0; c < numRowsShown(); ++c) { const auto r = rowAt (c, set); if (y >= r.y - 0.5f * laneGap && y < r.y + r.h + 0.5f * laneGap) return c; } return -1; }
     static juce::Rectangle<float> recRect (const LoopGrid::Geo& q) { return { 40.0f * q.kx, 22.0f * q.ky, 196.0f * q.kx, 42.0f * q.ky }; }
     static int spanBars (double beats) { int s = 16; while ((double) (s * beatsPerBar) < beats && s < 1 << 14) s *= 2; return s; }
 
@@ -51,6 +60,8 @@ public:
         engine.pollKnobs();
         engine.linear.poll (engine.beatPosOut.load(), [this] (int b) { return engine.liveLoopNotes (b); });
         if (! was && engine.linear.isOn()) engine.markKnobs();
+        engine.linearCapture.poll();
+        if (! engine.linear.isOn()) if (auto s = engine.linearCapture.take()) { const auto spans = s->spans(); const auto name = s->name; engine.linear.attachSound (std::move (s), name, spans); }
         if (was && ! engine.linear.isOn()) ++engine.changeCount;   // τελείωσε μια λήψη: να σωθεί
         // το Play παίζει αντίγραφο της τελευταίας λήψης
         const bool have = ! engine.linear.isOn() && engine.linear.length() > 0.0;
@@ -79,7 +90,7 @@ public:
 
         // το περιεχόμενο κρατιέται σε εικόνα και ξαναζωγραφίζεται έως 10 φορές το δευτερόλεπτο (πιο αραιά σε πολύ γεμάτο κομμάτι)· η γραμμή κινείται ομαλά από πάνω
         const float k = juce::jlimit (1.0f, 3.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
-        juce::String sig; sig << set << '|' << tallRow (set) << '|' << engine.linearCurve << '|' << span << '|' << area.getWidth() << 'x' << area.getHeight() << '|' << k << '|' << (take.isOn() ? 1 : 0);
+        juce::String sig; sig << set << '|' << (showSound() ? 1 : 0) << '|' << tallRow (set) << '|' << engine.linearCurve << '|' << span << '|' << area.getWidth() << 'x' << area.getHeight() << '|' << k << '|' << (take.isOn() ? 1 : 0);
         for (int c = 0; c < setSize; ++c) { const int b = set * setSize + c; if (engine.active[(size_t) b].load() != 0) sig << '|' << b << (blockName ? blockName (b) : juce::String()); }
         const double ms = juce::Time::getMillisecondCounterHiRes();
         const bool changed = sig != seenSig || cache.isNull();
@@ -162,7 +173,7 @@ public:
         auto& t = engine.linear;
         const auto q = LoopGrid::geo (area);
         if (t.isOn() || t.length() <= 0.0 || p.x < laneX * q.kx || p.x > (laneX + laneW + 10.0f) * q.kx || p.y < (laneY - 36.0f) * q.ky || p.y > (laneY + 6.0f * laneStep) * q.ky) return chipDown (p, q);
-        const int set = juce::jlimit (0, numBlocks / setSize - 1, engine.activeSet.load()), row = rowFrom (p.y / q.ky, set), b = set * setSize + row;
+        const int set = juce::jlimit (0, numBlocks / setSize - 1, engine.activeSet.load()), row = rowFrom (p.y / q.ky, set), b = blockAt (row, set);
         const double perPx = (double) (fitBars (t.length()) * beatsPerBar) / (double) (laneW * q.kx), at = (p.x - laneX * q.kx) * perPx;
         if (row >= 0)
             if (const auto w = rowAt (row, set); w.curve && p.y / q.ky >= w.y + curveY && (tool == hand || tool == eraser))
@@ -233,7 +244,7 @@ public:
             t.healCurve (d.block, engine.curveOf (d.block), a, e, false);
             return;
         }
-        if (! d.moved && d.row >= 0 && onSelect && d.block != engine.selectedBlock.load() && engine.active[(size_t) d.block].load() != 0) onSelect (d.block);
+        if (! d.moved && d.row >= 0 && d.row != soundRow && onSelect && d.block != engine.selectedBlock.load() && engine.active[(size_t) d.block].load() != 0) onSelect (d.block);
         if (! d.moved) { if (tool == hand) seekNear (d.at); }
         else if (d.what == Drag::copy) t.copy (d.block, d.part.s, d.part.e, d.part.s + d.by);
     }
@@ -295,12 +306,12 @@ private:
         auto X = [&] (double beat) { return (laneX + laneW * (float) (juce::jlimit (0.0, beats, beat) / beats)) * q.kx; };
         auto box = [&] (int b, double s, double e)
         {
-            for (int c = 0; c < setSize; ++c)
-                if (b < 0 || b == set * setSize + c)
+            for (int c = 0; c < numRowsShown(); ++c)
+                if (b < 0 || b == blockAt (c, set))
                 {
                     const auto w = rowAt (c, set);
                     const juce::Rectangle<float> r (X (s), w.y * q.ky, juce::jmax (4.0f, X (e) - X (s)), w.h * q.ky);
-                    g.setColour (light (set * setSize + c).withAlpha (0.22f)); g.fillRoundedRectangle (r, 9.0f * q.s);
+                    g.setColour ((c == soundRow ? soundColour() : light (set * setSize + c)).withAlpha (0.22f)); g.fillRoundedRectangle (r, 9.0f * q.s);
                     g.setColour (juce::Colours::white); g.drawRoundedRectangle (r.reduced (1.0f), 9.0f * q.s, 2.4f * juce::jmax (0.7f, q.s));
                 }
         };
@@ -361,6 +372,55 @@ private:
     int seenRev = -1, pieceRev = -1, pieceTake = -1;
     double seenMs = 0.0, cost = 0.0, seconds = 0.0;
 
+    // Audio In: η κυματομορφή κάθε κομματιού. Όσο γράφει, ό,τι έχει μπει ως τώρα
+    void sounds (juce::Graphics& g, const LoopGrid::Geo& q, float fs, juce::Typeface::Ptr face, int span)
+    {
+        const auto& t = engine.linear; const auto col = soundColour();
+        const auto row = rowAt (soundRow, 0); const float cr = 9.0f * q.s;
+        const juce::Rectangle<float> lane (laneX * q.kx, row.y * q.ky, laneW * q.kx, row.h * q.ky);
+        const double beats = (double) (span * beatsPerBar);
+        auto X = [&] (double beat) { return (laneX + laneW * (float) (beat / beats)) * q.kx; };
+        g.setColour (juce::Colour (0xff2d2926).withAlpha (0.75f)); g.fillRoundedRectangle (lane, cr);
+        const float d = 30.0f * fs;
+        const juce::Rectangle<float> dot (40.0f * q.kx, lane.getCentreY() - d * 0.5f, d, d);
+        g.setColour (col); g.fillEllipse (dot);
+        g.setColour (juce::Colour (0xff262220));
+        for (int i = 0; i < 5; ++i) { static const float hs[] { 0.16f, 0.36f, 0.56f, 0.3f, 0.14f }; const float w = d * 0.075f, h = d * hs[i]; g.fillRoundedRectangle (dot.getCentreX() + d * 0.14f * (float) (i - 2) - w * 0.5f, dot.getCentreY() - h * 0.5f, w, h, w * 0.5f); }
+        g.setColour (juce::Colour (0xffe6e0d8)); g.setFont (hobby::makeFont (face, 19.0f * fs));
+        g.drawText ("Audio In", dot.withX (dot.getRight() + 8.0f * q.kx).withRight (lane.getX() - 6.0f * q.kx), juce::Justification::centredLeft, true);
+
+        const auto sound = t.isOn() ? nullptr : t.getSound();
+        const auto& peaks = sound != nullptr ? sound->peaks : engine.linearCapture.livePeaks();
+        if (! t.isOn() && sound == nullptr) return;   // ο ήχος ενός set έρχεται από το δίσκο σε λίγο
+        std::vector<LinearTake::Clip> clips; if (t.isOn()) clips.push_back ({ 0.0, t.length(), 0.0, 0.0 }); else clips = t.lane (LinearTake::audio).clips;
+        const float step = juce::jmax (1.0f, 2.0f * q.s), mid = lane.getCentreY(), half = lane.getHeight() * 0.5f - 5.0f * q.ky;
+        for (const auto& c : clips)
+        {
+            const float x0 = X (c.s), x1 = X (juce::jmin (beats, c.e));
+            if (! t.isOn()) { g.setColour (col.withAlpha (0.14f)); g.fillRoundedRectangle (x0 + 1.0f, lane.getY(), juce::jmax (2.0f, x1 - x0 - 2.0f), lane.getHeight(), cr); }
+            g.setColour (col.withAlpha (0.85f));
+            const double from = t.secondsTo (c.from), at = t.secondsTo (c.s);
+            auto index = [&] (float x) { return (int) ((from + t.secondsTo ((double) ((x / q.kx - laneX) / laneW) * beats) - at) * 100.0); };
+            int i = index (x0 + 1.0f);
+            for (float x = x0 + 1.0f; x < x1 - 1.0f; x += step)
+            {
+                const int e = juce::jmin ((int) peaks.size(), juce::jmax (i + 1, index (x + step))); int p = 0;
+                for (int k = juce::jmax (0, i); k < e; ++k) p = juce::jmax (p, (int) peaks[(size_t) k]);
+                i = juce::jmax (i, e);
+                float h = half * (float) p / 255.0f;
+                if (c.in > 0.0) h *= juce::jlimit (0.0f, 1.0f, (x - x0) / juce::jmax (1.0f, X (c.in) - X (0.0)));   // μπαίνει σιγά μέσα στο προηγούμενο
+                if (h > 0.4f) g.fillRect (x, mid - h, step * 0.72f, 2.0f * h);
+            }
+        }
+        const auto parts = t.parts (LinearTake::audio);
+        for (size_t i = 1; i < parts.size(); ++i)
+            if (std::abs (parts[i].s - parts[i - 1].e) < 0.02)
+            {
+                const float w = juce::jmax (2.0f, 3.0f * q.s);
+                g.setColour (juce::Colour (0xff262220)); g.fillRect (X (parts[i].s) - w * 0.5f, lane.getY(), w, lane.getHeight());
+            }
+    }
+
     // ψηλή σειρά: η επιλεγμένη καμπύλη και τα ονόματα
     void curves (juce::Graphics& g, const LoopGrid::Geo& q, float fs, juce::Typeface::Ptr face, juce::Rectangle<float> full, const Row& row, int b, juce::Colour col, const std::function<float (double)>& absX, double org, double beats, float k)
     {
@@ -407,6 +467,8 @@ private:
             g.setColour (juce::Colour (0xff37312d)); g.fillRect (x, (laneY - 12.0f) * q.ky, juce::jmax (1.0f, 1.5f * q.s), (6.0f * laneStep + 8.0f) * q.ky);
             if (bar < span) { g.setColour (dim); g.drawText (juce::String (bar + 1), juce::Rectangle<float> (x + 6.0f * q.kx, (laneY - 36.0f) * q.ky, 80.0f * q.kx, 22.0f * q.ky), juce::Justification::centredLeft, false); }
         }
+
+        if (showSound()) sounds (g, q, fs, face, span);
 
         for (int c = 0; c < setSize; ++c)
         {

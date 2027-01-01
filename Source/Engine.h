@@ -10,6 +10,7 @@
 #include "LinearTake.h"
 #include "LinearPlayer.h"
 #include "LinearKnobs.h"
+#include "LinearSound.h"
 #include "LinkBridge.h"
 #include "AudioLoop.h"
 #include <algorithm>
@@ -1565,6 +1566,8 @@ namespace flow
             std::swap (piece.score, d);
             piece.replaced (blocksChanged); piecePos = piece.pos;
         }
+        LinearCapture linearCapture;                 // Audio In όσο γράφει το Rec Audio
+        LinearVoice pieceVoice;
         //---- καμπύλες: η ένταση και τα knobs όσο παίζει το κομμάτι. Ό,τι πιάσεις με το χέρι σε ακολουθεί ως το Stop· στο Stop τα knobs γυρίζουν εκεί που ήταν
         LinearKnobs linearKnobs;
         struct PieceBind { juce::AudioProcessorParameter* p = nullptr; size_t j = 0; float before = 0.0f, sent = -1.0f; bool active = false, touched = false; };
@@ -1885,6 +1888,7 @@ namespace flow
             }
             blkBps = bpm / (60.0 * sr);
             blkBeat0 = beatPos; blkSamples = numSamples;
+            linearCapture.begin (recorder.getState() == RecorderEngine::State::Recording, recorder.isAuto(), recorder.isAuto() ? (juce::int64) (0.3 * sr) : 0, sr);
             linear.begin (blkBeat0, recorder.getState() == RecorderEngine::State::Recording, recorder.isAuto() ? 0.3 * sr * blkBps : 0.0, recorder.isAuto(), blkBps * sr * 60.0);
             for (auto* h : { &head, &headAlways }) { h->bpm = bpm; h->ppq = beatPos; h->samples = gs; }
 
@@ -1938,6 +1942,12 @@ namespace flow
                 inReady = true;
             }
             if (inReady) audioLoop.process (audioInBuf.getWritePointer (0), audioInBuf.getWritePointer (1), numSamples, blkBeat0, blkBps, beatsPerBar);
+            linearCapture.write (inReady ? audioInBuf.getReadPointer (0) : nullptr, inReady ? audioInBuf.getReadPointer (1) : nullptr, numSamples);
+            if (pieceVoice.wants (piece) && audioInBuf.getNumSamples() >= numSamples)   // Linear: ο ήχος του κομματιού, μαζί με ό,τι παίζεις από πάνω, από τα ίδια εφέ
+            {
+                if (! inReady) { audioInBuf.clear(); inReady = true; }
+                pieceVoice.render (piece, audioInBuf.getWritePointer (0), audioInBuf.getWritePointer (1), numSamples, sr);
+            }
 
             for (int b = 0; b < numBlocks; ++b)
             {

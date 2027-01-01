@@ -17,13 +17,14 @@ template <typename Lane> struct LinearEdit
     using Note = typename decltype (Lane::notes)::value_type;
     using Seg  = typename decltype (Lane::segs)::value_type;
     using Midi = typename decltype (Lane::midi)::value_type;
+    using Sound = typename decltype (Lane::clips)::value_type;
 
     static constexpr double early = 0.12;   // νότα παιγμένη λίγο πριν από το μέτρο ανήκει στο μέτρο
     static constexpr double ring  = 0.5;    // ουρά νότας ως μισό beat μετά το όριο δεν κόβεται
 
     struct Key { double t, e; uint8_t ch, note, vel, rel; };
     using State = std::map<int, Midi>;      // χειριστήριο → τελευταία τιμή
-    struct Clip { double len = 0.0; std::vector<Note> notes; std::vector<Seg> segs; std::vector<Key> keys; std::vector<Midi> ctl; State state; std::vector<double> cuts; std::vector<std::pair<LinearCurve::Line, LinearCurve::Line>> curves; };
+    struct Clip { double len = 0.0; std::vector<Note> notes; std::vector<Seg> segs; std::vector<Key> keys; std::vector<Midi> ctl; State state; std::vector<double> cuts; std::vector<std::pair<LinearCurve::Line, LinearCurve::Line>> curves; std::vector<Sound> clips; };
 
     //==================== MIDI ====================
     static int ctlKey (const Midi& m)       // -1 = δεν κρατά κατάσταση
@@ -129,7 +130,45 @@ template <typename Lane> struct LinearEdit
         }
         for (const double q : l.cuts) if (q > a + 0.01 && q < b - 0.01) c.cuts.push_back (q - a);
         for (const auto& k : l.curves) c.curves.push_back ({ LinearCurve::part (*k.now, a, b, k.stepped), LinearCurve::part (*k.played, a, b, k.stepped) });
+        for (auto k : l.clips)
+        {
+            const double s = std::max (k.s, a), e = std::min (k.e, b);
+            if (e - s < 0.01) continue;
+            k.from += s - k.s; k.in = s > k.s ? 0.0 : k.in; k.s = s - a; k.e = e - a; c.clips.push_back (k);
+        }
         return c;
+    }
+    //==================== ήχος ====================
+    // ό,τι μπαίνει αντικαθιστά την περιοχή. Αν πέφτει πάνω στην άκρη άλλου κομματιού, μπαίνουν το ένα μέσα στο άλλο: σβήνει το πρώτο όσο ανεβαίνει το δεύτερο, ως ένα μέτρο
+    static constexpr double blend = 4.0;
+    static void sounds (std::vector<Sound>& v, double a, double b, const std::vector<Sound>* c)
+    {
+        std::vector<Sound> in, out;
+        if (c != nullptr) for (auto k : *c) { k.s += a; k.e += a; in.push_back (k); }
+        const double first = in.empty() ? 1.0e18 : in.front().s, last = in.empty() ? -1.0e18 : in.back().e;
+        for (auto k : v)
+        {
+            if (k.e <= a + 1.0e-9 || k.s >= b - 1.0e-9) { out.push_back (k); continue; }
+            if (k.s < a - 0.01)                       // μένει η αρχή του
+            {
+                auto h = k; h.e = a; out.push_back (h);
+                if (! in.empty() && first < a + 0.02 && k.e < b - 0.02) in.front().in = std::max (in.front().in, std::min ({ blend, k.e - a, 0.5 * (in.front().e - in.front().s) }));
+            }
+            if (k.e > b + 0.01)                       // μένει το τέλος του
+            {
+                auto t = k; double at = b;
+                if (! in.empty() && last > b - 0.02 && k.s > a + 0.02)
+                {
+                    t.in = std::min ({ blend, b - k.s, 0.5 * (k.e - k.s), 0.5 * (in.back().e - in.back().s) });
+                    at = b - t.in; in.back().e = at;
+                }
+                else t.in = 0.0;
+                t.from += at - k.s; t.s = at; out.push_back (t);
+            }
+        }
+        out.insert (out.end(), in.begin(), in.end());
+        std::stable_sort (out.begin(), out.end(), [] (const Sound& x, const Sound& y) { return x.s < y.s; });
+        v = std::move (out);
     }
     // σβήνει την περιοχή και, αν δοθεί clip, βάζει αυτό στη θέση της
     static void put (Lane& l, double a, double b, const Clip* c, double end)
@@ -166,6 +205,7 @@ template <typename Lane> struct LinearEdit
         l.cuts.push_back (a); l.cuts.push_back (b);
         if (c != nullptr) for (const double q : c->cuts) l.cuts.push_back (a + q);
         std::sort (l.cuts.begin(), l.cuts.end());
+        sounds (l.clips, a, b, c == nullptr ? nullptr : &c->clips);
 
         // οι καμπύλες πηγαίνουν μαζί με τις νότες. Όπου σβήστηκε, ομαλό πέρασμα από το πριν στο μετά
         for (size_t i = 0; i < l.curves.size(); ++i)
@@ -183,6 +223,17 @@ template <typename Lane> struct LinearEdit
     struct Part { double s, e; bool loop; };
     static std::vector<Part> parts (const Lane& l, double end, double barOff)
     {
+        if (! l.clips.empty())                        // ήχος: τα ίδια τα κομμάτια του, και όπου πέρασε το μαχαιράκι
+        {
+            std::vector<Part> out;
+            for (const auto& k : l.clips)
+            {
+                double s = k.s; const double e = std::min (end, k.e);
+                for (const double q : l.cuts) if (q > s + 0.05 && q < e - 0.05) { out.push_back ({ s, q, false }); s = q; }
+                if (e - s >= 0.05) out.push_back ({ s, e, false });
+            }
+            return out;
+        }
         std::vector<double> edge { 0.0, end };
         for (const double q : l.cuts) if (q > 0.01 && q < end - 0.01) edge.push_back (q);
         for (const auto& s : l.segs) { edge.push_back (s.s); edge.push_back (std::min (end, s.e)); }

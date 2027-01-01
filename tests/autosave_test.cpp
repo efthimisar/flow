@@ -72,6 +72,7 @@ int main (int argc, char** argv)
     float L[256], R[256]; float* op[2] { L, R };
     auto step = [&] (int n) { for (int i = 0; i < n; ++i) e.audioDeviceIOCallbackWithContext (nullptr, 0, op, 2, 256, {}); };
     auto pump = [&] (int ms) { const auto end = Time::getMillisecondCounter() + (uint32) ms; while (Time::getMillisecondCounter() < end) { MessageManager::getInstance()->runDispatchLoopUntil (20); step (2); } };
+    auto sounds = [&] { return m.sessionFile().getParentDirectory().findChildFiles (File::findFiles, false, flow::LinearSound::pattern).size(); };
     auto files = [&] { return m.sessionFile().getParentDirectory().findChildFiles (File::findFiles, false, flow::SessionAudio::pattern).size(); };
     const int len = 96000;
     auto audio = [&] (int seed) { std::vector<std::vector<float>> v (2, std::vector<float> ((size_t) len * 2)); Random r (seed); for (auto& a : v) for (auto& x : a) x = r.nextFloat() * 1.6f - 0.8f; return v; };
@@ -122,9 +123,10 @@ int main (int argc, char** argv)
         auto rec = [&] (bool on) { e.recorder.pressButton(); for (int i = 0; i < 100 && (e.recorder.getState() == RecorderEngine::State::Recording) != on; ++i) pump (20); pump (100); return e.linear.isOn() == on; };
         OK (rec (true));
         e.incoming.addMessageToQueue (MidiMessage::noteOn (1, 72, (uint8) 100)); pump (200); e.incoming.addMessageToQueue (MidiMessage::noteOff (1, 72)); pump (100);
-        OK (rec (false)); OK (e.linear.length() > 0.0 && ! e.linear.lane (1).midi.empty());
+        { std::vector<float> s (48000); for (size_t i = 0; i < s.size(); ++i) s[i] = 0.4f * std::sin ((float) i * 0.03f); e.linearCapture.write (s.data(), s.data(), (int) s.size()); pump (50); }   // και ήχος από το Audio In
+        OK (rec (false)); OK (e.linear.getSound() != nullptr && ! e.linear.lane (flow::LinearTake::audio).clips.empty()); OK (e.linear.length() > 0.0 && ! e.linear.lane (1).midi.empty());
         pump (7500);                                   // κανένα «save»: το βρίσκει μόνο του
-        OK (! m.loopsUnsaved()); OK (files() == 1);
+        OK (! m.loopsUnsaved()); OK (files() == 1); OK (sounds() == 1);
         const auto t1 = m.sessionFile().getLastModificationTime();
         pump (6000);
         OK (m.sessionFile().getLastModificationTime() == t1);      // τίποτα δεν άλλαξε: δεν ξαναγράφει
@@ -142,6 +144,7 @@ int main (int argc, char** argv)
         OK (xmlAttrLayers (*bx, 0) == flow::loopToText (loop (40).layers[0]));
         m.restoreLastSession(); pump (800);
         flow::LoopSlot z; OK (e.getSlot (0, 3, z) && z.layers[0].size() == 2 && z.layers[0][0].note == 50);
+        OK (e.linear.getSound() != nullptr && e.linear.getSound()->length > 48000 && ! e.linear.lane (flow::LinearTake::audio).clips.empty() && sounds() == 1);
         OK (sameAudio (1)); OK (std::abs (e.linear.length() - beats) < 1e-6 && ! e.linear.lane (1).midi.empty());
         e.swapPlugin (0, std::make_unique<Fake>(), false); e.lo[0] = 36; e.hi[0] = 59; e.zoneSeq[0] = 1;
         e.setLoop (0, loop (45));
@@ -160,7 +163,13 @@ int main (int argc, char** argv)
         OK (sameAudio (2)); e.audioLoop.snapshot (n, v, &after);
         OK (before.beats > 0.0 && std::abs (before.beats - after.beats) < 1e-6 && after.rates.size() == 2 && after.rates == before.rates);
     }
-    pump (400); OK (files() == 2);                     // του αντιγράφου και του τωρινού· τα παλιά σβήστηκαν
+    {   // σε αρχείο set: ο ήχος του Linear πάει στον φάκελο Audio δίπλα του, και γυρίζει από εκεί
+        const auto sd = m.sessionFile().getSiblingFile ("sets test"); sd.createDirectory(); const auto f = sd.getChildFile ("A.flowset");
+        auto x = m.createSetXml (false, true); x->writeTo (f); m.saveLinearSound (f); for (int i = 0; i < 50 && m.sessionWriter.getNumJobs() > 0; ++i) pump (100); OK (sd.getChildFile ("Audio").getNumberOfChildFiles (File::findFiles) == 1);
+        m.newEmptySet(); pump (300); m.loadSetFile (f); OK (e.linear.getSound() == nullptr); pump (900); OK (e.linear.getSound() != nullptr);
+        sd.deleteRecursively();
+    }
+    pump (400); OK (sounds() == 1); OK (files() == 2);                     // του αντιγράφου και του τωρινού· τα παλιά σβήστηκαν
     m.newEmptySet(); OK (e.linear.length() <= 0.0); pump (7000);
     OK (files() == 1 && m.hasSessionBackup());          // άδειο set: μένει μόνο ο ήχος του αντιγράφου
     {   // κόστος στο κύριο νήμα με γεμάτο πλέγμα και 4 στρώσεις των 60 δλ

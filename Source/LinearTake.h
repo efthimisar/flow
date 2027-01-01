@@ -10,16 +10,19 @@
 #include <bitset>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 #include "LinearEdit.h"
 
 namespace flow
 {
+struct LinearSound;
 class LinearTake
 {
 public:
-    static constexpr int kBlocks = 12;
+    static constexpr int kBlocks = 12, audio = 12, kLanes = 13;   // η τελευταία σειρά είναι το Audio In, κοινή για τα δύο sets
     static constexpr size_t kMaxNotes = 20000;                 // ανά block
     struct LoopNote { float t, d; int note; };                 // beats από την αρχή του κύκλου
     struct Note { double t, e; int note; bool open; };
@@ -33,13 +36,15 @@ public:
     struct Tempo { double t, bpm; };
     struct Run { double t; bool on; };                         // το Play/Stop όλων, όπως το είδαν τα plugins: τα δικά τους sequencers δεν περνούν από το Midi
     static constexpr size_t kMaxMidi = 200000;                 // ανά block
-    struct Lane { std::vector<Note> notes; std::vector<Seg> segs; std::vector<Midi> midi; std::vector<double> cuts; std::vector<LinearCurve> curves; };   // cuts: όπου πέρασε το μαχαιράκι, beats από την αρχή
+    // κομμάτι ήχου: από s ως e του κομματιού ακούγεται η ηχογράφηση από το beat from της λήψης. in = πόσα beats μπαίνει μέσα στο προηγούμενο
+    struct Clip { double s, e, from, in; };
+    struct Lane { std::vector<Clip> clips; std::vector<Note> notes; std::vector<Seg> segs; std::vector<Midi> midi; std::vector<double> cuts; std::vector<LinearCurve> curves; };   // cuts: όπου πέρασε το μαχαιράκι, beats από την αρχή
     using Edit = LinearEdit<Lane>;
     using Part = typename Edit::Part;
     // μια λήψη έξω από το ρολόι: χρόνοι από το 0, τίποτα ανοιχτό (αποθήκευση στο set)
     // clock = το beat του ρολογιού στην αρχή της λήψης: ένα sequencer μετράει τη θέση του από εκεί
     // bar = πού πέφτει η πρώτη γραμμή μέτρου, κρατημένη από την πρώτη διόρθωση (-1 = την ορίζουν οι λούπες)
-    struct Data { double length = 0.0, clock = 0.0, bar = -1.0; std::vector<Tempo> tempo; std::vector<Run> runs; std::array<Lane, kBlocks> lanes; };
+    struct Data { double length = 0.0, clock = 0.0, bar = -1.0; std::vector<Tempo> tempo; std::vector<Run> runs; std::array<Lane, kLanes> lanes; std::shared_ptr<const LinearSound> sound; std::string soundName; };
     // κατάσταση της λούπας ενός block στο τέλος κάθε buffer. kind: 0 δεν ακούγεται, 1 γράφεται, 2 παίζει
     struct State { int kind = 0; double a = 0.0, L = 0.0; int key = 0; };
 
@@ -145,7 +150,7 @@ public:
     // αντίγραφο της λήψης ως τώρα, ακόμη και στη μέση της εγγραφής
     Data snapshot() const
     {
-        Data d; d.length = std::max (0.0, end - origin); d.lanes = lanes;
+        Data d; d.length = std::max (0.0, end - origin); d.lanes = lanes; d.sound = sound; d.soundName = soundName;
         for (const auto& q : tempo) d.tempo.push_back ({ std::max (0.0, q.t - origin), q.bpm });
         d.bar = bar; d.clock = clockAtStart(); for (const auto& q : runs) d.runs.push_back ({ std::max (0.0, q.t - origin), q.on });
         for (auto& l : d.lanes)
@@ -161,15 +166,45 @@ public:
     bool restore (Data d)
     {
         if (on) return false;
+        sound = std::move (d.sound); soundName = std::move (d.soundName);
         lanes = std::move (d.lanes); tempo = std::move (d.tempo); runs = std::move (d.runs); clock0 = d.clock; bar = d.bar; origin = 0.0; end = std::max (0.0, d.length); ++rev; fresh();
         return true;
+    }
+    // ο ήχος της λήψης που μόλις τελείωσε, και πού ακούγεται κάτι (δευτερόλεπτα από την αρχή)
+    void attachSound (std::shared_ptr<const LinearSound> s, const std::string& name, const std::vector<std::pair<double, double>>& spans)
+    {
+        if (on || s == nullptr) return;
+        auto& l = lanes[audio]; l = Lane();
+        for (const auto& q : spans)
+        {
+            const double a = beatsAt (q.first), e = std::min (beatsAt (q.second), stopEnd - origin);
+            if (e - a > 0.05) l.clips.push_back ({ a, e, a, 0.0 });
+        }
+        if (l.clips.empty()) return;
+        end = std::max (end, std::min (stopEnd, origin + l.clips.back().e + 4.0));   // το αυτόματο Rec Audio δεν κόβει ήχο που ακουγόταν μετά την τελευταία νότα
+        for (auto& x : lanes) for (auto& c : x.curves) { c.now = c.played = stretched (*c.played); }
+        sound = std::move (s); soundName = name; ++rev;
+    }
+    // ο ήχος ενός set έρχεται από το δίσκο λίγο αργότερα
+    bool setSound (std::shared_ptr<const LinearSound> s, const std::string& name) { if (on || s == nullptr || name != soundName) return false; sound = std::move (s); ++rev; return true; }
+    std::shared_ptr<const LinearSound> getSound() const { return sound; }
+    const std::string& getSoundName() const { return soundName; }
+    double beatsAt (double secs) const               // από την αρχή του κομματιού, στο tempo της λήψης
+    {
+        double t = origin, bpm = tempo.empty() ? 120.0 : tempo.front().bpm;
+        for (const auto& q : tempo)
+        {
+            if (q.t > t) { const double d = (q.t - t) * 60.0 / bpm; if (d >= secs) break; secs -= d; t = q.t; }
+            bpm = q.bpm;
+        }
+        return t - origin + secs * bpm / 60.0;
     }
     void clear() { if (! on) restore ({}); }
     // τα blocks άλλαξαν θέση: dest[i] = νέα θέση του i
     void permute (const std::array<int, kBlocks>& dest)
     {
-        std::array<Lane, kBlocks> n;
-        for (size_t i = 0; i < lanes.size(); ++i) n[(size_t) dest[i]] = std::move (lanes[i]);
+        std::array<Lane, kLanes> n; n[audio] = std::move (lanes[audio]);
+        for (size_t i = 0; i < kBlocks; ++i) n[(size_t) dest[i]] = std::move (lanes[i]);
         lanes = std::move (n); ++rev; fresh();
     }
     const Lane& lane (int b) const { return lanes[(size_t) b]; }
@@ -191,7 +226,7 @@ public:
     static constexpr int all = -1;
     std::vector<Part> parts (int b) const
     {
-        if (on || b < 0 || b >= kBlocks) return {};
+        if (on || b < 0 || b >= kLanes) return {};
         return Edit::parts (lanes[(size_t) b], length(), barOffset());
     }
     // το κομμάτι που πιάνει μεγαλύτερο μέρος του [from, to)· ένα pad είναι συνήθως ένα μέτρο
@@ -203,7 +238,7 @@ public:
     }
     bool hasContent (int b, double from, double to) const
     {
-        for (int i = b < 0 ? 0 : b; i < (b < 0 ? kBlocks : b + 1); ++i) { Part p; if (partAt (i, from, to, p)) return true; }
+        for (int i = b < 0 ? 0 : b; i < (b < 0 ? kLanes : b + 1); ++i) { Part p; if (partAt (i, from, to, p)) return true; }
         return false;
     }
     bool split (int b, double at)
@@ -374,10 +409,10 @@ private:
     }
     template <typename Fn> bool edit (int b, Fn&& fn, double newEnd = -1.0)
     {
-        if (on || b >= kBlocks || length() <= 0.0) return false;
+        if (on || b >= kLanes || length() <= 0.0) return false;
         settleOrigin();
         Step st; st.end = end;
-        for (int i = b < 0 ? 0 : b; i < (b < 0 ? kBlocks : b + 1); ++i)
+        for (int i = b < 0 ? 0 : b; i < (b < 0 ? kLanes : b + 1); ++i)
         {
             Lane l = lanes[(size_t) i];
             if (! fn (l, i)) continue;
@@ -421,6 +456,10 @@ private:
     static constexpr size_t kMaxCurves = 24;               // ανά block
     struct Raw { int slot, index; std::string id, name, owner; bool stepped; float first; std::vector<std::pair<double, float>> pts; };
     std::array<std::vector<Raw>, kBlocks> raw;             // ό,τι κουνήθηκε, ως το τέλος της λήψης
+    std::shared_ptr<const LinearCurve::Line> stretched (const LinearCurve::Line& l) const
+    {
+        auto o = std::make_shared<LinearCurve::Line> (l); if (! l.empty()) o->resize (std::max (l.size(), LinearCurve::count (length())), l.back()); return o;
+    }
     void drawCurves()
     {
         for (size_t b = 0; b < kBlocks; ++b)
@@ -440,7 +479,8 @@ private:
             raw[b].clear();
         }
     }
-    std::array<Lane, kBlocks> lanes;
+    std::array<Lane, kLanes> lanes;
+    std::shared_ptr<const LinearSound> sound; std::string soundName; double stopEnd = 0.0;
     std::vector<Tempo> tempo;
     std::vector<Run> runs;
     double clock0 = 0.0, origin = 0.0, end = 0.0, bar = -1.0;
@@ -475,7 +515,8 @@ private:
             {
                 origin = e.beat - e.x; end = e.beat; on = true;
                 for (auto& x : lanes) { x.segs.clear(); x.notes.clear(); x.midi.clear(); }
-                for (auto& x : lanes) { x.cuts.clear(); x.curves.clear(); }
+                for (auto& x : lanes) { x.cuts.clear(); x.curves.clear(); x.clips.clear(); }
+                sound.reset(); soundName.clear();
                 for (auto& x : raw) x.clear();
                 tempo.clear(); runs.clear(); clock0 = 0.0; bar = -1.0; fresh();
                 if (e.x > 0.0)   // αυτόματο Rec Audio: η νότα που το ξεκίνησε παίχτηκε λίγο πριν
@@ -487,7 +528,7 @@ private:
             case evStop:
             {
                 if (! on) break;
-                end = e.beat; on = false;
+                stopEnd = end = e.beat; on = false;
                 double lastT = origin; bool loop = false;
                 for (auto& x : lanes)
                 {
