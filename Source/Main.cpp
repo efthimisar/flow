@@ -88,7 +88,7 @@ public:
         undoTile.setTooltip (gr ("Delete loop: one press deletes the loop of the selected block, a quick double press deletes only the last layer of an old loop"));
         stopTile.setTooltip ("Rec MIDI loop: " + gr ("one press = stop (at the end of the loop) / play (from the start of the loop) of the selected block; press again before the end cancels the stop. Quick double press = mute / unmute only the second layer of an old loop"));
         tapeTile.setTooltip (gr ("All loops: one press = stop right away (or play all if they are stopped). Quick double press = stop at the end of the longest loop; the same again cancels. Linear view: plays the recorded piece from the line, press again = stop. Rec Audio: REC on the Maschine Jam"));
-        metroTile.setTooltip (gr ("Metronome (M key). Plays in mono on a separate output. Right-click: sound, output, key/pedal"));
+        metroTile.setTooltip (gr ("Metronome: plays in the headphones while a loop waits or records. Settings > Sound"));
 
         addAndMakeVisible (loopsView);
         addAndMakeVisible (keyboardView);
@@ -153,12 +153,6 @@ public:
             }
         };
         loopsView.onMetroChange = [this] { saveNow(); };
-        loopsView.metroIsCustom = [this] { return metroSamplePath.isNotEmpty(); };
-        loopsView.onMetroSample = [this] (int what)
-        {
-            if (what == 1) chooseMetroSample();
-            else { metroSamplePath = {}; engine.setMetroSample (AudioBuffer<float>()); saveNow(); }
-        };
         folderTile.onClick = [this] { if (settingsScreen.isVisible()) settingsScreen.close(); else openSettingsScreen(); refreshSmartTile(); };
         smartTile.setTooltip (gr ("Smart master: level of six bands and stereo width of every block, with suggestions by sound type (third screen)"));
         smartTile.onClick = [this]
@@ -284,7 +278,10 @@ public:
 
         engine.metroOn = false;
         engine.metroLevel = (float) jlimit (0.0, 1.0, settings->getDoubleValue ("metroLevel", 0.8));
-        engine.metroChannel = jmax (0, settings->getIntValue ("metroChannel", 2));
+        engine.phonesPair = jlimit (0, 3, settings->getIntValue ("phonesPair", 1));
+        engine.phonesMusic = settings->getIntValue ("phonesMusic", 1) != 0 ? 1 : 0;
+        engine.clickOn = settings->getIntValue ("clickOn", 1) != 0 ? 1 : 0;
+        engine.clickLevel = jlimit (0, 2, settings->getIntValue ("clickLevel", 1));
         favPlugins.addLines (settings->getValue ("favPlugins"));
         favPlugins.removeEmptyStrings();
         engine.masterPos = 1.0f;   // το master volume είναι πάντα 100%
@@ -293,7 +290,6 @@ public:
         engine.smartOn = settings->getIntValue ("smartOn", 0) != 0 ? 1 : 0;
         engine.smartAccept = jlimit (0.0f, 1.0f, (float) settings->getDoubleValue ("smartAccept", 0.6));
         engine.masterCc = 0;
-        metroSamplePath = settings->getValue ("metroSample");
 
         std::unique_ptr<XmlElement> savedAudio (settings->getXmlValue ("audioDeviceState"));
         deviceManager.initialise (0, 16, savedAudio.get(), true);
@@ -308,9 +304,9 @@ public:
         }
 
         deviceManager.addAudioCallback (&engine);
+        setPhones (engine.phonesPair.load());   // ανοίγει το 3-4 (ακουστικά) αν ήταν κλειστό στις αποθηκευμένες ρυθμίσεις
         deviceManager.addMidiInputDeviceCallback (String(), &engine.incoming);
 
-        if (metroSamplePath.isNotEmpty()) loadMetroSample (File (metroSamplePath), false);
         if (settings->getBoolValue ("link", false) && LinkBridge::isAvailable()) engine.setLinkEnabled (true);
         lightsWanted = true;   // τα φώτα πλήκτρων ανάβουν μόνα τους όταν βρεθεί Komplete Kontrol MK2
 
@@ -1191,6 +1187,7 @@ private:
         };
         jam.onLink = [this] { if (LinkBridge::isAvailable()) { settingsScreen.host.linkToggle(); dirty = true; } else setMessage (gr ("Ableton Link: not included in this build")); };
         jam.browsing = [this] { return settingsScreen.isPicking(); };
+        jam.onMetronome = [this] { engine.clickOn = engine.clickOn.load() != 0 ? 0 : 1; setMessage (engine.clickOn.load() != 0 ? "Metronome on" : "Metronome off"); saveNow(); if (settingsScreen.isVisible()) settingsScreen.repaint(); };
         jam.onBrowse = [this] (int d, bool load)
         {
             if (load) settingsScreen.loadPick();
@@ -4471,43 +4468,6 @@ private:
         });
     }
 
-    void showMetroMenu()
-    {
-        const int code = engine.mapCode[flow::ctlMetro].load();
-        const int outs = engine.numOutChannels.load();
-        const int cur = engine.metroChannel.load();
-
-        PopupMenu outMenu;
-        for (int c = 0; c < outs; ++c)
-            outMenu.addItem (100 + c, gr ("Output ") + String (c + 1), true, c == cur);
-
-        PopupMenu menu;
-        menu.addItem (1, gr ("\xe2\x99\xaa"));
-        menu.addItem (2, gr ("\xe2\x86\xba"), metroSamplePath.isNotEmpty());
-        menu.addSubMenu (gr ("\xe2\x87\xa8"), outMenu);
-        menu.addSeparator();
-        menu.addItem (40, gr ("\xe2\x97\x8e"));
-        menu.addItem (41, gr ("\xe2\x9c\x95"), code != 0);
-        if (code != 0) menu.addItem (42, gr ("Now: ") + pedalCodeText (code), false);
-
-        menu.showMenuAsync (PopupMenu::Options().withTargetComponent (&metroTile),
-                            [safe = SafePointer<MainComponent> (this)] (int r)
-        {
-            if (safe == nullptr || r == 0) return;
-            auto& e = safe->engine;
-            if (r == 1) safe->chooseMetroSample();
-            if (r == 2)
-            {
-                safe->metroSamplePath = {};
-                e.setMetroSample (AudioBuffer<float>());
-            }
-            if (r >= 100) e.metroChannel = r - 100;
-            if (r == 40) safe->startPedalLearn (flow::ctlMetro);
-            if (r == 41) e.mapCode[flow::ctlMetro] = 0;
-            safe->saveNow();
-        });
-    }
-
     // μενού μέσα στην οθόνη (κουμπί φακέλου)
     String currentSetName;
 
@@ -4637,66 +4597,19 @@ private:
 
     //==========================================================================
     // metronome
-    void toggleMetronome()
+    // έξοδος των ακουστικών: αν το ζεύγος υπάρχει στην κάρτα αλλά είναι κλειστό, ανοίγει
+    void setPhones (int pair)
     {
-        engine.metroOn = false;   // ο ήχος μετρονόμου αφαιρέθηκε
-        return;
-        if (! engine.metroOn.load() && engine.numOutChannels.load() <= engine.metroChannel.load())
-        {
-            setMessage (gr ("Metronome: output ") + String (engine.metroChannel.load() + 1)
-                        + gr (" does not exist. Open the settings (sliders button) and enable more outputs"));
-            return;
-        }
-        engine.metroOn = ! engine.metroOn.load();
+        engine.setPhonesPair (pair);
+        auto* d = deviceManager.getCurrentAudioDevice();
+        if (pair <= 0 || d == nullptr || engine.phonesCh.load() >= 0 || d->getOutputChannelNames().size() < 2 * pair + 2) return;
+        auto s = deviceManager.getAudioDeviceSetup();
+        s.outputChannels = d->getActiveOutputChannels(); s.outputChannels.setRange (2 * pair, 2, true);
+        s.useDefaultOutputChannels = false;
+        const auto err = deviceManager.setAudioDeviceSetup (s, true);
+        if (err.isNotEmpty()) setMessage (err);
     }
-
-    void chooseMetroSample()
-    {
-        chooser = std::make_unique<FileChooser> (gr ("Metronome sound (wav, aiff, mp3...)"),
-                                                 File::getSpecialLocation (File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.m4a");
-        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this] (const FileChooser& fc)
-        {
-            auto f = fc.getResult();
-            if (f != File()) { loadMetroSample (f, true); saveNow(); }
-        });
-    }
-
-    void loadMetroSample (const File& f, bool report)
-    {
-        AudioFormatManager fm;
-        fm.registerBasicFormats();
-        std::unique_ptr<AudioFormatReader> reader (fm.createReaderFor (f));
-        if (reader == nullptr || reader->lengthInSamples <= 0)
-        {
-            if (report) setMessage (gr ("Could not read this audio file"));
-            return;
-        }
-
-        const int maxLen = (int) jmin<int64> (reader->lengthInSamples, (int64) (reader->sampleRate * 4.0));
-        AudioBuffer<float> raw ((int) reader->numChannels, maxLen);
-        reader->read (&raw, 0, maxLen, 0, true, true);
-
-        AudioBuffer<float> mono (1, maxLen);
-        mono.clear();
-        for (int c = 0; c < raw.getNumChannels(); ++c)
-            mono.addFrom (0, 0, raw, c, 0, maxLen, 1.0f / (float) raw.getNumChannels());
-
-        const double ratio = reader->sampleRate / jmax (1.0, engine.getSampleRate());
-        const int outLen = jmax (1, (int) std::floor ((double) maxLen / ratio));
-        AudioBuffer<float> out (1, outLen);
-        for (int i = 0; i < outLen; ++i)
-        {
-            const double pos = (double) i * ratio;
-            const int i0 = jmin (maxLen - 1, (int) pos);
-            const int i1 = jmin (maxLen - 1, i0 + 1);
-            const float frac = (float) (pos - (double) i0);
-            out.setSample (0, i, mono.getSample (0, i0) * (1.0f - frac) + mono.getSample (0, i1) * frac);
-        }
-
-        metroSamplePath = f.getFullPathName();
-        engine.setMetroSample (std::move (out));
-        if (report) setMessage (gr ("Metronome: ") + f.getFileName());
-    }
+    void toggleMetronome() { engine.metroOn = false; }   // ο μετρονόμος χτυπά μόνος του όσο μια λούπα περιμένει ή γράφει, βλ. Engine::clickAnchor
 
     //==========================================================================
     void refreshSmartTile()
@@ -4784,6 +4697,15 @@ private:
         h.audioInLevelGet = [this] { return jlimit (0, 3, roundToInt (engine.audioInLevel.load() * 4.0f) - 1); };
         h.audioInLevelSet = [this] (int v) { engine.audioInLevel = (float) (1 + jlimit (0, 3, v)) * 0.25f; if (auto* us = properties.getUserSettings()) { us->setValue ("audioInLevel", jlimit (0, 3, v)); us->saveIfNeeded(); } };
         h.audioInInfo = [this] { return audioInInfoText(); };
+        h.phonesPairs = [this] { auto* d = deviceManager.getCurrentAudioDevice(); return d != nullptr ? d->getOutputChannelNames().size() / 2 : 0; };
+        h.phonesGet = [this] { return engine.phonesPair.load(); };
+        h.phonesSet = [this] (int v) { setPhones (v); saveNow(); };
+        h.phonesMusicGet = [this] { return engine.phonesMusic.load(); };
+        h.phonesMusicSet = [this] (int v) { engine.phonesMusic = v != 0 ? 1 : 0; saveNow(); };
+        h.clickOnGet = [this] { return engine.clickOn.load(); };
+        h.clickOnSet = [this] (int v) { engine.clickOn = v != 0 ? 1 : 0; saveNow(); };
+        h.clickLevelGet = [this] { return engine.clickLevel.load(); };
+        h.clickLevelSet = [this] (int v) { engine.clickLevel = jlimit (0, 2, v); engine.testClick(); saveNow(); };
         h.exportInfo = [this]
         {
             SettingsScreen::Host::Export x;
@@ -5884,8 +5806,10 @@ private:
         settings->setValue ("followAuto", engine.followAuto.load());
         settings->setValue ("smartOn", engine.smartOn.load());
         settings->setValue ("smartAccept", (double) engine.smartAccept.load());
-        settings->setValue ("metroChannel", engine.metroChannel.load());
-        settings->setValue ("metroSample", metroSamplePath);
+        settings->setValue ("phonesPair", engine.phonesPair.load());
+        settings->setValue ("phonesMusic", engine.phonesMusic.load());
+        settings->setValue ("clickOn", engine.clickOn.load());
+        settings->setValue ("clickLevel", engine.clickLevel.load());
         settings->setValue ("link", engine.isLinkEnabled());
         settings->setValue ("keyLights", lightsWanted);
         settings->setValue ("windowSize", windowSizeMode);
@@ -6282,6 +6206,11 @@ private:
             engine.volMoveDirty = 0;
             ++engine.changeCount;   // το πετάλι σταμάτησε: σώζεται μία φορά
         }
+        if (! phonesTold && engine.sawClick.load() != 0 && ! engine.phonesReady())   // μία φορά: θα έπρεπε να ακούει κλικ αλλά δεν υπάρχει έξοδος ακουστικών
+        {
+            phonesTold = true;
+            if (engine.phonesPair.load() > 0) setMessage ("Metronome: no headphone output. Settings > Sound > Headphones");
+        }
         if (const int rf = engine.recFull.load(); rf != seenRecFull) { seenRecFull = rf; setMessage ("Rec MIDI loop: no empty slot in this column"); }
         const int cc = engine.changeCount.load();
         if (cc != lastChange) { lastChange = cc; dirty = true; }
@@ -6365,7 +6294,6 @@ private:
     bool loadFailed = false;
     int pendingSelect = -1;
     float cpuSmooth = 0.0f;
-    String metroSamplePath;
     std::map<const AudioPluginInstance*, String> stateCache;
 
     std::map<AudioPluginInstance*, std::unique_ptr<PluginWindow>> pluginWindows;
@@ -6392,6 +6320,7 @@ private:
     LoopsView loopsView;
     KeyboardView keyboardView;
     PanelInfo header;
+    bool phonesTold = false;
     AudioMidiPanel audioPanel { deviceManager, typeface };
     SettingsScreen settingsScreen { typeface };
     bool audioFromSettings = false;
@@ -6406,7 +6335,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.93"; }
+    const String getApplicationVersion() override { return "0.90.94"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

@@ -14,6 +14,7 @@
 #include "LinearTakes.h"
 #include "LinkBridge.h"
 #include "AudioLoop.h"
+#include "ClickSounds.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -445,7 +446,11 @@ namespace flow
         //   // ειδικό block: πάνω από τα άλλα, παίζει στη ζώνη του όσο κρατιέται το sustain, έχει λούπα και εφέ (-1 = κανένα)
         std::atomic<int> mfBlock { -1 };        // MF (master flow): το block που ορίζει τις συγχορδίες που ακολουθούν τα άλλα στο Follow (-1 = όλα τα πλήκτρα)
         std::atomic<float> metroLevel { 0.8f };
-        std::atomic<int> metroChannel { 2 };      // έξοδος 3 (0-based 2)
+        std::atomic<int> phonesPair { 1 }, phonesCh { 2 };    // ζεύγος της κάρτας · πρώτο κανάλι του μέσα στα ενεργά (-1 = δεν υπάρχει)
+        std::atomic<int> phonesMusic { 1 };                   // 1 = μουσική και κλικ, 0 = μόνο κλικ
+        std::atomic<int> sawClick { 0 };                      // ζητήθηκε κλικ για λούπα έστω μία φορά
+        std::atomic<int> clickOn { 1 };                       // διακόπτης του μετρονόμου (SWING στο Jam, ρυθμίσεις)
+        std::atomic<int> clickLevel { 1 };                    // 0 χαμηλά, 1 μεσαία, 2 δυνατά
         std::atomic<int> numOutChannels { 2 };
 
         // panic και Link
@@ -1108,6 +1113,13 @@ namespace flow
         {
             const double at = startAtOut[(size_t) b].load(), left = at - heardBeatOut.load();
             return at < 0.0 || std::ceil (left) - left < 0.5;
+        }
+
+        // αντίστροφη μέτρηση 4-3-2-1 ως την αρχή της εγγραφής, 0 = δεν περιμένει
+        int countLeft (int b) const
+        {
+            const double at = startAtOut[(size_t) b].load();
+            return at < 0.0 ? 0 : juce::jmax (1, (int) std::ceil (at - heardBeatOut.load() - 1.0e-6));
         }
 
         bool tileHasLoop (int b, int r) const
@@ -1982,13 +1994,23 @@ namespace flow
             ++sceneDone;
         }
 
-        // metronome: ο ήχος (μονοφωνικός) φορτώνεται από το UI
-        void setMetroSample (juce::AudioBuffer<float>&& s)
+        // ακουστικά: ζεύγος εξόδων της κάρτας (0 = κανένα, 1 = 3-4, 2 = 5-6, 3 = 7-8). Ποτέ το 1-2, εκεί είναι τα ηχεία
+        void setPhonesPair (int p)
         {
+            phonesPair = juce::jlimit (0, 3, p);
             const juce::ScopedLock sl (lock);
-            metroSample = std::move (s);
+            findPhones();
+        }
+        bool phonesReady() const { return phonesCh.load() >= 2 && phonesCh.load() < numOutChannels.load(); }
+
+        void makeClick()
+        {
+            auto lo = flow::clickSound (false, sampleRate.load()), hi = flow::clickSound (true, sampleRate.load());
+            const juce::ScopedLock sl (lock);
+            std::swap (clickWave[0], lo); std::swap (clickWave[1], hi);
             metroPos = -1;
         }
+        void testClick() { const juce::ScopedLock sl (lock); metroPos = 0; metroAccent = true; clickTest = true; }   // για να ακουστεί η ένταση από τις ρυθμίσεις
 
         //==================== audio ====================
         void audioDeviceAboutToStart (juce::AudioIODevice* device) override
@@ -1996,11 +2018,14 @@ namespace flow
             sampleRate = device->getCurrentSampleRate();
             blockSize  = device->getCurrentBufferSizeSamples();
             outLatency = (double) device->getOutputLatencyInSamples() / juce::jmax (1.0, sampleRate.load());
+            makeClick();
             incoming.reset (sampleRate.load());
             recorder.prepare (sampleRate.load());
             audioLoop.prepare (sampleRate.load());
 
             const juce::ScopedLock sl (lock);
+            activeOuts = device->getActiveOutputChannels();
+            findPhones();
             const int cap = juce::jmax (blockSize, 4096);
             masterBuf.setSize (2, cap);
             metroBuf.setSize (1, cap);
@@ -2314,9 +2339,9 @@ namespace flow
                 outPk = std::max (pkL, pkR);
                 const float fall = std::exp (-(float) numSamples / (0.25f * (float) juce::jmax (8000.0, sr)));
                 meterL = std::max (pkL, meterL.load() * fall); meterR = std::max (pkR, meterR.load() * fall);
-                // ένταση μετρονόμου: 50% της έντασης που ακούγεται (γρήγορη άνοδος, αργή πτώση ~8 s, με ελάχιστο ώστε να ακούγεται και στις σιωπές)
+                // ένταση μετρονόμου: ακολουθεί την ένταση που ακούγεται (γρήγορη άνοδος, αργή πτώση ~8 s, με ελάχιστο ώστε να ακούγεται και στις σιωπές)
                 musicEnv = std::max (outPk, musicEnv * std::exp (-(float) numSamples / (8.0f * (float) juce::jmax (8000.0, sr))));
-                metroAutoLevel = 0.5f * std::max (musicEnv, 0.1f);
+                metroAutoLevel = std::max (musicEnv, 0.3f);
             }
 
             // ---- έξοδος
@@ -2331,22 +2356,39 @@ namespace flow
                 juce::FloatVectorOperations::add (outputChannelData[1], masterBuf.getReadPointer (1), numSamples);
             }
 
-            // ---- metronome: μονοφωνικός, σε ξεχωριστή έξοδο, δεν περνά από master FX ούτε από την ηχογράφηση
+            // ---- ακουστικά: η ίδια μουσική με τα ηχεία και από πάνω ο μετρονόμος. Το κλικ δεν πάει ποτέ στα ηχεία, στα master FX ή στην ηχογράφηση
             const double beat1 = blkBeat0 + (double) numSamples * blkBps;
-            double countTo = -1.0;
-            if (! piece.playing) for (const auto& B : blocks) if (B.countAt >= blkBeat0) countTo = countTo < 0.0 ? B.countAt : std::min (countTo, B.countAt);
-            if (metroOn.load() || countTo >= 0.0 || (piece.playing && piece.punchBlock() >= 0 && piece.from() < 0.0))   // μέτρημα πριν από την αρχή του κομματιού: πάντα ακούγεται
             {
-                if (piece.playing) renderMetronome (numSamples, piece.from() - pieceBarOff, piece.from() + numSamples * piece.beatsPerSample() - pieceBarOff, true);   // Linear: χτυπά με τα μέτρα και το tempo του κομματιού
-                else if (countTo >= 0.0) renderMetronome (numSamples, blkBeat0 - countTo, beat1 - countTo, false, true);   // πρώτη λούπα, δεν ακούγεται τίποτα άλλο
-                else renderMetronome (numSamples, blkBeat0, beat1);
-                const int mc = metroChannel.load();
-                if (mc >= 0 && mc < numOutputChannels)
-                    juce::FloatVectorOperations::add (outputChannelData[mc], metroBuf.getReadPointer (0), numSamples);
-            }
-            else
-            {
-                metroPos = -1;
+                bool click = true;
+                if (piece.playing && (metroOn.load() || (piece.punchBlock() >= 0 && piece.from() < 0.0)))   // Linear: με τα μέτρα και το tempo του κομματιού
+                    renderMetronome (numSamples, piece.from() - pieceBarOff, piece.from() + numSamples * piece.beatsPerSample() - pieceBarOff, true);
+                else if (const double a = piece.playing ? -1.0 : clickAnchor(); a >= 0.0)   // λούπα που περιμένει ή γράφει: κλικ σε κάθε beat
+                {
+                    sawClick = 1;
+                    renderMetronome (numSamples, blkBeat0 - a, beat1 - a, false, true);
+                }
+                else if (metroOn.load() && ! piece.playing) renderMetronome (numSamples, blkBeat0, beat1);
+                else if (clickTest) renderMetronome (numSamples, 0.0, 0.0);   // μόνο το δείγμα που διάλεξε
+                else { click = false; metroPos = -1; }
+                if (metroPos < 0) clickTest = false;
+
+                const int pc = phonesCh.load();
+                if (pc >= 2 && pc < numOutputChannels && (click || phonesMusic.load() != 0))
+                {
+                    const bool two = pc + 1 < numOutputChannels, music = phonesMusic.load() != 0;
+                    const float *mL = masterBuf.getReadPointer (0), *mR = masterBuf.getReadPointer (1), *k = metroBuf.getReadPointer (0);
+                    const float rel = 1.0f - std::exp (-1.0f / (0.12f * (float) juce::jmax (8000.0, sr)));
+                    for (int i = 0; i < numSamples; ++i)
+                    {
+                        const float c = click ? k[i] : 0.0f;
+                        float l = (music ? mL[i] : 0.0f) + c, r = (music ? mR[i] : 0.0f) + c;
+                        if (! two) l = (l + r) * 0.5f;
+                        const float pk = std::max (std::abs (l), std::abs (r)), need = pk > 0.97f ? 0.97f / pk : 1.0f;
+                        phonesEnv = need < phonesEnv ? need : std::min (need, phonesEnv + (1.0f - phonesEnv) * rel);
+                        outputChannelData[pc][i] += l * phonesEnv;
+                        if (two) outputChannelData[pc + 1][i] += r * phonesEnv;
+                    }
+                }
             }
 
             {
@@ -2705,7 +2747,7 @@ namespace flow
         std::array<std::vector<juce::MidiMessage>, numBlocks> inRaw;
         std::vector<Action> actions;
         juce::MidiBuffer midiIn, fxMidi;
-        juce::AudioBuffer<float> masterBuf, metroBuf, fxTmp, metroSample;
+        juce::AudioBuffer<float> masterBuf, metroBuf, fxTmp;
         std::atomic<int> seqCounter { 0 };
         int64_t globalPos = 0;
         double beatPos = 0.0;
@@ -2724,6 +2766,25 @@ namespace flow
 
         // metronome
         int metroPos = -1;
+        std::array<std::vector<float>, 2> clickWave;   // απλό · τονισμένο
+        bool clickTest = false;
+        float phonesEnv = 1.0f;
+        juce::BigInteger activeOuts;
+        void findPhones()   // η κάρτα δίνει μόνο τα ενεργά κανάλια, στη σειρά
+        {
+            const int first = phonesPair.load() * 2;
+            int at = -1;
+            if (first > 0 && activeOuts[first]) { at = 0; for (int i = 0; i < first; ++i) at += activeOuts[i] ? 1 : 0; }
+            phonesCh = at >= 2 ? at : -1;
+        }
+        // από ποιο beat μετρά το κλικ: η λούπα που γράφει, αλλιώς αυτή που περιμένει να γράψει (-1 = καμία)
+        double clickAnchor() const
+        {
+            if (clickOn.load() == 0) return -1.0;
+            for (const auto& B : blocks) if (B.plugin != nullptr && B.loopState == loopRec) return B.recStart;
+            for (int b = 0; b < numBlocks; ++b) if (rowPend[(size_t) b].load() >= 0 && rowPendRec[(size_t) b].load() != 0 && startAtOut[(size_t) b].load() >= 0.0) return startAtOut[(size_t) b].load();
+            return -1.0;
+        }
         bool metroAccent = false;
 
         std::vector<PluginPtr>& chainOf (int b) { return b == -2 ? inputFx : b < 0 ? masterFx : blocks[(size_t) b].fx; }
@@ -2857,9 +2918,8 @@ namespace flow
                 ++starts;
             }
 
-            const double sr = sampleRate.load();
-            const float level = metroAutoLevel;   // 50% της έντασης των ήχων, χωρίς χειροκίνητο volume
-            const bool useSample = metroSample.getNumSamples() > 0;
+            static const float gains[3] { 0.5f, 1.0f, 1.8f };
+            const float level = metroAutoLevel * gains[(size_t) juce::jlimit (0, 2, clickLevel.load())];
             int next = 0;
 
             for (int i = 0; i < n; ++i)
@@ -2872,19 +2932,9 @@ namespace flow
                 }
                 if (metroPos < 0) continue;
 
-                float v;
-                if (useSample)
-                {
-                    if (metroPos >= metroSample.getNumSamples()) { metroPos = -1; continue; }
-                    v = metroSample.getSample (0, metroPos);
-                }
-                else
-                {
-                    const double t = (double) metroPos / sr;
-                    if (t > 0.06) { metroPos = -1; continue; }
-                    v = (float) (std::sin (juce::MathConstants<double>::twoPi * (metroAccent ? 1500.0 : 1000.0) * t) * std::exp (-t * 70.0));
-                }
-                out[i] = v * level * (metroAccent ? 1.0f : 0.5f);
+                const auto& w = clickWave[metroAccent ? 1 : 0];
+                if (metroPos >= (int) w.size()) { metroPos = -1; continue; }
+                out[i] = w[(size_t) metroPos] * level;
                 ++metroPos;
             }
         }

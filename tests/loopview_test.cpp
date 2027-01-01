@@ -301,10 +301,61 @@ static void t_xml()
     CHECK (c.liveRow[0].load() == 1 && ! c.slotFull[0][5].load() && ! c.slotFull[3][2].load());
 }
 
+// μετρονόμος: 4 κανάλια, μετρά πού χτυπά το κλικ στο 3-4 και ότι δεν φτάνει ποτέ στο 1-2
+struct Dev4 : public FakeDev { juce::BigInteger on; juce::BigInteger getActiveOutputChannels() const override { return on; } };
+struct Ears
+{
+    Rig& r; int nch; float ch[6][256]; std::vector<double> hits; float spk = 0.0f, phones = 0.0f, diff = 0.0f; double lastLoud = -1.0;
+    Ears (Rig& x, int n = 4) : r (x), nch (n) {}
+    void step()
+    {
+        float* o[6]; for (int c = 0; c < 6; ++c) o[c] = ch[c];
+        const double b0 = r.e.beatPosOut.load();
+        r.e.audioDeviceIOCallbackWithContext (nullptr, 0, o, nch, 256, {});
+        for (int i = 0; i < 256; ++i)
+        {
+            spk = std::max ({ spk, std::abs (ch[0][i]), std::abs (ch[1][i]) });
+            if (nch < 4) continue;
+            const float v = std::abs (ch[2][i]); phones = std::max (phones, v); diff = std::max (diff, std::abs (ch[2][i] - ch[3][i]));
+            const double at = b0 + i * 2.0 / 48000.0;
+            if (v > 0.002f) { if (at - lastLoud > 0.2) hits.push_back (at); lastLoud = at; }
+        }
+    }
+    void to (double beat) { while (now (r) < beat) step(); }
+};
+static void t_click()
+{
+    std::printf ("μετρονόμος: χτυπά σε κάθε beat όσο η λούπα περιμένει και γράφει, μόνο στα ακουστικά\n");
+    Rig r; Dev4 d; d.on.setRange (0, 4, true); r.e.audioDeviceAboutToStart (&d); r.add (0, 36, 59); r.add (1, 60, 83);
+    Ears q (r); q.to (1.3); CHECK (q.hits.empty() && r.e.phonesReady());
+    const double p = now (r); r.e.pressTile (0, 0); q.step(); CHECK (r.e.countLeft (0) == 4);
+    q.to (p + 2.5); CHECK (r.e.countLeft (0) == 2); q.to (p + 3.5); CHECK (r.e.countLeft (0) == 1);
+    q.to (p + 4.1); const double st = r.e.blocks[0].recStart; CHECK (r.e.loopStateOut[0].load() == loopRec && r.e.countLeft (0) == 0);
+    q.to (st + 1.2); r.on (40); r.off (40); q.to (st + 6.5); r.e.pressTile (0, 0); q.to (st + 11.0);
+    CHECK (r.e.loopStateOut[0].load() == loopPlay);
+    CHECK (q.hits.size() == 12);   // 4 πριν, 8 όσο γράφει, κανένα μετά
+    for (size_t i = 0; i < q.hits.size(); ++i) CHECK (std::abs (q.hits[i] - (st - 4.0 + (double) i)) < 0.03);
+    CHECK (q.spk == 0.0f && q.diff == 0.0f && q.phones > 0.05f && q.phones <= 0.971f);
+    // ενώ παίζει ήδη λούπα: κλικ στην αναμονή και στην εγγραφή της δεύτερης
+    q.hits.clear(); q.to (st + 12.5); r.e.pressTile (1, 0); q.to (st + 16.2); CHECK (r.e.loopStateOut[1].load() == loopRec);
+    q.to (st + 17.2); r.on (70); r.off (70); q.to (st + 18.5); r.e.pressTile (1, 0); q.to (st + 22.0); CHECK (r.e.loopStateOut[1].load() == loopPlay && q.hits.size() == 7 && std::abs (q.hits[0] - (st + 13.0)) < 0.03);
+    // ακύρωση: σταματά
+    q.hits.clear(); r.e.pressTile (0, 3); q.step(); r.e.pressTile (0, 3); q.to (st + 30.0); CHECK (q.hits.size() <= 1);
+
+    std::printf ("ακουστικά: σωστό ζεύγος, ποτέ στα ηχεία, και όταν η κάρτα δεν το έχει\n");
+    r.e.clickOn = 0; q.hits.clear(); const double off = now (r); r.e.pressTile (0, 3); q.to (off + 6.0); CHECK (q.hits.empty() && r.e.loopStateOut[0].load() == loopRec); r.e.clickOn = 1;
+    r.e.setPhonesPair (2); CHECK (! r.e.phonesReady());
+    d.on.clear(); d.on.setRange (0, 2, true); d.on.setRange (4, 2, true); r.e.audioDeviceAboutToStart (&d); CHECK (r.e.phonesCh.load() == 2 && r.e.phonesReady());
+    d.on.clear(); d.on.setRange (2, 2, true); r.e.setPhonesPair (1); r.e.audioDeviceAboutToStart (&d); CHECK (r.e.phonesCh.load() == -1);   // μόνο το 3-4 ανοιχτό: εκεί βγαίνει ο κύριος ήχος
+    { Rig s; s.add (0, 36, 59); Ears z (s, 2); z.to (1.0); s.e.pressTile (0, 0); z.to (9.0); CHECK (s.e.loopStateOut[0].load() == loopRec && z.spk == 0.0f && ! s.e.phonesReady() && s.e.sawClick.load() == 1); }
+    r.e.setPhonesPair (0); CHECK (r.e.phonesCh.load() == -1);
+    for (double sr : { 44100.0, 96000.0 }) for (int a = 0; a < 2; ++a) { const auto w = clickSound (a != 0, sr); float pk = 0; for (float v : w) pk = std::max (pk, std::abs (v)); CHECK (pk > 0.3f && pk < 0.8f && std::abs (w.back()) < 0.01f && std::abs (w[1]) < 0.02f); }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_launch(); t_cut_long_note(); t_record_pad(); t_lengths(); t_tile_notes(); t_rec_waits(); t_rows(); t_stop_row(); t_scene_from_stop(); t_xml();
+    t_launch(); t_cut_long_note(); t_click(); t_record_pad(); t_lengths(); t_tile_notes(); t_rec_waits(); t_rows(); t_stop_row(); t_scene_from_stop(); t_xml();
     std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }

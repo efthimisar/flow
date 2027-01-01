@@ -20,7 +20,7 @@ struct Pad
     {
         j.onSelect = [this] (int b) { r.e.selectedBlock = b; }; j.onRow = [this] (int x) { rows = x; r.e.launchRow (x); };
         j.onSet = [this] (int s) { r.e.activeSet = s; }; j.onView = [this] (int v) { view = v; }; j.viewNow = [this] { return view; }; j.onSave = [this] { ++saves; };
-        j.onAudioIn = [this] { r.e.audioInOn = 1 - r.e.audioInOn.load(); }; j.onLink = [this] { ++links; };
+        j.onAudioIn = [this] { r.e.audioInOn = 1 - r.e.audioInOn.load(); }; j.onLink = [this] { ++links; }; j.onMetronome = [this] { r.e.clickOn = 1 - r.e.clickOn.load(); };
         j.browsing = [this] { return list; }; j.onBrowse = [this] (int d, bool go) { if (go) { ++loads; list = false; } else if (d != 0) pick += d; else list = ! list; };
         j.onNextView = [this] { ++views; view = (view + 1) % 3; }; j.onRecAudio = [this] { ++recs; };
         j.onEdited = [this] { ++edits; }; j.onQuantize = [this] (bool x) { quant += x ? 1 : 10; };
@@ -177,6 +177,7 @@ static void t_keys()
     p.tap (J::kLock); CHECK (p.view == 2); p.tap (J::kPerform); CHECK (p.view == 0);
     p.tap (J::kGroupA + 6); CHECK (p.saves == 1); p.tap (J::kCue); CHECK (p.links == 1);
     p.tap (J::kIn1); p.draw (10000); CHECK (p.r.e.audioInOn.load() == 1 && p.j.keys[12] == 127); p.tap (J::kIn1); p.draw (10000); CHECK (p.j.keys[12] == 14);
+    for (int v = 0; v < 3; ++v) { p.view = v; p.draw (10000); CHECK (p.j.keys[26] == 127); p.tap (J::kSwing); p.draw (10000); CHECK (p.r.e.clickOn.load() == 0 && p.j.keys[26] == 14); p.tap (J::kSwing); CHECK (p.r.e.clickOn.load() == 1); } p.view = 0;
     p.tap (J::kBrowse); p.draw (10000); CHECK (p.list && p.j.keys[16] == 127); const double bpm = p.r.e.tempo.load(); p.turn (2); p.turn (-1); CHECK (p.pick == 1 && p.r.e.tempo.load() == bpm);
     p.tap (J::kEncPush); CHECK (p.loads == 1 && ! p.list); p.tap (J::kBrowse); p.tap (J::kBrowse); CHECK (! p.list && p.loads == 1);
     p.r.e.meterL = 0.1f; p.r.e.meterR = 0.0f; p.draw (10000); CHECK (p.j.keys[37] == 127 && p.j.keys[40] == 127 && p.j.keys[41] == 0 && p.j.keys[45] == 0);

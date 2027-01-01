@@ -25,7 +25,7 @@ public:
 
     // ό,τι ανήκει στο παράθυρο (Main)
     std::function<void (int)> onSelect, onRow, onSet, onView;   // block · ▶ σκηνής · set 0/1 · οθόνη 0 Performance, 1 Loop view, 2 Linear
-    std::function<void()> onSave, onAudioIn, onLink;                 // G · IN1 · ακουστικά
+    std::function<void()> onSave, onAudioIn, onLink, onMetronome;    // G · IN1 · ακουστικά · SWING
     std::function<void (int, bool)> onBrowse;                        // BROWSE: (0, false) ανοίγει / κλείνει τη λίστα των sets, (βήμα, false) διαλέγει, (0, true) φορτώνει
     std::function<bool()> browsing;                                  // η λίστα είναι ανοιχτή: ο encoder ανήκει σε αυτή
     std::function<int()> viewNow;
@@ -46,7 +46,7 @@ public:
     static uint8_t colour (int h, int level) { return (uint8_t) (4 + 4 * juce::jlimit (0, 15, h) + juce::jlimit (0, 3, level)); }
 
     enum Key { kSong = 0, kScene1 = 1, kStep = 9, kPadMode, kClear, kDuplicate, kUp, kLeft, kRight, kDown, kNoteRepeat, kPad1 = 18, kGroupA = 82,
-               kIn1 = 92, kCue, kBrowse, kPerform = 100, kNotes, kLock, kMarker = 89, kMacro = 95, kLevel = 96, kAuto = 99, kShift = 105, kPlay, kRec, kPrev, kNext, kTempo, kGrid, kSolo, kMute, kSelect, kEncTouch, kEncPush, numKeys = 120 };
+               kIn1 = 92, kCue, kBrowse, kPerform = 100, kNotes, kLock, kSwing = 104, kMarker = 89, kMacro = 95, kLevel = 96, kAuto = 99, kShift = 105, kPlay, kRec, kPrev, kNext, kTempo, kGrid, kSolo, kMute, kSelect, kEncTouch, kEncPush, numKeys = 120 };
 
     Mode mode() const
     {
@@ -124,6 +124,7 @@ public:
         if (m == modeLinear) { key (ledLeft) = held[kLeft] ? full : on; key (ledRight) = held[kRight] ? full : on; }
         key (ledIn1) = engine.audioInOn.load() != 0 ? full : on;
         key (ledCue) = engine.isLinkEnabled() ? full : on;
+        key (ledSwing) = engine.clickOn.load() != 0 ? full : on;
         key (ledBrowse) = browsing && browsing() ? full : on;
         pads[72 + 6] = held[kGroupA + 6] ? white : whiteDim;
         for (int i = 0; i < 8; ++i)   // ένταση όλου του Flow, αριστερά και δεξιά, από κάτω: -42 dB ως -3 dB
@@ -152,7 +153,7 @@ private:
     juce::uint32 now = 0;
 
     enum Led { ledSong = 0, ledStep = 1, ledAuto = 21, ledMacro = 17, ledLevel = 18, ledSolo = 34, ledMute = 35, ledRepeat = 9, ledSelect = 36, ledCut = 2, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33,
-               ledUp = 5, ledLeft, ledRight, ledDown, ledIn1 = 12, ledCue = 14, ledBrowse = 16, ledPerform = 22, ledNotes = 23, ledLock = 24, ledMeterL = 37, ledMeterR = 45 };
+               ledUp = 5, ledLeft, ledRight, ledDown, ledIn1 = 12, ledCue = 14, ledBrowse = 16, ledPerform = 22, ledNotes = 23, ledLock = 24, ledSwing = 26, ledMeterL = 37, ledMeterR = 45 };
     static constexpr uint8_t on = 14, full = 127;   // φωτάκια: έχει λειτουργία αλλά δεν χρησιμοποιείται τώρα = χαμηλά, χρησιμοποιείται = τέρμα
     uint8_t& key (Led l) { return keys[(size_t) l]; }
     uint8_t& pad (int r, int c) { return pads[(size_t) (8 + r * 8 + c)]; }
@@ -204,6 +205,7 @@ private:
             case kGroupA + 6: if (onSave) onSave(); break;
             case kIn1: if (onAudioIn) onAudioIn(); break;
             case kCue: if (onLink) onLink(); break;
+            case kSwing: if (onMetronome) onMetronome(); break;   // μετρονόμος στα ακουστικά, όσο μια λούπα περιμένει ή γράφει
             case kBrowse: if (onBrowse) onBrowse (0, false); break;
             case kPrev: if (onSet) onSet (0); break;
             case kNext: if (onSet) onSet (1); break;

@@ -164,7 +164,12 @@ private:
             const bool lit = rec ? engine.recClosing[ub].load() == 0 || x.blink : engine.countBlink (x.b);   // περιμένει: αναβοσβήνει στο beat · γράφει: σταθερό κόκκινο · κλείνει: αναβοσβήνει ως το τέλος του μέτρου
             fill (lit ? hobby::kRed : base);
             number (lit ? white : hobby::kRed);
-            dot (t.getCentre(), 8.0f * fs, lit ? white : hobby::kRed);
+            if (const int left = rec ? 0 : engine.countLeft (x.b); left > 0)   // 4-3-2-1
+            {
+                g.setColour (lit ? white : hobby::kRed); g.setFont (hobby::makeFont (face, 38.0f * fs).boldened());
+                g.drawText (juce::String (left), t, juce::Justification::centred, false);
+            }
+            else dot (t.getCentre(), 8.0f * fs, lit ? white : hobby::kRed);
             return;
         }
         if (! loop) { fill (base); if (x.act) number (juce::Colour (0xff5a514a)); return; }

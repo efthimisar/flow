@@ -58,6 +58,8 @@ public:
         std::function<int()> audioInGet, audioInPairGet, audioInLevelGet;   // Master: είσοδος ήχου (Off/On, ζεύγος 0..3, επίπεδο 0..3)
         std::function<void (int)> audioInSet, audioInPairSet, audioInLevelSet;
         std::function<String()> audioInInfo;
+        std::function<int()> phonesPairs, phonesGet, phonesMusicGet, clickOnGet, clickLevelGet;   // ακουστικά και μετρονόμος
+        std::function<void (int)> phonesSet, phonesMusicSet, clickOnSet, clickLevelSet;
         struct Export { double seconds = 0.0, progress = -1.0; juce::String done; };   // κομμάτι του Linear (0 = δεν υπάρχει) · < 0 = δεν γράφεται τώρα · το τελευταίο αρχείο
         std::function<Export()> exportInfo;
         std::function<void (bool)> exportStart;   // true = MP3
@@ -608,6 +610,16 @@ private:
         using namespace juce;
         row (g, "Audio and MIDI", host.audioSummary && host.audioSummary().isNotEmpty() ? host.audioSummary() : String ("Output, buffer, keyboards"), { { "Open", false, host.openAudio } });
         const bool in = host.audioInGet && host.audioInGet() != 0;
+        if (host.phonesGet && host.phonesPairs)
+        {
+            const int pairs = host.phonesPairs();   // πόσα ζεύγη εξόδων έχει η κάρτα
+            auto ph = choice ({ "Off", "3-4", "5-6", "7-8" }, host.phonesGet(), host.phonesSet);
+            for (int i = 1; i < 4; ++i) ph[(size_t) i].enabled = i < pairs;
+            row (g, "Metronome", "While a loop waits and records", offOn (host.clickOnGet() != 0, host.clickOnSet));
+            row (g, "Headphones", pairs < 2 ? String ("This device has only outputs 1-2") : String ("The metronome plays only here"), ph);
+            row (g, "In the headphones", {}, choice ({ "Click", "Music + click" }, host.phonesMusicGet(), host.phonesMusicSet));
+            row (g, "Click level", "Press to hear it", choice ({ "Low", "Medium", "High" }, host.clickLevelGet(), host.clickLevelSet));
+        }
         row (g, "Audio In", host.audioInInfo ? host.audioInInfo() : String ("Sound from the device, e.g. iPad"), offOn (in, host.audioInSet));
         row (g, "Input pair", {}, choice ({ "1-2", "3-4", "5-6", "7-8" }, host.audioInPairGet ? host.audioInPairGet() : 0, host.audioInPairSet));
         row (g, "Input level", {}, choice ({ "25%", "50%", "75%", "100%" }, host.audioInLevelGet ? host.audioInLevelGet() : 2, host.audioInLevelSet));
