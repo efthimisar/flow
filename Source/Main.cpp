@@ -10,6 +10,7 @@
 #include "JamControl.h"
 #include "ParamAuto.h"
 #include "S88Art.h"
+#include "S88Serum.h"
 #include "KeyScreens.h"
 #include "WadaPalettes.h"
 #include "FlowLogo.h"
@@ -1197,6 +1198,11 @@ private:
     void s88LiveLamps()
     {
         AudioProcessor* pl = nullptr;
+        if (s88SerumOn())   // μόνο το OSC έχει σελίδα ακόμη
+        {
+            for (int i = 0; i < 8; ++i) s88TopLamps[(size_t) i] = i == 0 ? lightFor (Colour (0xff61d727), 3) : 0;
+            return;
+        }
         if (s88PlugLayer()) { updatePagesCache (selected); pl = s88LivePlugin(); }
         if (pl == nullptr) { for (auto& l : s88TopLamps) l = -1; return; }
         const auto& prms = pl->getParameters();
@@ -1273,6 +1279,17 @@ private:
         auto& list = loopsView.getList();
         const bool listOpen = list.isVisible();
         if (ctl == 7) { s88PlugButton (v != 0, listOpen); return; }   // κουμπί PLUG-IN του S88 (7): δίνει τα 8 πάνω κουμπιά στο plugin
+        if (! listOpen && s88SerumOn())   // Serum 2: δικές του σελίδες στη στρώση plugin
+        {
+            if (ctl >= 35 && ctl <= 42) { if (v != 0) s88PlugUsed = true; s88Serum.button (ctl - 35, v != 0); return; }
+            if (ctl >= 300 && ctl < 308) { s88Serum.touch (ctl - 300, v != 0); return; }
+            if (ctl == 100 && v != 0) { s88PlugUsed = true; s88Serum.encoder (v); return; }
+            if (ctl == 1 || ctl == 4 || ctl == 5 || ctl == 28 || ctl == 29)
+            {
+                if (v != 0) { s88PlugUsed = true; if (ctl == 1) s88Serum.encoderPush(); else if (ctl < 28) s88Serum.folder (ctl == 4 ? -1 : 1); }
+                return;
+            }
+        }
         if (ctl >= 35 && ctl <= 42 && ! listOpen && s88PlugLayer())   // στρώση plugin: τα 8 πάνω κουμπιά διαλέγουν σελίδα του plugin
         {
             if (v != 0) { s88PlugUsed = true; s88PlugKey (ctl - 35); }
@@ -1565,6 +1582,23 @@ private:
         if (auto* us = properties.getUserSettings()) { us->setValue (k, a.joinIntoString (";")); us->saveIfNeeded(); }
         ++s88PagesVer;
     }
+    // Serum 2: οι σελίδες του στη στρώση plugin (κουμπί PLUG-IN). Η οθόνη Params (κουμπί 40) μένει όπως σε κάθε plugin
+    flow::S88Serum s88Serum;
+    AudioProcessor* s88SerumOf = nullptr;
+    bool s88SerumOn()
+    {
+        auto* pl = s88PlugLayer() ? engine.getPlugin (selected) : nullptr;
+        if (pl == nullptr || ! flow::S88Serum::isSerum (pl->getName())) return false;
+        if (pl != s88SerumOf)
+        {
+            s88Serum.flush();   // μια επιλογή που περίμενε, στο plugin όπου έγινε
+            s88SerumOf = pl;
+            s88Serum.log = [] (const String& s) { flow::flowLog (s); };
+            s88Serum.changed = [this] { stateCache.erase (static_cast<const AudioPluginInstance*> (s88SerumOf)); };
+            s88Serum.attach (pl);
+        }
+        return s88Serum.usable();
+    }
     flow::S88Art s88PlugArt;
     bool s88HasArt = false;
     static File s88ArtFolder (AudioPluginInstance& inst)   // File() = το plugin δεν έχει δικές του σελίδες
@@ -1734,6 +1768,7 @@ private:
     void drawS88PlugTabs (Graphics& g, int screen)
     {
         updatePagesCache (selected);
+        if (s88SerumOn()) return;   // τις έχει ήδη ζωγραφίσει η σελίδα
         if (auto* pl = s88LivePlugin()) { s88PlugArt.drawTabs (g, screen, s88ParamsPage, pl->getParameters(), hobby::makeFont (typeface, 17.0f).boldened()); return; }
         const Colour bcol = blockLight (selected);
         g.setColour (Colour (0xff111319));
@@ -1761,6 +1796,7 @@ private:
     }
     AudioProcessorParameter* s88PageParam (int k)
     {
+        if (s88SerumOn()) return s88Serum.knob (k).prm;
         updatePagesCache (selected);
         auto* pl = engine.getPlugin (selected);
         if (pl == nullptr || s88ParamsPage < 0 || s88ParamsPage >= (int) s88Pages.size()) return nullptr;
@@ -1864,7 +1900,7 @@ private:
     {
         if (! isActive (selected)) return;
         auto* prm = s88PageParam (k);
-        if (prm == nullptr) return;
+        if (prm == nullptr) { if (s88SerumOn()) s88Serum.turned (k); return; }
         float v = prm->getValue();
         const int steps = prm->getNumSteps();
         if (prm->isDiscrete() && steps > 1 && steps < 1000)   // βηματική παράμετρος: όσο λιγότερες θέσεις, τόσο περισσότερη περιστροφή ανά βήμα
@@ -1879,6 +1915,7 @@ private:
         }
         else v = jlimit (0.0f, 1.0f, v + (float) d / 512.0f);   // 1024 μονάδες = μια πλήρης περιστροφή: μισή περιστροφή = όλη η διαδρομή
         prm->setValueNotifyingHost (v);
+        if (s88SerumOn()) s88Serum.turned (k);
         if (autoRecBlock == selected && autoRecEv.size() < 40000) autoRecEv.push_back ({ autoNow() - autoRecT0, prm->getParameterIndex(), v });
     }
     void s88FavToggleLearn()
@@ -1901,11 +1938,18 @@ private:
         String s = "PRM" + String (selected) + (s88PlugLayer() ? "P/" : "/") + String (s88ParamsPage) + "/" + String ((int) s88Pages.size()) + "/" + String (s88PagesVer) + "/" + String ((knobStage != 0 && knobSlot >= 100) ? 1 + (int) s88Blink : 0);
         for (int k = 0; k < 8; ++k)
             if (auto* prm = s88PageParam (k)) s += "," + String (roundToInt (prm->getValue() * 1000.0f));
+        if (s88SerumOn()) return "PRM" + String (selected) + s88Serum.sig();
         if (auto* pl = s88LivePlugin()) s += s88PlugArt.liveSig (s88ParamsPage, pl->getParameters());
         return s;
     }
     void drawS88Params (Graphics& gl, Graphics& gRt)
     {
+        if (s88SerumOn())
+        {
+            const Font f = hobby::makeFont (typeface, 17.0f).boldened();
+            s88Serum.draw (gl, 0, f); s88Serum.draw (gRt, 1, f);
+            return;
+        }
         const int b = jlimit (0, flow::numBlocks - 1, selected);
         updatePagesCache (b);
         if (s88HasArt)
@@ -4166,7 +4210,7 @@ private:
 
         stopKnobLearn();
         auto old = engine.swapPlugin (block, std::move (instance), captureZone);
-        if (old != nullptr) stateCache.erase (old.get());
+        if (old != nullptr) forgetPlugin (old.get());
         old.reset();
 
         if (state.getSize() > 0)
@@ -4235,7 +4279,7 @@ private:
                 flow::flowLog ("loadMidiFxInto: setMidiFx");
                 auto old = engine.setMidiFx (block, std::move (p));
                 flow::flowLog ("loadMidiFxInto: installed, opening window");
-                if (old != nullptr) stateCache.erase (old.get());
+                if (old != nullptr) forgetPlugin (old.get());
                 old.reset();
                 selected = block;
                 engine.selectedBlock = block;
@@ -4253,7 +4297,7 @@ private:
         if (! isActive (block) || engine.getMidiFx (block) == nullptr) return;
         closeEditor();
         auto old = engine.setMidiFx (block, nullptr);
-        if (old != nullptr) stateCache.erase (old.get());
+        if (old != nullptr) forgetPlugin (old.get());
         old.reset();
         updateEditor();
         refreshAll();
@@ -4289,7 +4333,7 @@ private:
     {
         closeEditor();
         auto old = engine.removeFx (target, i);
-        if (old != nullptr) stateCache.erase (old.get());
+        if (old != nullptr) forgetPlugin (old.get());
         old.reset();
         updateEditor();
         refreshAll();
@@ -4302,7 +4346,7 @@ private:
         while (engine.numFx (target) > 0)
         {
             auto old = engine.removeFx (target, 0);
-            if (old != nullptr) stateCache.erase (old.get());
+            if (old != nullptr) forgetPlugin (old.get());
         }
         updateEditor();
         refreshAll();
@@ -4336,11 +4380,11 @@ private:
         stopKnobLearn();
 
         auto extras = engine.takeExtras (block);
-        for (auto& p : extras) stateCache.erase (p.get());
+        for (auto& p : extras) forgetPlugin (p.get());
         extras.clear();
 
         auto old = engine.swapPlugin (block, nullptr);
-        if (old != nullptr) stateCache.erase (old.get());
+        if (old != nullptr) forgetPlugin (old.get());
         old.reset();
 
         if (engine.specialBlock.load() == block) engine.specialBlock = -1;
@@ -5006,6 +5050,11 @@ private:
 
     //==========================================================================
     // set: όλα τα blocks (plugins με state, ζώνες, hold, καμπύλες, εντάσεις, transpose, MIDI FX, FX, νότες των loops) + master FX
+    void forgetPlugin (AudioPluginInstance* p)   // πριν σβηστεί ένα plugin: να μη μείνει τίποτα που δείχνει σε αυτό
+    {
+        stateCache.erase (p);
+        if (s88SerumOf == p) { s88SerumOf = nullptr; s88Serum.attach (nullptr); }
+    }
     String stateString (AudioPluginInstance* p, bool fresh)
     {
         auto it = stateCache.find (p);
@@ -6154,6 +6203,7 @@ private:
             if (pn && engine.loopsStopped.load() != 0) flow::flowLog ("tape button: stopped at the end of the longest loop");
         }
         s88LiveNotes();
+        if (s88SerumOn()) s88Serum.tick(); else s88Serum.flush();
         // focus: το block που έπαιξες τελευταίο γίνεται αυτόματα το επιλεγμένο (οθόνη, κουμπιά λούπας, πετάλια)
         {
             const int req = engine.asSelectReq.exchange (-1);
@@ -6382,7 +6432,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.84"; }
+    const String getApplicationVersion() override { return "0.90.85"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
