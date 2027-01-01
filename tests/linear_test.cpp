@@ -329,10 +329,80 @@ static void t_edit_play()
     L.restore (piece()); v.poll (true); r.step (1); CHECK (! r.e.piece.playing && r.e.piecePos.load() == 0.0);
 }
 
+// όργανο με δύο knobs και έναν διακόπτη
+struct Knobby : public Tap
+{
+    struct K : public juce::HostedAudioProcessorParameter
+    {
+        juce::String i, n; std::atomic<float> v; bool sw;
+        K (juce::String id, juce::String nm, float x, bool s = false) : i (id), n (nm), v (x), sw (s) {}
+        juce::String getParameterID() const override { return i; }
+        float getValue() const override { return v; }
+        void setValue (float x) override { v = x; }
+        float getDefaultValue() const override { return 0.0f; }
+        juce::String getName (int m) const override { return n.substring (0, m); }
+        juce::String getLabel() const override { return {}; }
+        float getValueForText (const juce::String&) const override { return 0.0f; }
+        bool isBoolean() const override { return sw; }
+    };
+    K* cut; K* sw; std::vector<float> seen;
+    K* add (K* k) { addHostedParameter (std::unique_ptr<K> (k)); return k; }
+    Knobby()
+    {
+        cut = add (new K ("cut", "Cutoff", 0.2f)); add (new K ("rev", "Reverb", 0.5f)); sw = add (new K ("sw", "Mono", 0.0f, true));
+        for (int q = 0; q < 12; ++q) add (new K ("x" + juce::String (q), "X", 0.0f));
+    }
+    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer& m) override { Tap::processBlock (b, m); seen.push_back (cut->getValue()); for (int c = 0; c < b.getNumChannels(); ++c) for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (c, i, 0.5f); }
+};
+static float rough (const std::vector<float>& l) { float m = 0; for (size_t i = 1; i < l.size(); ++i) m = std::max (m, std::abs (l[i] - l[i - 1])); return m; }
+static void t_curves()
+{
+    std::printf ("Καμπύλες: γράφονται ένταση και knobs, παίζουν χωρίς σκαλιά, πιάσιμο, γυρισμός, σώσιμο\n");
+    Rig r; r.add (0, 0, 127); auto kn = std::make_unique<Knobby>(); auto* k = kn.get(); r.e.swapPlugin (0, std::move (kn), false); r.e.recorder.setFolder (dir());
+    LinearView v (r.e); auto& L = r.e.linear; auto& P = r.e.piece;
+    auto run = [&] (double beat) { while (now (r) < beat - 1e-9) { r.step (1); v.poll (true); } };
+    r.e.volPos[0] = 1.0f; run (1);
+    r.e.recorder.pressButton(); for (int i = 0; i < 400 && r.e.recorder.getState() != RecorderEngine::State::Recording; ++i) juce::Thread::sleep (5); r.step (1); v.poll (true); r.step (1); v.poll (true); CHECK (L.isOn());
+    const double o = L.originBeat(); r.on (60);
+    // πετάλι: 128 σκαλιά, αργά προς τα κάτω σε 8 beats · knob: 30 φορές το δευτερόλεπτο προς τα πάνω · διακόπτης · preset (όλα μαζί) αγνοείται
+    for (int i = 0; i <= 64; ++i) { run (o + 2 + i / 8.0); r.e.volPos[0] = (float) (127 - i) / 127.0f; if (i == 20) k->sw->setValueNotifyingHost (1.0f); if (i >= 32) k->cut->setValueNotifyingHost (0.2f + 0.6f * (float) (i - 32) / 32.0f); }
+    run (o + 12); for (auto* p : k->getParameters()) p->setValueNotifyingHost (0.3f); run (o + 16); r.off (60);
+    r.e.recorder.pressButton(); for (int i = 0; i < 400 && r.e.recorder.getState() == RecorderEngine::State::Recording; ++i) juce::Thread::sleep (5); r.step (1); v.poll (true); CHECK (! L.isOn());
+    const auto& C = L.lane (0).curves; CHECK (C.size() == 3 && C[0].name == "Volume" && C[1].name == "Mono" && C[1].stepped && C[2].name == "Cutoff" && C[2].id == "cut");
+    if (C.size() != 3) return;
+    CHECK (eq (C[0].at (1), 1.0, 0.002) && eq (C[0].at (6), 95.0 / 127, 0.01) && eq (C[0].at (15), 63.0 / 127, 0.002) && rough (*C[0].now) < 0.0045f);        // 1/127 = 0.0079: κανένα σκαλί
+    CHECK (eq (C[2].at (3), 0.2, 0.002) && eq (C[2].at (8), 0.5, 0.02) && eq (C[2].at (11.5), 0.8, 0.002) && C[1].at (4.3) == 0.0f && C[1].at (5) == 1.0f);
+    CHECK (L.lane (1).curves.empty());
+    // παίζει: το knob και η ένταση ακολουθούν, ομαλά· στο Stop γυρίζουν
+    r.e.volPos[0] = 0.25f; k->cut->setValueNotifyingHost (0.33f); r.step (2); v.poll (true); r.e.pieceSeek = 7.0; r.step (1); k->seen.clear(); r.e.pressPlayStop();
+    std::vector<float> g; while (r.e.piecePos.load() < 10.5) { r.step (1); v.poll (true); g.push_back (r.e.gainOut[0].load()); }
+    CHECK (k->seen.size() > 300 && rough ({ k->seen.begin() + 2, k->seen.end() }) < 0.002f && k->seen.back() > 0.75f); CHECK (rough ({ g.begin() + 2, g.end() }) < 0.001f && eq (g.back(), C[0].at (10.5), 0.01));
+    r.e.pressPlayStop(); r.step (3); CHECK (! P.playing && eq (k->cut->getValue(), 0.33, 1e-4) && eq (r.e.gainOut[0].load(), 0.25, 1e-4));
+    // πιάνεις knob και πετάλι όσο παίζει: μένουν σε σένα ως το Stop
+    r.e.pieceSeek = 7.0; r.step (1); r.e.pressPlayStop(); r.step (4); v.poll (true); k->cut->setValueNotifyingHost (0.95f); v.poll (true); r.e.volPos[0] = 0.6f; r.step (40); v.poll (true); CHECK (eq (k->cut->getValue(), 0.95, 1e-4) && eq (r.e.gainOut[0].load(), 0.6, 1e-4)); r.e.pressPlayStop(); r.step (3); CHECK (eq (k->cut->getValue(), 0.95, 1e-4));
+    // πιάσιμο: λυγίζει μαλακά, έξω από τον λόφο δεν αλλάζει, ένα βήμα
+    const auto was = C[2].now; const float a0 = C[2].at (8);
+    CHECK (L.beginCurve (0, 2) && L.shapeCurve ({ { 8, 3, 3, 0.1f } }) && L.shapeCurve ({ { 8, 3, 3, 0.3f } })); L.endCurve();
+    CHECK (eq (C[2].at (8), a0 + 0.3, 0.02) && C[2].at (4.9) == LinearCurve::at (*was, 4.9, false) && rough (*C[2].now) < 0.03f && C[2].edited() && L.undo() && L.lane (0).curves[2].now == was && ! L.canUndo() && L.redo());
+    CHECK (L.healCurve (0, 2, 0, L.length(), true) && ! L.lane (0).curves[2].edited() && ! L.healCurve (0, 2, 0, L.length(), true));
+    CHECK (L.beginCurve (0, 2) && L.shapeCurve ({ { 6, 2, 2, 0.9f }, { 8, 2, 2, -0.9f }, { 0, 0, 0, 0.1f } })); L.endCurve(); { const auto m = std::minmax_element (L.lane (0).curves[2].now->begin(), L.lane (0).curves[2].now->end()); CHECK (*m.first >= 0 && *m.second <= 1); }
+    // όσο παίζει ακούγεται αμέσως
+    r.e.pieceSeek = 1.0; r.step (1); r.e.pressPlayStop(); r.step (4); CHECK (L.beginCurve (0, 0) && L.shapeCurve ({ { 2, 4, 4, -0.5f } })); L.endCurve(); v.poll (true); r.step (4); CHECK (P.playing && eq (r.e.gainOut[0].load(), L.lane (0).curves[0].at (P.pos), 0.01) && r.e.gainOut[0].load() < 0.8f);
+    // αλλάζει το όργανο όσο παίζει: δεν πέφτει
+    { auto n = std::make_unique<Knobby>(); k = n.get(); r.e.swapPlugin (0, std::move (n), false); } r.step (4); CHECK (eq (k->cut->getValue(), L.lane (0).curves[2].at (P.pos), 0.01)); r.e.swapPlugin (0, nullptr, false); r.step (4); v.poll (true);
+    // μαζί με τις νότες, σώσιμο
+    const float at9 = C[0].at (9); CHECK (L.copy (0, 8, 12, 16) && eq (L.lane (0).curves[0].at (17), at9, 0.01) && L.length() == 20);
+    juce::XmlElement root ("F"); linearToXml (L, root); LinearTake u; linearFromXml (u, root, [] (int i) { return i; }); CHECK (u.lane (0).curves.size() == 3);
+    bool ok = true; for (size_t j = 0; j < 3; ++j) for (double t = 0; t < 20; t += 0.1) ok = ok && std::abs (u.lane (0).curves[j].at (t) - L.lane (0).curves[j].at (t)) < 1e-4f; CHECK (ok && u.lane (0).curves[1].stepped && u.lane (0).curves[2].id == "cut" && u.lane (0).curves[2].edited());
+    std::printf ("  <Linear> %d bytes\n", root.toString().length());
+    // παλιό κομμάτι χωρίς καμπύλη: φτιάχνεται μόνο αν την πιάσεις
+    LinearTake w; w.restore (piece()); CHECK (w.lane (0).curves.empty() && w.beginCurve (0, 0, 0.7f) && ! w.canUndo() && w.shapeCurve ({ { 8, 4, 4, 0.2f } }) && eq (w.lane (0).curves[0].at (8), 0.9, 1e-3) && eq (w.lane (0).curves[0].at (20), 0.7, 1e-4)); w.endCurve(); CHECK (w.undo() && w.lane (0).curves.empty());
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play();
+    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play(); t_curves();
     dir().deleteRecursively();
     std::printf ("%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     std::fflush (stdout); _exit (fails ? 1 : 0);

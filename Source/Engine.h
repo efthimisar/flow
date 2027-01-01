@@ -9,6 +9,7 @@
 #include "RecorderEngine.h"
 #include "LinearTake.h"
 #include "LinearPlayer.h"
+#include "LinearKnobs.h"
 #include "LinkBridge.h"
 #include "AudioLoop.h"
 #include <algorithm>
@@ -672,6 +673,7 @@ namespace flow
                 prepare (*fresh);
                 fresh->setPlayHead (&head);
                 warmUp (*fresh, fresh->getName());
+                fresh->addListener (&linearKnobs);
             }
 
             PluginPtr old;
@@ -680,6 +682,7 @@ namespace flow
                 auto& B = blocks[(size_t) b];
                 old = std::move (B.plugin);
                 B.plugin = std::move (fresh);
+                pieceBinds[(size_t) b].clear();
                 B.resetState();
                 B.panicPending = true;
                 if (B.plugin != nullptr)
@@ -719,6 +722,8 @@ namespace flow
                 loopMuteOut[b] = 0;
                 loopTapsOut[b] = 0;
             }
+            if (old != nullptr) old->removeListener (&linearKnobs);
+            rebindPiece();
             return old;
         }
 
@@ -754,17 +759,24 @@ namespace flow
             prepareFx (*fresh);
             fresh->setPlayHead (&head);
             warmUp (*fresh, fresh->getName());
-            const juce::ScopedLock sl (lock);
-            chainOf (b).push_back (std::move (fresh));
+            if (b >= 0) fresh->addListener (&linearKnobs);
+            { const juce::ScopedLock sl (lock); chainOf (b).push_back (std::move (fresh)); }
+            rebindPiece();
         }
 
         PluginPtr removeFx (int b, int i)
         {
-            const juce::ScopedLock sl (lock);
-            auto& c = chainOf (b);
-            if (i < 0 || i >= (int) c.size()) return nullptr;
-            PluginPtr old = std::move (c[(size_t) i]);
-            c.erase (c.begin() + i);
+            PluginPtr old;
+            {
+                const juce::ScopedLock sl (lock);
+                auto& c = chainOf (b);
+                if (i < 0 || i >= (int) c.size()) return nullptr;
+                old = std::move (c[(size_t) i]);
+                c.erase (c.begin() + i);
+                if (b >= 0) pieceBinds[(size_t) b].clear();
+            }
+            if (b >= 0) old->removeListener (&linearKnobs);
+            rebindPiece();
             return old;
         }
 
@@ -774,7 +786,7 @@ namespace flow
             auto& c = chainOf (b);
             const int j = i + dir;
             if (i < 0 || j < 0 || i >= (int) c.size() || j >= (int) c.size()) return;
-            std::swap (c[(size_t) i], c[(size_t) j]);
+            std::swap (c[(size_t) i], c[(size_t) j]);   // οι καμπύλες του Linear μένουν δεμένες με το ίδιο το εφέ
         }
 
         // βγάζει MIDI FX και FX ενός block που αφαιρείται
@@ -784,8 +796,8 @@ namespace flow
             const juce::ScopedLock sl (lock);
             auto& B = blocks[(size_t) b];
             if (B.midiFx != nullptr) out.push_back (std::move (B.midiFx));
-            for (auto& p : B.fx) out.push_back (std::move (p));
-            B.fx.clear();
+            for (auto& p : B.fx) { p->removeListener (&linearKnobs); out.push_back (std::move (p)); }
+            B.fx.clear(); pieceBinds[(size_t) b].clear();
             return out;
         }
 
@@ -1537,7 +1549,9 @@ namespace flow
         juce::uint32 pieceLastMs = 0; int blkSamples = 0, piecePanic = 0; bool pieceRan = false; double pieceBarOff = 0.0;
         void setPiece (std::shared_ptr<const LinearTake::Data> d, double barOffset = 0.0)    // message thread
         {
+            auto binds = bindPiece (d.get());
             const juce::ScopedLock sl (lock);
+            releaseKnobs(); std::swap (pieceBinds, binds);
             piece.stop(); piece.pos = 0.0; piecePos = 0.0; pieceSeek = -1.0; piecePlaying = 0;
             pieceBarOff = barOffset;
             std::swap (piece.score, d);              // το παλιό σβήνεται έξω από το thread ήχου, μαζί με το d
@@ -1545,9 +1559,123 @@ namespace flow
         std::pair<double, double> linearWindow { 0.0, 0.0 };          // message thread: τι δείχνουν τα 8 pads του Jam, ίδια = όλο το κομμάτι
         void editPiece (std::shared_ptr<const LinearTake::Data> d, uint32_t blocksChanged)    // message thread: διόρθωση, η θέση και το Play μένουν
         {
+            auto binds = bindPiece (d.get());
             const juce::ScopedLock sl (lock);
+            keepKnobs (binds);
             std::swap (piece.score, d);
             piece.replaced (blocksChanged); piecePos = piece.pos;
+        }
+        //---- καμπύλες: η ένταση και τα knobs όσο παίζει το κομμάτι. Ό,τι πιάσεις με το χέρι σε ακολουθεί ως το Stop· στο Stop τα knobs γυρίζουν εκεί που ήταν
+        LinearKnobs linearKnobs;
+        struct PieceBind { juce::AudioProcessorParameter* p = nullptr; size_t j = 0; float before = 0.0f, sent = -1.0f; bool active = false, touched = false; };
+        using PieceBinds = std::array<std::vector<PieceBind>, numBlocks>;
+        PieceBinds pieceBinds;                       // κάτω από το lock
+        struct PieceVol { float start = 0.0f; bool active = false, touched = false; };
+        std::array<PieceVol, numBlocks> pieceVol {};
+        juce::AudioProcessor* knobOwner (int b, int slot) const   // 0 = όργανο, 1.. = εφέ
+        {
+            const auto& B = blocks[(size_t) b];
+            return slot == 0 ? B.plugin.get() : slot > 0 && slot <= (int) B.fx.size() ? B.fx[(size_t) slot - 1].get() : nullptr;
+        }
+        PieceBinds bindPiece (const LinearTake::Data* d) const    // message thread: μόνο αυτό αλλάζει plugins
+        {
+            PieceBinds out;
+            if (d != nullptr)
+                for (size_t b = 0; b < (size_t) numBlocks; ++b)
+                    for (size_t j = 0; j < d->lanes[b].curves.size(); ++j)
+                    {
+                        const auto& c = d->lanes[b].curves[j];
+                        if (c.slot < 0) continue;
+                        // το ίδιο plugin: στη θέση του, ή όπου αλλού στην αλυσίδα μπήκε. Σε άλλο plugin η καμπύλη δεν παίζει
+                        const auto name = juce::String::fromUTF8 (c.owner.c_str());
+                        auto* owner = knobOwner ((int) b, c.slot);
+                        if (owner == nullptr || owner->getName() != name) { owner = nullptr; for (int s = 0; auto* o = knobOwner ((int) b, s); ++s) if (o->getName() == name) { owner = o; break; } }
+                        if (owner != nullptr)
+                            if (auto* p = LinearKnobs::find (*owner, c.index, juce::String::fromUTF8 (c.id.c_str()))) { PieceBind k; k.p = p; k.j = j; out[b].push_back (k); }
+                    }
+            return out;
+        }
+        void keepKnobs (PieceBinds& fresh)           // κάτω από το lock: ό,τι οδηγείται ήδη συνεχίζει
+        {
+            for (size_t b = 0; b < (size_t) numBlocks; ++b)
+                for (auto& o : pieceBinds[b])
+                {
+                    if (! o.active) continue;
+                    bool found = false;
+                    for (auto& n : fresh[b]) if (n.p == o.p) { const size_t j = n.j; n = o; n.j = j; found = true; }
+                    if (! found && ! o.touched) o.p->setValue (o.before);
+                }
+            std::swap (pieceBinds, fresh);
+        }
+        void releaseKnobs()
+        {
+            for (auto& v : pieceBinds) for (auto& k : v) { if (k.active && ! k.touched) k.p->setValue (k.before); k.active = k.touched = false; }
+        }
+        void rebindPiece() { auto f = bindPiece (piece.score.get()); const juce::ScopedLock sl (lock); keepKnobs (f); }
+        void pieceKnobs (int b)                      // audio thread, πριν από το plugin: μία τιμή ανά buffer
+        {
+            auto& v = pieceBinds[(size_t) b];
+            for (auto& k : v)
+            {
+                if (! piece.playing) { if (k.active && ! k.touched) k.p->setValue (k.before); k.active = k.touched = false; continue; }
+                if (! k.active) { k.active = true; k.touched = false; k.before = k.p->getValue(); k.sent = -1.0f; }
+                if (k.touched || k.j >= piece.score->lanes[(size_t) b].curves.size()) continue;
+                const float x = piece.score->lanes[(size_t) b].curves[k.j].at (piece.to());
+                if (std::abs (x - k.sent) > 2.0e-5f) { k.p->setValue (x); k.sent = x; }
+            }
+        }
+        float pieceLevel (int b, float pos)          // η θέση έντασης που ισχύει τώρα
+        {
+            auto& v = pieceVol[(size_t) b];
+            if (! piece.playing) { v.active = false; return pos; }
+            const auto& c = piece.score->lanes[(size_t) b].curves;
+            if (c.empty() || c[0].slot >= 0) return pos;
+            if (! v.active) { v.active = true; v.touched = false; v.start = pos; }
+            if (std::abs (pos - v.start) > 0.02f) v.touched = true;
+            return v.touched ? pos : c[0].at (piece.to());
+        }
+        int linearCurve = 0;                         // message thread: ποια καμπύλη του επιλεγμένου block έχουν η οθόνη και τα strips του Jam
+        int curveOf (int b) const { return juce::jlimit (0, juce::jmax (0, linear.numCurves (b) - 1), linearCurve); }
+        // message thread, πριν από το linear.poll: οι κινήσεις των knobs πάνε στη λήψη, ή παίρνουν τον έλεγχο από την καμπύλη
+        std::map<juce::AudioProcessor*, std::vector<float>> knobStart;
+        void markKnobs()                             // άρχισε λήψη: πού βρίσκονται όλα τώρα
+        {
+            knobStart.clear();
+            for (int b = 0; b < numBlocks; ++b) for (int s = 0; auto* o = knobOwner (b, s); ++s) { auto& v = knobStart[o]; for (auto* p : o->getParameters()) v.push_back (p->getValue()); }
+        }
+        void pollKnobs()
+        {
+            linearKnobs.beat = &beatPosOut;
+            linearKnobs.listen = linear.isOn() || recorder.getState() == RecorderEngine::State::Recording || piecePlaying.load() != 0;
+            linearKnobs.drain ([this] (const LinearKnobs::Ev& e, bool byHand)
+            {
+                for (int b = 0; b < numBlocks; ++b)
+                    for (int s = 0; auto* o = knobOwner (b, s); ++s)
+                    {
+                        if (o != e.p || e.index < 0 || e.index >= o->getParameters().size()) continue;
+                        auto* p = o->getParameters()[e.index];
+                        if (! p->isAutomatable()) return;      // ενδείξεις του plugin, όχι knob
+                        auto& from = knobStart[o];
+                        if (linear.isOn())
+                        {
+                            const float first = (size_t) e.index < from.size() ? from[(size_t) e.index] : e.v;
+                            if (byHand) linear.knob (b, s, e.index, e.beat, e.v, first, LinearKnobs::idOf (p).toStdString(), p->getName (24).toStdString(), LinearKnobs::stepped (*p), o->getName().toStdString());
+                            else if ((size_t) e.index < from.size()) from[(size_t) e.index] = e.v;
+                        }
+                        else if (piecePlaying.load() != 0)
+                        {
+                            const juce::ScopedLock sl (lock);
+                            for (auto& k : pieceBinds[(size_t) b]) if (k.p == p && k.active && k.j < piece.score->lanes[(size_t) b].curves.size())
+                            {   // το plugin μπορεί να επαναλαμβάνει όσα του στέλνει η καμπύλη, λίγο αργότερα: χέρι είναι ό,τι δεν πέρασε από εκεί
+                                const auto& c = piece.score->lanes[(size_t) b].curves[k.j];
+                                float lo = k.sent, hi = k.sent; const double at = piece.to();
+                                for (double t = juce::jmax (0.0, at - 0.5); t <= at; t += 0.02) { const float x = c.at (t); lo = juce::jmin (lo, x); hi = juce::jmax (hi, x); }
+                                if (e.v < lo - 0.02f || e.v > hi + 0.02f) k.touched = true;
+                            }
+                        }
+                        return;
+                    }
+            });
         }
         void pieceProcess()
         {
@@ -1867,6 +1995,7 @@ namespace flow
                     const uint8_t d[3] = { b0, b1, b2 };
                     B.out.addEvent (d, (b0 & 0xf0) == 0xd0 ? 2 : 3, at);
                 });
+                pieceKnobs (b);
                 B.plugin->processBlock (view, B.out);
                 const juce::int64 tb1 = juce::Time::getHighResolutionTicks();
 
@@ -1886,7 +2015,8 @@ namespace flow
                 if (smartOn.load() != 0) smartProcess (B, b, numSamples, sr);
                 else if (smartBand[(size_t) b][1].load() != 0.0f) for (int k = 0; k < smartBands; ++k) smartBand[(size_t) b][(size_t) k] = 0.0f;
 
-                const float shown = curveGain (curveMode[(size_t) b].load(), volPos[(size_t) b].load());
+                linear.level (b, blkBeat0, blockOff[(size_t) b].load() != 0 ? 0.0f : volPos[(size_t) b].load());
+                const float shown = curveGain (curveMode[(size_t) b].load(), pieceLevel (b, volPos[(size_t) b].load()));
                 gainOut[(size_t) b] = shown;
                 const float gain = blockOff[(size_t) b].load() != 0 ? 0.0f : shown;
                 if (B.prevGain < 0.0f) B.prevGain = gain;

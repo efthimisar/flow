@@ -50,6 +50,7 @@ public:
     }
     double tempo() const { return bpm; }
     double from() const { return p0; }
+    double to() const { return score == nullptr ? 0.0 : std::min (pos, score->length); }
     double beatsPerSample() const { return bps; }
     bool pluginsRun() const { return run; }
     double clock() const { return score->clock + p0; }   // το beat που έβλεπαν τα plugins σε αυτό το σημείο της λήψης

@@ -33,7 +33,7 @@ public:
     struct Tempo { double t, bpm; };
     struct Run { double t; bool on; };                         // το Play/Stop όλων, όπως το είδαν τα plugins: τα δικά τους sequencers δεν περνούν από το Midi
     static constexpr size_t kMaxMidi = 200000;                 // ανά block
-    struct Lane { std::vector<Note> notes; std::vector<Seg> segs; std::vector<Midi> midi; std::vector<double> cuts; };   // cuts: όπου πέρασε το μαχαιράκι, beats από την αρχή
+    struct Lane { std::vector<Note> notes; std::vector<Seg> segs; std::vector<Midi> midi; std::vector<double> cuts; std::vector<LinearCurve> curves; };   // cuts: όπου πέρασε το μαχαιράκι, beats από την αρχή
     using Edit = LinearEdit<Lane>;
     using Part = typename Edit::Part;
     // μια λήψη έξω από το ρολόι: χρόνοι από το 0, τίποτα ανοιχτό (αποθήκευση στο set)
@@ -56,7 +56,7 @@ public:
         if (recording == running) { sendTempo (beat); return; }
         running = recording;
         push ({ recording ? (uint8_t) evStart : (uint8_t) evStop, 0, (uint8_t) (trim ? 1 : 0), 0, beat, back, 0.0 });
-        if (recording) for (auto& x : last) x = State();
+        if (recording) { for (auto& x : last) x = State(); lastLevel.fill (-1.0f); }
         sendTempo (beat);
     }
     // πριν από τα plugins κάθε buffer: τι θα δουν ως Play/Stop
@@ -90,7 +90,24 @@ public:
         push ({ evLoop, (uint8_t) b, (uint8_t) st.kind, 0, beat, st.a, st.L });
     }
 
+    // η ένταση του block (0..1, θέση πεταλιού), κάθε buffer: γράφεται μόνο όταν αλλάζει
+    void level (int b, double beat, float pos) noexcept
+    {
+        if (! running) return;
+        auto& o = lastLevel[(size_t) b];
+        if (std::abs (o - pos) < 1.0e-5f) return;
+        push ({ evLevel, (uint8_t) b, (uint8_t) (o < 0.0f ? 1 : 0), 0, beat, (double) pos, 0.0 }); o = pos;
+    }
+
     //==================== message thread ====================
+    // κίνηση ενός knob όσο γράφει το Rec Audio. first = η τιμή του όταν άρχισε η λήψη
+    void knob (int b, int slot, int index, double beat, float v, float first, const std::string& pid, const std::string& name, bool stepped, const std::string& owner = {})
+    {
+        if (! on || b < 0 || b >= kBlocks) return;
+        auto& r = raw[(size_t) b];
+        for (auto& k : r) if (k.slot == slot && k.index == index) { if (k.pts.size() < 100000) k.pts.push_back ({ beat, v }); return; }
+        if (r.size() < kMaxCurves) r.push_back ({ slot, index, pid, name, owner, stepped, first, { { beat, v } } });
+    }
     // fetch (block) → οι νότες της λούπας που παίζει τώρα. Επιστρέφει true αν άλλαξε κάτι
     template <typename Fetch> bool poll (double now, Fetch&& fetch)
     {
@@ -244,7 +261,7 @@ public:
     // σύρσιμο: το [from, to) πηγαίνει delta beats πιο πέρα από εκεί που ξεκίνησε
     bool beginMove (int b, double from, double to)
     {
-        endMove();
+        endMove(); endCurve();
         from = std::max (0.0, from); to = std::min (length(), to);
         if (on || to - from < 0.05 || ! hasContent (b, from, to)) return false;
         moving = true; moved = false; mvB = b; mvFrom = from; mvTo = to; mvBy = 0.0;
@@ -273,10 +290,54 @@ public:
     Part movingPart() const { return { mvFrom + mvBy, mvTo + mvBy, false }; }
     int movingBlock() const { return mvB; }
 
+    //==================== καμπύλες ====================
+    // ένα πιάσιμο (beginCurve, shapeCurve..., endCurve) είναι ένα βήμα αναίρεσης. j = ποια καμπύλη του block. Χωρίς καμπύλη έντασης, φτιάχνεται μία ίσια στο level
+    bool beginCurve (int b, int j, float level = 1.0f)
+    {
+        endMove(); endCurve();
+        if (on || b < 0 || b >= kBlocks || length() <= 0.0) return false;
+        const auto& c = lanes[(size_t) b].curves;
+        if (j < 0 || (j >= (int) c.size() && ! (j == 0 && c.empty()))) return false;
+        shaping = true; shaped = false; cvB = b; cvJ = (size_t) j; cvLevel = level;
+        cvBase = c.empty() ? std::make_shared<const LinearCurve::Line> (LinearCurve::count (length()), level) : c[(size_t) j].now;
+        return true;
+    }
+    bool shapeCurve (const std::vector<LinearCurve::Bump>& bumps)
+    {
+        if (! shaping || on) return false;
+        if (shaped) { undo (false); shaped = false; }
+        LinearCurve::Line l = *cvBase; bool any = false;
+        cvBumps = bumps;
+        const auto& cs = lanes[(size_t) cvB].curves;
+        if (cvJ < cs.size() && cs[cvJ].stepped) for (auto& q : cvBumps) q.flat = true;
+        for (const auto& q : cvBumps) if (q.up != 0.0f || q.move != 0.0) { l = LinearCurve::bend (l, q); any = true; }
+        if (any) shaped = setLine (cvB, cvJ, std::move (l), cvLevel);
+        return true;
+    }
+    void endCurve() { shaping = shaped = false; cvBase.reset(); cvBumps.clear(); }
+    bool isShaping() const { return shaping; }
+    int shapingBlock() const { return cvB; }
+    const std::vector<LinearCurve::Bump>& curveBumps() const { return cvBumps; }   // όσο κρατιέται
+    int numCurves (int b) const { return (int) lanes[(size_t) b].curves.size(); }
+    // πίσω σε αυτό που παίχτηκε (played) ή ίσιωμα, από from ως to
+    bool healCurve (int b, int j, double from, double to, bool played)
+    {
+        if (on || b < 0 || b >= kBlocks || j < 0 || j >= (int) lanes[(size_t) b].curves.size()) return false;
+        const auto& c = lanes[(size_t) b].curves[(size_t) j];
+        from = std::max (0.0, from); to = std::min (length(), to);
+        if (to - from < 0.05 || (played && ! c.edited())) return false;
+        LinearCurve::Line l = *c.now;
+        if (! played) LinearCurve::bridge (l, from, to, c.stepped);
+        else if (from < 0.01 && to > length() - 0.01) return edit (b, [&] (Lane& x, int) { x.curves[(size_t) j].now = x.curves[(size_t) j].played; return true; });
+        else LinearCurve::put (l, from, LinearCurve::part (*c.played, from, to, c.stepped), to - from, c.stepped);
+        if (l == *c.now) return false;
+        return setLine (b, (size_t) j, std::move (l), 1.0f);
+    }
+
     bool canUndo() const { return ! on && ! past.empty(); }
     bool canRedo() const { return ! on && ! next.empty(); }
-    bool undo() { endMove(); return undo (true); }
-    bool redo() { endMove(); return canRedo() && swapStep (next, past); }
+    bool undo() { endMove(); endCurve(); return undo (true); }
+    bool redo() { endMove(); endCurve(); return canRedo() && swapStep (next, past); }
 
     int takeId() const { return id; }                     // αλλάζει όταν έρχεται άλλο κομμάτι, όχι με μια διόρθωση
     uint32_t takeDirty() { return std::exchange (dirty, 0u); }   // blocks που άλλαξαν από διόρθωση από την προηγούμενη φορά
@@ -287,8 +348,24 @@ private:
     struct Step { std::vector<std::pair<int, Lane>> lanes; double end = 0.0; };
     std::vector<Step> past, next;
     bool moving = false, moved = false; int mvB = 0; double mvFrom = 0.0, mvTo = 0.0, mvBy = 0.0;
+    std::vector<LinearCurve::Bump> cvBumps;
+    bool shaping = false, shaped = false; int cvB = 0; size_t cvJ = 0; float cvLevel = 1.0f; std::shared_ptr<const LinearCurve::Line> cvBase;
+    bool setLine (int b, size_t j, LinearCurve::Line l, float level)
+    {
+        return edit (b, [&] (Lane& x, int)
+        {
+            if (x.curves.empty())
+            {
+                LinearCurve c; c.name = "Volume";
+                c.now = c.played = std::make_shared<const LinearCurve::Line> (l.size(), level);
+                x.curves.push_back (std::move (c));
+            }
+            x.curves[j].now = std::make_shared<const LinearCurve::Line> (std::move (l));
+            return true;
+        });
+    }
     int id = 0; uint32_t dirty = 0;
-    void fresh() { past.clear(); next.clear(); moving = moved = false; dirty = 0; ++id; }
+    void fresh() { past.clear(); next.clear(); moving = moved = false; endCurve(); dirty = 0; ++id; }
     void settleOrigin()   // μετά την εγγραφή οι χρόνοι είναι του ρολογιού: από την πρώτη διόρθωση μετρούν από το 0
     {
         if (bar >= 0.0 && origin == 0.0) return;
@@ -327,7 +404,7 @@ private:
         return true;
     }
 
-    enum : uint8_t { evStart, evStop, evShift, evOn, evOff, evLoop, evMidi, evTempo, evRun };
+    enum : uint8_t { evStart, evStop, evShift, evOn, evOff, evLoop, evMidi, evTempo, evRun, evLevel };
     struct Ev { uint8_t type, b, n, pad; double beat, x, y; };
     std::vector<Ev> ring;
     std::atomic<uint32_t> wr { 0 }, rd { 0 };
@@ -339,7 +416,30 @@ private:
     double expected = -1.0e18;
     std::array<State, kBlocks> last {};
     std::array<std::bitset<128>, kBlocks> held {};
+    std::array<float, kBlocks> lastLevel {};
     // message thread
+    static constexpr size_t kMaxCurves = 24;               // ανά block
+    struct Raw { int slot, index; std::string id, name, owner; bool stepped; float first; std::vector<std::pair<double, float>> pts; };
+    std::array<std::vector<Raw>, kBlocks> raw;             // ό,τι κουνήθηκε, ως το τέλος της λήψης
+    void drawCurves()
+    {
+        for (size_t b = 0; b < kBlocks; ++b)
+        {
+            auto& l = lanes[b]; l.curves.clear();
+            std::stable_sort (raw[b].begin(), raw[b].end(), [] (const Raw& x, const Raw& y) { return (x.slot < 0) > (y.slot < 0); });   // η ένταση πάντα πρώτη
+            for (auto& k : raw[b])
+            {
+                if (k.slot < 0 && l.midi.empty() && l.notes.empty() && l.segs.empty()) continue;
+                for (auto& p : k.pts) p.first -= origin;
+                LinearCurve c; c.slot = k.slot; c.index = k.index; c.id = k.id; c.name = k.name; c.owner = k.owner; c.stepped = k.stepped;
+                auto line = LinearCurve::draw (k.pts, k.first, end - origin, k.stepped);
+                if (k.slot >= 0) { const auto m = std::minmax_element (line.begin(), line.end()); if (*m.second - *m.first < 0.004f) continue; }
+                c.now = c.played = std::make_shared<const LinearCurve::Line> (std::move (line));
+                l.curves.push_back (std::move (c));
+            }
+            raw[b].clear();
+        }
+    }
     std::array<Lane, kBlocks> lanes;
     std::vector<Tempo> tempo;
     std::vector<Run> runs;
@@ -375,7 +475,8 @@ private:
             {
                 origin = e.beat - e.x; end = e.beat; on = true;
                 for (auto& x : lanes) { x.segs.clear(); x.notes.clear(); x.midi.clear(); }
-                for (auto& x : lanes) x.cuts.clear();
+                for (auto& x : lanes) { x.cuts.clear(); x.curves.clear(); }
+                for (auto& x : raw) x.clear();
                 tempo.clear(); runs.clear(); clock0 = 0.0; bar = -1.0; fresh();
                 if (e.x > 0.0)   // αυτόματο Rec Audio: η νότα που το ξεκίνησε παίχτηκε λίγο πριν
                     for (const auto& p : pre) if (p.n.t >= origin) lanes[(size_t) p.b].notes.push_back (p.n);
@@ -399,6 +500,7 @@ private:
                     if (! x.segs.empty()) lastT = std::max (lastT, x.segs.back().e);
                 }
                 if (e.n != 0 && ! loop) { end = std::min (end, lastT + 4.0); for (auto& x : lanes) while (! x.midi.empty() && x.midi.back().t > end) x.midi.pop_back(); }   // αυτόματο Rec Audio: κόβει κι αυτό την ησυχία στο τέλος
+                drawCurves();
                 break;
             }
             case evShift:
@@ -409,6 +511,7 @@ private:
                     for (auto& s : x.segs) { s.s += e.x; s.e += e.x; s.a += e.x; }
                     for (auto& m : x.midi) m.t += e.x;
                 }
+                for (auto& x : raw) for (auto& k : x) for (auto& p : k.pts) p.first += e.x;
                 for (auto& p : pre) { p.n.t += e.x; p.n.e += e.x; }
                 for (auto& p : preMidi) p.second.t += e.x;
                 for (auto& q : tempo) q.t += e.x;
@@ -435,6 +538,9 @@ private:
             }
             case evTempo:
                 if (on) tempo.push_back ({ tempo.empty() ? origin : e.beat, e.x });
+                break;
+            case evLevel:
+                if (on) knob (e.b, LinearCurve::volume, 0, e.n != 0 ? origin : e.beat, (float) e.x, (float) e.x, {}, "Volume", false);
                 break;
             case evRun:
                 if (on) runs.push_back ({ runs.empty() ? origin : e.beat, e.n != 0 });

@@ -5,6 +5,7 @@
 #include "../Source/JamControl.h"
 
 using J = JamControl;
+static bool eq (double a, double b, double tol) { return std::abs (a - b) <= tol; }
 static LoopSlot mk (int note, double beats)
 {
     LoopSlot x; x.nLayers = 1; x.beats = beats; x.lbeats[0] = beats;
@@ -199,6 +200,35 @@ static void t_linear_edit()
     p.set (J::kMute, true); p.tap (J::kGroupA + 1); CHECK (p.offB == 1);
 }
 
+static void t_linear_curves()
+{
+    std::printf ("Linear: AUTO, τα strips κουνούν την καμπύλη του επιλεγμένου block\n");
+    Pad p; for (int b = 0; b < 2; ++b) p.r.add (b, 0, 127);
+    LinearTake::Data d; d.length = 64.0;
+    for (int b = 0; b < 2; ++b) for (int i = 0; i < 16; ++i) { auto& l = d.lanes[(size_t) b]; l.notes.push_back ({ i * 4.0, i * 4.0 + 1, 60, false }); l.midi.push_back ({ i * 4.0, 0x90, 60, 99 }); l.midi.push_back ({ i * 4.0 + 1, 0x80, 60, 0 }); }
+    for (int j = 0; j < 2; ++j) { LinearCurve c; c.slot = j - 1; c.name = j == 0 ? "Volume" : "Cutoff"; c.now = c.played = std::make_shared<const LinearCurve::Line> (LinearCurve::count (64), 0.5f); d.lanes[0].curves.push_back (c); }
+    auto& L = p.r.e.linear; L.restore (d); p.r.e.setPiece (std::make_shared<const LinearTake::Data> (d)); p.view = 2; p.r.e.selectedBlock = 0; p.r.e.volPos[1] = 0.8f; p.send();
+    uint8_t s[49] { 2 }; auto touch = [&] (int c, int pos) { s[1 + 6 * c + 2] = (uint8_t) pos; s[1 + 6 * c + 3] = (uint8_t) (pos >> 8); p.j.report (s, 49, p.ms += 10); };
+    auto at = [&] (int b, int j, double t) { return L.lane (b).curves[(size_t) j].at (t); };
+    auto lit = [&] (int c) { int n = 0; for (int j = 0; j < 11; ++j) n += p.j.strips[(size_t) (11 * c + j)] != 0; return n; };
+    touch (2, 500); touch (2, 900); touch (2, 0); CHECK (! L.canUndo());                                          // χωρίς AUTO δεν κάνουν τίποτα
+    p.tap (J::kAuto); CHECK (p.msg == "Volume"); p.draw (10000); CHECK (p.j.keys[21] == 127 && lit (0) == 6 && p.j.strips[0] == J::colour (1, 2));
+    touch (2, 800); p.draw (10000); CHECK (p.j.strips[22] == J::white && at (0, 0, 20) == 0.5f);                     // ακουμπάς: τίποτα δεν πηδά
+    for (int x = 795; x >= 492; x -= 7) touch (2, x); CHECK (eq (at (0, 0, 20), 0.2, 0.02) && eq (at (0, 0, 33), 0.5, 1e-6) && eq (at (0, 0, 7), 0.5, 1e-6) && L.isShaping()); p.draw (10000); CHECK (lit (2) == 2 && lit (5) == 6);
+    touch (5, 100); touch (5, 105 + 307); touch (2, 0); CHECK (L.isShaping()); touch (5, 0); CHECK (! L.isShaping() && eq (at (0, 0, 44), 0.8, 0.02) && eq (at (0, 0, 20), 0.2, 0.02));
+    { const auto& l = *L.lane (0).curves[0].now; float m = 0; for (size_t i = 1; i < l.size(); ++i) m = std::max (m, std::abs (l[i] - l[i - 1])); CHECK (m < 0.003f); }   // πουθενά σκαλί
+    p.set (J::kShift, true); p.pad (0, 0); p.set (J::kShift, false); CHECK (at (0, 0, 20) == 0.5f && ! L.canUndo()); p.set (J::kShift, true); p.pad (0, 1); p.set (J::kShift, false);          // δύο δάχτυλα = ένα βήμα
+    p.set (J::kClear, true); touch (2, 300); touch (2, 700); touch (2, 0); p.set (J::kClear, false); CHECK (p.msg == "As played" && eq (at (0, 0, 20), 0.5, 1e-3) && eq (at (0, 0, 44), 0.8, 0.02));
+    p.set (J::kShift, true); p.tap (J::kClear); p.set (J::kShift, false); CHECK (! L.lane (0).curves[0].edited());
+    p.set (J::kShift, true); touch (0, 100); touch (0, 105 + 409); touch (0, 0); p.set (J::kShift, false); CHECK (eq (at (0, 0, 4), 0.6, 0.01));                                  // SHIFT = το ένα τέταρτο
+    touch (0, 10); touch (0, 1020); touch (0, 900); touch (0, 0); CHECK (at (0, 0, 4) < 0.95f && at (0, 0, 4) > 0.8f);      // πάνω από το τέρμα δεν μαζεύει
+    p.tap (J::kRight); CHECK (p.msg == "Cutoff"); touch (7, 500); touch (7, 200); touch (7, 0); CHECK (at (0, 1, 60) < 0.25f); p.tap (J::kRight); CHECK (p.msg == "Volume"); p.tap (J::kLeft); CHECK (p.msg == "Cutoff");
+    p.tap (J::kGroupA + 1); p.draw (10000); CHECK (lit (0) == 9 && L.lane (1).curves.empty()); touch (1, 800); touch (1, 395); touch (1, 0); CHECK (L.lane (1).curves.size() == 1 && eq (at (1, 0, 12), 0.4, 0.03) && eq (at (1, 0, 40), 0.8, 1e-4));   // block χωρίς καμπύλη: ίσια στην τωρινή ένταση
+    // αλλάζει οθόνη, βγαίνει το καλώδιο: τίποτα πιασμένο
+    touch (1, 300); touch (1, 400); p.view = 0; p.draw (10000); CHECK (! L.isShaping()); touch (1, 600); touch (1, 0); p.view = 2; p.draw (10000); CHECK (p.j.keys[21] == 14);
+    p.tap (J::kAuto); touch (1, 300); touch (1, 400); p.j.disconnected(); CHECK (! L.isShaping());
+}
+
 static void t_reports()
 {
     std::printf ("reports: πολλά πλήκτρα μαζί, encoder που γυρίζει από το 15 στο 0, άσχετα reports\n");
@@ -213,7 +243,7 @@ static void t_reports()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_loops(); t_rec(); t_clear_copy(); t_step(); t_shift(); t_linear(); t_linear_edit(); t_reports();
+    t_loops(); t_rec(); t_clear_copy(); t_step(); t_shift(); t_linear(); t_linear_edit(); t_linear_curves(); t_reports();
     std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }

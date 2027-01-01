@@ -8,6 +8,7 @@
 #include <map>
 #include <utility>
 #include <vector>
+#include "LinearCurve.h"
 
 namespace flow
 {
@@ -22,7 +23,7 @@ template <typename Lane> struct LinearEdit
 
     struct Key { double t, e; uint8_t ch, note, vel, rel; };
     using State = std::map<int, Midi>;      // χειριστήριο → τελευταία τιμή
-    struct Clip { double len = 0.0; std::vector<Note> notes; std::vector<Seg> segs; std::vector<Key> keys; std::vector<Midi> ctl; State state; std::vector<double> cuts; };
+    struct Clip { double len = 0.0; std::vector<Note> notes; std::vector<Seg> segs; std::vector<Key> keys; std::vector<Midi> ctl; State state; std::vector<double> cuts; std::vector<std::pair<LinearCurve::Line, LinearCurve::Line>> curves; };
 
     //==================== MIDI ====================
     static int ctlKey (const Midi& m)       // -1 = δεν κρατά κατάσταση
@@ -127,6 +128,7 @@ template <typename Lane> struct LinearEdit
             s.s -= a; s.e -= a; s.a -= a; c.segs.push_back (std::move (s));
         }
         for (const double q : l.cuts) if (q > a + 0.01 && q < b - 0.01) c.cuts.push_back (q - a);
+        for (const auto& k : l.curves) c.curves.push_back ({ LinearCurve::part (*k.now, a, b, k.stepped), LinearCurve::part (*k.played, a, b, k.stepped) });
         return c;
     }
     // σβήνει την περιοχή και, αν δοθεί clip, βάζει αυτό στη θέση της
@@ -164,6 +166,17 @@ template <typename Lane> struct LinearEdit
         l.cuts.push_back (a); l.cuts.push_back (b);
         if (c != nullptr) for (const double q : c->cuts) l.cuts.push_back (a + q);
         std::sort (l.cuts.begin(), l.cuts.end());
+
+        // οι καμπύλες πηγαίνουν μαζί με τις νότες. Όπου σβήστηκε, ομαλό πέρασμα από το πριν στο μετά
+        for (size_t i = 0; i < l.curves.size(); ++i)
+        {
+            auto& k = l.curves[i];
+            k.change ([&] (LinearCurve::Line& line, bool first)
+            {
+                if (c == nullptr) LinearCurve::bridge (line, a, b, k.stepped);
+                else if (i < c->curves.size()) LinearCurve::put (line, a, first ? c->curves[i].first : c->curves[i].second, b - a, k.stepped);
+            });
+        }
     }
 
     //==================== τα κομμάτια μιας σειράς, όπως τα βλέπει το μάτι ====================

@@ -7,6 +7,8 @@
 //   STEP     τα 64 pads = 4 μέτρα σε 1/16 της λούπας του επιλεγμένου block · encoder = ποια νότα, πατημένος = ύψος, με SHIFT = 1/16 νωρίτερα / αργότερα
 //   Linear   σειρές 1-6 = blocks, 8 στήλες = όλο το κομμάτι, 8 μέτρα ή 8 χτύποι (πάτημα encoder) · όσο γράφει το Rec Audio τα pads μένουν λούπες
 //            pad = πήγαινε εκεί (στο άφημα) · pad + encoder = σύρσιμο · PAD MODE = μαχαιράκι · CLEAR = γόμα · DUPLICATE = αντιγραφή · κουμπιά 1-8 = όλα τα blocks
+//            AUTO = τα 8 strips είναι η καμπύλη του επιλεγμένου block, ένα ανά στήλη: σύρσιμο πάνω ή κάτω από όπου κι αν πιάσεις, SHIFT = πιο λεπτά
+//            CLEAR + strip = όπως παίχτηκε, SHIFT + CLEAR = ολόκληρη όπως παίχτηκε, σταυρός ◄ ► = ποια καμπύλη (Volume, Cutoff...)
 //            δύο pads μαζί = από το ένα ως το άλλο · SHIFT + τα δύο πρώτα pads = UNDO, REDO
 #include "Engine.h"
 
@@ -38,7 +40,7 @@ public:
     static uint8_t colour (int h, int level) { return (uint8_t) (4 + 4 * juce::jlimit (0, 15, h) + juce::jlimit (0, 3, level)); }
 
     enum Key { kSong = 0, kScene1 = 1, kStep = 9, kPadMode, kClear, kDuplicate, kUp, kLeft, kRight, kDown, kNoteRepeat, kPad1 = 18, kGroupA = 82,
-               kMst = 90, kShift = 105, kPlay, kRec, kPrev, kNext, kTempo, kGrid, kSolo, kMute, kSelect, kEncTouch, kEncPush, numKeys = 120 };
+               kMst = 90, kAuto = 99, kShift = 105, kPlay, kRec, kPrev, kNext, kTempo, kGrid, kSolo, kMute, kSelect, kEncTouch, kEncPush, numKeys = 120 };
 
     Mode mode() const
     {
@@ -48,13 +50,14 @@ public:
 
     void disconnected()      // κανένα πλήκτρο δεν μένει πατημένο
     {
-        held.fill (false); lastBits.fill (0); encLast = -1; dupBlock = -1; letGo(); zoom = 0; engine.linearWindow = {};
+        held.fill (false); lastBits.fill (0); encLast = -1; dupBlock = -1; letGo(); strip.fill (Strip()); dropCurve(); zoom = 0; engine.linearWindow = {};
     }
 
     // ένα report από τη συσκευή, μαζί με το id στο byte 0
     void report (const uint8_t* d, int len, juce::uint32 ms)
     {
-        if (d == nullptr || len < 17 || d[0] != 0x01) return;   // 0x02 = λωρίδες αφής: δεν ελέγχουν τίποτα, η ένταση μένει στα πετάλια
+        if (d != nullptr && len >= 49 && d[0] == 0x02) { now = ms; touchStrips (d + 1); return; }
+        if (d == nullptr || len < 17 || d[0] != 0x01) return;
         now = ms;
         std::array<uint8_t, 15> bits; std::copy (d + 2, d + 17, bits.begin());
         // πρώτα τα αφήματα και μετά τα πατήματα, με το CLEAR / DUPLICATE / MUTE πριν από τα pads όταν έρχονται στο ίδιο report
@@ -86,7 +89,7 @@ public:
         keys.fill (0); pads.fill (off); strips.fill (off);
         const int set = curSet(), sel = engine.selectedBlock.load();
         const Mode m = mode();
-        if (m == modeLinear) stepOn = false;
+        if (m == modeLinear) stepOn = false; else if (autoOn) { autoOn = false; dropCurve(); }
 
         for (int c = 0; c < setSize; ++c)
         {
@@ -123,7 +126,7 @@ private:
     int encLast = -1;
     juce::uint32 now = 0;
 
-    enum Led { ledSong = 0, ledStep = 1, ledCut = 2, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33, ledMute = 35 };
+    enum Led { ledSong = 0, ledStep = 1, ledAuto = 21, ledCut = 2, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33, ledMute = 35 };
     static constexpr uint8_t on = 14, full = 127;   // φωτάκια: έχει λειτουργία αλλά δεν χρησιμοποιείται τώρα = χαμηλά, χρησιμοποιείται = τέρμα
     uint8_t& key (Led l) { return keys[(size_t) l]; }
     uint8_t& pad (int r, int c) { return pads[(size_t) (8 + r * 8 + c)]; }
@@ -173,6 +176,15 @@ private:
             case kPrev: if (onSet) onSet (0); break;
             case kNext: if (onSet) onSet (1); break;
             case kEncPush: if (m == modeLinear && grab.row == none) { zoom = (zoom + 1) % 3; linRev = -1; } break;
+            case kAuto: if (m == modeLinear) { autoOn = ! autoOn; dropCurve(); if (autoOn) sayCurve(); } break;
+            case kLeft: case kRight: if (stripUse() == stripCurve) pickCurve (n == kRight ? 1 : -1); break;
+            case kClear:
+                if (m == modeLinear && held[kShift])            // CLR AUTO
+                {
+                    const int b = curveBlock();
+                    say (b >= 0 && engine.linear.healCurve (b, engine.curveOf (b), 0.0, engine.linear.length(), true) ? "As played" : "Nothing changed here");
+                }
+                break;
             case kTempo: if (m == modeLoops) engine.tapFromUi(); break;
             default: break;
         }
@@ -215,6 +227,97 @@ private:
         if (m == modeLinear) { linearTurn (d); return; }
         if (m == modeStep) { if (held[kEncPush]) pitch (d); else if (held[kShift]) nudge (d); else moveCursor (d); return; }
         if (held[kTempo]) engine.setTempo (std::round (engine.tempo.load()) + d);
+    }
+
+    //==================== strips ====================
+    // Μία ανάγνωση για όλες τις χρήσεις: σχετικό σύρσιμο, άρα τίποτα δεν πηδά εκεί που ακουμπάς. stripUse() λέει τι κουνούν τώρα
+    enum StripUse { stripNone, stripCurve };
+    struct Strip { bool on = false; int pos = 0; float moved = 0.0f; bool free = false; };   // moved: από το πιάσιμο, 1 = όλη η λωρίδα
+    std::array<Strip, 8> strip {};
+    static constexpr float stripRange = 1023.0f;
+    bool autoOn = false;
+    StripUse stripUse() const { return autoOn && mode() == modeLinear ? stripCurve : stripNone; }
+
+    void touchStrips (const uint8_t* d)          // 8 x 6 bytes, η θέση στα bytes 2-3, 0 = δεν ακουμπά
+    {
+        bool any = false, changed = false;
+        for (size_t i = 0; i < 8; ++i)
+        {
+            const int pos = d[6 * i + 2] | (d[6 * i + 3] << 8);
+            auto& s = strip[i];
+            if (pos == 0) { if (s.on) { s.on = false; stripUp ((int) i); } continue; }
+            any = true;
+            if (! s.on) { s.on = true; s.pos = pos; s.moved = 0.0f; s.free = false; stripDown ((int) i); continue; }
+            if (! s.free) { if (std::abs (pos - s.pos) < 6) continue; s.free = true; s.pos += pos > s.pos ? 5 : -5; }   // ένα ακίνητο δάχτυλο δεν τρέμει
+            if (pos == s.pos) continue;
+            const float by = (float) (pos - s.pos) / stripRange * (held[kShift] ? 0.25f : 1.0f);
+            s.pos = pos; s.moved += by; stripMove ((int) i, by); changed = true;
+        }
+        if (changed) stripsMoved();
+        if (! any) stripsFree();
+    }
+    void stripDown (int c) { if (stripUse() == stripCurve) curveDown (c); }
+    void stripMove (int c, float by) { if (stripUse() == stripCurve) curveMove (c, by); }
+    void stripUp (int) {}
+    void stripsMoved() { if (stripUse() == stripCurve && engine.linear.isShaping()) engine.linear.shapeCurve (bumps); }
+    void stripsFree() { dropCurve(); }
+
+    // η καμπύλη: κάθε δάχτυλο είναι ένας λόφος στη στήλη του, όλα μαζί ως το τελευταίο άφημα = ένα βήμα αναίρεσης
+    std::vector<LinearCurve::Bump> bumps;
+    std::array<int, 8> bumpOf {};
+    std::array<float, 8> bumpFrom {};
+    int curveBlock() const { const int b = engine.selectedBlock.load(); return active (b) && setOfBlock (b) == curSet() && engine.linear.hasContent (b, 0.0, engine.linear.length()) ? b : -1; }
+    float curveLevel (int b) const { return engine.volPos[(size_t) b].load(); }
+    float curveAt (int b, double beat) const { const auto& c = engine.linear.lane (b).curves; return c.empty() ? curveLevel (b) : c[(size_t) engine.curveOf (b)].at (beat); }
+    double partMid (int c) const { return 0.5 * (partStart (c) + juce::jmin (engine.linear.length(), partEnd (c))); }
+    void dropCurve() { if (! bumps.empty() || engine.linear.isShaping()) engine.linear.endCurve(); bumps.clear(); bumpOf.fill (-1); }
+    void sayCurve()
+    {
+        const int b = curveBlock();
+        if (b < 0) { say ("Nothing in this block"); return; }
+        const auto& c = engine.linear.lane (b).curves;
+        if (onMessage) onMessage (c.empty() ? juce::String ("Volume") : juce::String::fromUTF8 (c[(size_t) engine.curveOf (b)].name.c_str()));
+    }
+    void pickCurve (int d)
+    {
+        const int b = curveBlock();
+        if (b < 0) { sayCurve(); return; }
+        dropCurve();
+        const int n = juce::jmax (1, engine.linear.numCurves (b));
+        engine.linearCurve = (engine.curveOf (b) + d + n) % n; sayCurve();
+    }
+    void curveDown (int c)
+    {
+        scan (curSet());
+        const int b = curveBlock();
+        bumpOf[(size_t) c] = -1;
+        if (b < 0 || ! inPiece (c)) { if (b < 0) sayCurve(); return; }
+        auto& t = engine.linear;
+        if (held[kClear]) { say (t.healCurve (b, engine.curveOf (b), partStart (c), partEnd (c), true) ? "As played" : "Nothing changed here"); return; }
+        if (! t.isShaping()) { bumps.clear(); bumpOf.fill (-1); if (! t.beginCurve (b, engine.curveOf (b), curveLevel (b))) return; }
+        const auto& cs = t.lane (b).curves; const bool flat = ! cs.empty() && cs[(size_t) engine.curveOf (b)].stepped;
+        LinearCurve::Bump k; k.at = partMid (c); k.left = k.right = unit() * (flat ? 0.5 : 1.5);
+        bumpOf[(size_t) c] = (int) bumps.size(); bumpFrom[(size_t) c] = curveAt (b, k.at); bumps.push_back (k);
+    }
+    void curveMove (int c, float by)
+    {
+        const int i = bumpOf[(size_t) c];
+        if (i < 0 || i >= (int) bumps.size()) return;
+        auto& k = bumps[(size_t) i]; const float from = bumpFrom[(size_t) c];
+        k.up = juce::jlimit (-from, 1.0f - from, k.up + by);     // πέρα από την άκρη δεν μαζεύει διαδρομή
+    }
+    void renderCurve (int set)
+    {
+        for (int c = 0; c < 8; ++c) for (int j = 0; j < 11; ++j) strips[(size_t) (11 * c + j)] = off;
+        const int b = curveBlock();
+        if (b < 0) return;
+        juce::ignoreUnused (set);
+        for (int c = 0; c < 8; ++c)
+        {
+            if (! inPiece (c)) continue;
+            const int lit = juce::jlimit (1, 11, juce::roundToInt (curveAt (b, partMid (c)) * 11.0f));
+            for (int j = 0; j < lit; ++j) strips[(size_t) (11 * c + j)] = strip[(size_t) c].on ? white : colour (hueOf (b), 2);
+        }
     }
 
     //==================== λούπες ====================
@@ -510,6 +613,8 @@ private:
         key (ledDup) = held[kDuplicate] ? full : on;
         key (ledMute) = held[kMute] ? full : on;
         key (ledShift) = held[kShift] ? full : on;
+        key (ledAuto) = autoOn ? full : on;
+        if (autoOn) renderCurve (set);
         if (held[kShift]) { pad (0, 0) = engine.linear.canUndo() ? white : off; pad (0, 1) = engine.linear.canRedo() ? white : off; }
     }
 

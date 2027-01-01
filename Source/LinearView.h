@@ -14,11 +14,30 @@ public:
     LinearView (Engine& e) : engine (e) {}
 
     std::function<juce::String (int)> blockName;
-    std::function<void (int)> onSet;
+    std::function<void (int)> onSet, onSelect;
     std::function<void()> onRec;                 // Rec Audio, ό,τι και το πλήκτρο A#0
 
     // σχεδιασμένο σε 1400 × 657, όπως το Loop view
     static constexpr float laneX = 212.0f, laneW = 1148.0f, laneY = 122.0f, laneH = 70.0f, laneStep = 79.0f;
+    // το επιλεγμένο block έχει ψηλότερη σειρά: πάνω οι νότες, κάτω η καμπύλη. Όσο γράφει το Rec Audio όλες είναι ίσες
+    static constexpr float tallH = 134.0f, shortH = 60.0f, laneGap = 8.0f, curveY = 62.0f, curveH = 64.0f;
+    struct Row { float y, h; bool curve; };
+    mutable std::array<int, 4> tallSeen { -1, -1, -1, -1 }; mutable int tallWas = -1;
+    int tallRow (int set) const
+    {
+        const auto& t = engine.linear;
+        const int b = engine.selectedBlock.load();
+        if (t.revision() == tallSeen[0] && b == tallSeen[1] && set == tallSeen[2] && t.isOn() == (tallSeen[3] != 0)) return tallWas;
+        tallSeen = { t.revision(), b, set, t.isOn() ? 1 : 0 };
+        return tallWas = ! t.isOn() && t.length() > 0.0 && b >= set * setSize && b < (set + 1) * setSize && t.hasContent (b, 0.0, t.length()) ? b - set * setSize : -1;
+    }
+    Row rowAt (int c, int set) const
+    {
+        const int tall = tallRow (set);
+        if (tall < 0) return { laneY + laneStep * (float) c, laneH, false };
+        return { laneY + (shortH + laneGap) * (float) c + (c > tall ? tallH - shortH : 0.0f), c == tall ? tallH : shortH, c == tall };
+    }
+    int rowFrom (float y, int set) const { for (int c = 0; c < setSize; ++c) { const auto r = rowAt (c, set); if (y >= r.y - 0.5f * laneGap && y < r.y + r.h + 0.5f * laneGap) return c; } return -1; }
     static juce::Rectangle<float> recRect (const LoopGrid::Geo& q) { return { 40.0f * q.kx, 22.0f * q.ky, 196.0f * q.kx, 42.0f * q.ky }; }
     static int spanBars (double beats) { int s = 16; while ((double) (s * beatsPerBar) < beats && s < 1 << 14) s *= 2; return s; }
 
@@ -29,7 +48,9 @@ public:
     void poll (bool visible)
     {
         const bool was = engine.linear.isOn();
+        engine.pollKnobs();
         engine.linear.poll (engine.beatPosOut.load(), [this] (int b) { return engine.liveLoopNotes (b); });
+        if (! was && engine.linear.isOn()) engine.markKnobs();
         if (was && ! engine.linear.isOn()) ++engine.changeCount;   // τελείωσε μια λήψη: να σωθεί
         // το Play παίζει αντίγραφο της τελευταίας λήψης
         const bool have = ! engine.linear.isOn() && engine.linear.length() > 0.0;
@@ -58,16 +79,16 @@ public:
 
         // το περιεχόμενο κρατιέται σε εικόνα και ξαναζωγραφίζεται έως 10 φορές το δευτερόλεπτο (πιο αραιά σε πολύ γεμάτο κομμάτι)· η γραμμή κινείται ομαλά από πάνω
         const float k = juce::jlimit (1.0f, 3.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
-        juce::String sig; sig << set << '|' << span << '|' << area.getWidth() << 'x' << area.getHeight() << '|' << k << '|' << (take.isOn() ? 1 : 0);
+        juce::String sig; sig << set << '|' << tallRow (set) << '|' << engine.linearCurve << '|' << span << '|' << area.getWidth() << 'x' << area.getHeight() << '|' << k << '|' << (take.isOn() ? 1 : 0);
         for (int c = 0; c < setSize; ++c) { const int b = set * setSize + c; if (engine.active[(size_t) b].load() != 0) sig << '|' << b << (blockName ? blockName (b) : juce::String()); }
         const double ms = juce::Time::getMillisecondCounterHiRes();
         const bool changed = sig != seenSig || cache.isNull();
-        if (changed || ((take.isOn() || take.revision() != seenRev) && ms - seenMs >= juce::jmax (100.0, 12.0 * cost)))
+        if (changed || ((take.isOn() || take.revision() != seenRev) && ms - seenMs >= (take.isShaping() || take.isMoving() ? juce::jmax (15.0, 2.0 * cost) : juce::jmax (100.0, 12.0 * cost))))
         {
             const int w = juce::roundToInt ((float) area.getWidth() * k), h = juce::roundToInt ((float) area.getHeight() * k);
             if (cache.getWidth() != w || cache.getHeight() != h) cache = juce::Image (juce::Image::ARGB, juce::jmax (1, w), juce::jmax (1, h), true);
             else cache.clear (cache.getBounds());
-            { juce::Graphics ig (cache); ig.addTransform (juce::AffineTransform::scale (k)); content (ig, q, fs, face, light, set, span); }
+            { juce::Graphics ig (cache); ig.addTransform (juce::AffineTransform::scale (k)); content (ig, q, fs, face, light, set, span, k); }
             seenSig = sig; seenRev = take.revision(); seenMs = ms;
             cost = juce::Time::getMillisecondCounterHiRes() - ms;
         }
@@ -113,6 +134,12 @@ public:
         g.drawText ("A#0", r.withTrimmedRight (14.0f * q.kx), juce::Justification::centredRight, false);
         hot.push_back ({ r.expanded (6.0f * q.kx, 8.0f * q.ky), [this] { if (onRec) onRec(); } });
 
+        for (int c = 0; c < setSize; ++c)                 // όνομα του block: επιλογή
+            if (const int b = set * setSize + c; engine.active[(size_t) b].load() != 0)
+            {
+                const auto w = rowAt (c, set);
+                hot.push_back ({ { 34.0f * q.kx, w.y * q.ky, (laneX - 44.0f) * q.kx, (w.curve ? chipY - 2.0f : w.h) * q.ky }, [this, b] { if (onSelect) onSelect (b); } });
+            }
         if (idle) paintTools (g, q, hot); else { tool = hand; drag = Drag(); }
 
         for (int i = 0; i < numBlocks / setSize; ++i)   // 1–6 / 7–12, στην ίδια θέση με το Loop view
@@ -129,14 +156,26 @@ public:
     enum Tool { hand, knife, copier, eraser, undoKey, redoKey, numTools };
     static juce::Rectangle<float> toolRect (const LoopGrid::Geo& q, int i) { return { (444.0f + 58.0f * (float) i + (i > eraser ? 26.0f : 0.0f)) * q.kx, 20.0f * q.ky, 52.0f * q.kx, 46.0f * q.ky }; }
     // πάνω στη γραμμή χρόνου: true = το πήρε το Linear. fine = SHIFT, πιο λεπτό βήμα
-    bool mouseDown (juce::Point<float> p, juce::Rectangle<int> area, bool fine)
+    bool mouseDown (juce::Point<float> p, juce::Rectangle<int> area, bool fine, bool twice = false)
     {
         drag = Drag();
         auto& t = engine.linear;
         const auto q = LoopGrid::geo (area);
-        if (t.isOn() || t.length() <= 0.0 || p.x < laneX * q.kx || p.x > (laneX + laneW + 10.0f) * q.kx || p.y < (laneY - 36.0f) * q.ky || p.y > (laneY + 6.0f * laneStep) * q.ky) return false;
-        const int row = (int) std::floor ((p.y / q.ky - laneY) / laneStep), b = juce::jlimit (0, numBlocks / setSize - 1, engine.activeSet.load()) * setSize + row;
+        if (t.isOn() || t.length() <= 0.0 || p.x < laneX * q.kx || p.x > (laneX + laneW + 10.0f) * q.kx || p.y < (laneY - 36.0f) * q.ky || p.y > (laneY + 6.0f * laneStep) * q.ky) return chipDown (p, q);
+        const int set = juce::jlimit (0, numBlocks / setSize - 1, engine.activeSet.load()), row = rowFrom (p.y / q.ky, set), b = set * setSize + row;
         const double perPx = (double) (fitBars (t.length()) * beatsPerBar) / (double) (laneW * q.kx), at = (p.x - laneX * q.kx) * perPx;
+        if (row >= 0)
+            if (const auto w = rowAt (row, set); w.curve && p.y / q.ky >= w.y + curveY && (tool == hand || tool == eraser))
+            {
+                drag.on = true; drag.x0 = p.x; drag.y0 = p.y; drag.at = at; drag.perPx = perPx; drag.row = row; drag.block = b; drag.perY = 1.0f / (curveH * q.ky);
+                const int j = engine.curveOf (b);
+                const auto& cs = t.lane (b).curves;
+                const auto d = cs.empty() ? std::pair<double, double> (8.0, 8.0) : LinearCurve::reach (*cs[(size_t) j].now, at);
+                drag.bump = {}; drag.bump.at = juce::jlimit (0.0, t.length(), at); drag.bump.left = d.first; drag.bump.right = d.second;
+                if (twice) { t.healCurve (b, j, at - d.first, at + d.second, true); drag = Drag(); return true; }
+                drag.what = tool == eraser ? Drag::flatten : t.beginCurve (b, j, engine.volPos[(size_t) b].load()) ? Drag::bend : Drag::none;
+                return true;
+            }
         LinearTake::Part part {};
         const bool on = row >= 0 && t.partAt (b, at - 4.0 * perPx, at + 4.0 * perPx, part);
         if (tool == knife)  { if (on) t.split (b, snap (at, fine)); return true; }
@@ -148,7 +187,17 @@ public:
     void mouseDrag (juce::Point<float> p, bool fine)
     {
         if (! drag.on || drag.what == Drag::none) return;
-        if (! drag.moved && std::abs (p.x - drag.x0) < 4.0f) return;
+        const bool curve = drag.what == Drag::bend || drag.what == Drag::whole;
+        if (! drag.moved && std::abs (p.x - drag.x0) < 4.0f && ! (curve && std::abs (p.y - drag.y0) >= 3.0f)) return;
+        if (curve)
+        {
+            drag.moved = true;
+            drag.bump.up = (drag.y0 - p.y) * drag.perY * (fine ? 0.25f : 1.0f);
+            if (drag.what == Drag::bend) drag.bump.move = (p.x - drag.x0) * drag.perPx;
+            engine.linear.shapeCurve ({ drag.bump });
+            return;
+        }
+        if (drag.what == Drag::flatten) { drag.moved = true; drag.by = (p.x - drag.x0) * drag.perPx; return; }
         auto& t = engine.linear; const auto& k = drag.part;
         const double raw = (p.x - drag.x0) * drag.perPx, step = fine ? 0.25 : 1.0;
         if (drag.what == Drag::edge)
@@ -164,11 +213,27 @@ public:
         drag.moved = true;
         if (drag.what == Drag::move) t.moveTo (drag.by);
     }
+    bool mouseWheel (float d)                     // όσο κρατάς την καμπύλη: πόσο πλατιά σε ακολουθεί
+    {
+        if (! drag.on || drag.what != Drag::bend) return false;
+        const double k = std::exp ((double) juce::jlimit (-0.5f, 0.5f, d)), len = engine.linear.length();
+        drag.bump.left = juce::jlimit (0.5, juce::jmax (1.0, len), drag.bump.left * k); drag.bump.right = juce::jlimit (0.5, juce::jmax (1.0, len), drag.bump.right * k);
+        engine.linear.shapeCurve ({ drag.bump });
+        return true;
+    }
     void mouseUp()
     {
         if (! drag.on) return;
         auto& t = engine.linear; const auto d = drag; drag = Drag();
         if (t.isMoving()) t.endMove();
+        if (d.what == Drag::bend || d.what == Drag::whole) { t.endCurve(); if (! d.moved && d.what == Drag::bend) seekNear (d.at); return; }
+        if (d.what == Drag::flatten)                 // γόμα στην καμπύλη: ίσιωμα, εκεί που έσυρες ή ως τις δύο πλευρές του λόφου
+        {
+            const double a = d.moved ? juce::jmin (d.at, d.at + d.by) : d.at - d.bump.left, e = d.moved ? juce::jmax (d.at, d.at + d.by) : d.at + d.bump.right;
+            t.healCurve (d.block, engine.curveOf (d.block), a, e, false);
+            return;
+        }
+        if (! d.moved && d.row >= 0 && onSelect && d.block != engine.selectedBlock.load() && engine.active[(size_t) d.block].load() != 0) onSelect (d.block);
         if (! d.moved) { if (tool == hand) seekNear (d.at); }
         else if (d.what == Drag::copy) t.copy (d.block, d.part.s, d.part.e, d.part.s + d.by);
     }
@@ -176,7 +241,39 @@ public:
 private:
     Engine& engine;
     int tool = hand;
-    struct Drag { enum What { none, move, copy, edge }; bool on = false, moved = false, edited = false; What what = none; float x0 = 0.0f; double at = 0.0, perPx = 1.0, by = 0.0; int row = 0, block = 0; LinearTake::Part part {}; } drag;
+    struct Drag { enum What { none, move, copy, edge, bend, whole, flatten }; bool on = false, moved = false, edited = false; What what = none; float x0 = 0.0f, y0 = 0.0f, perY = 0.0f; LinearCurve::Bump bump {}; double at = 0.0, perPx = 1.0, by = 0.0; int row = 0, block = 0; LinearTake::Part part {}; } drag;
+
+    // τα ονόματα των καμπυλών κάτω από το όνομα του block, έως τρία: πάτημα = αυτή, σύρσιμο πάνω ή κάτω = ολόκληρη η καμπύλη
+    static constexpr float chipY = 46.0f, chipStep = 29.0f, chipH = 25.0f;
+    static juce::Rectangle<float> chipRect (const LoopGrid::Geo& q, float rowY, int i) { return { 40.0f * q.kx, (rowY + chipY + chipStep * (float) i) * q.ky, 156.0f * q.kx, chipH * q.ky }; }
+    int firstChip (int b) const { const int n = juce::jmax (1, engine.linear.numCurves (b)); return juce::jlimit (0, juce::jmax (0, n - 3), engine.curveOf (b) - 1); }
+    bool chipDown (juce::Point<float> p, const LoopGrid::Geo& q)
+    {
+        const int set = juce::jlimit (0, numBlocks / setSize - 1, engine.activeSet.load()), row = tallRow (set);
+        if (row < 0) return false;
+        const int b = set * setSize + row, n = juce::jmax (1, engine.linear.numCurves (b)), first = firstChip (b);
+        for (int i = 0; i < juce::jmin (3, n); ++i)
+            if (chipRect (q, rowAt (row, set).y, i).expanded (4.0f * q.kx, 2.0f * q.ky).contains (p))
+            {
+                engine.linearCurve = first + i;
+                drag.on = true; drag.x0 = p.x; drag.y0 = p.y; drag.block = b; drag.row = row; drag.perY = 1.0f / (curveH * q.ky); drag.bump = {}; drag.bump.left = drag.bump.right = 0.0;
+                drag.what = engine.linear.beginCurve (b, first + i, engine.volPos[(size_t) b].load()) ? Drag::whole : Drag::none;
+                return true;
+            }
+        return false;
+    }
+    static juce::Path curvePath (const LinearCurve& c, double from, double to, double pxStep, const std::function<float (double)>& X, float top, float room)
+    {
+        juce::Path p; bool first = true; float last = 0.0f;
+        for (double t = from; ; t += pxStep)
+        {
+            const double x = juce::jmin (t, to); const float y = top + room * (1.0f - c.at (x));
+            if (first) p.startNewSubPath (X (x), y); else { if (c.stepped && y != last) p.lineTo (X (x), last); p.lineTo (X (x), y); }
+            first = false; last = y;
+            if (t >= to) break;
+        }
+        return p;
+    }
 
     double snap (double beat, bool fine) const
     {
@@ -201,13 +298,31 @@ private:
             for (int c = 0; c < setSize; ++c)
                 if (b < 0 || b == set * setSize + c)
                 {
-                    const juce::Rectangle<float> r (X (s), (laneY + laneStep * (float) c) * q.ky, juce::jmax (4.0f, X (e) - X (s)), laneH * q.ky);
+                    const auto w = rowAt (c, set);
+                    const juce::Rectangle<float> r (X (s), w.y * q.ky, juce::jmax (4.0f, X (e) - X (s)), w.h * q.ky);
                     g.setColour (light (set * setSize + c).withAlpha (0.22f)); g.fillRoundedRectangle (r, 9.0f * q.s);
                     g.setColour (juce::Colours::white); g.drawRoundedRectangle (r.reduced (1.0f), 9.0f * q.s, 2.4f * juce::jmax (0.7f, q.s));
                 }
         };
         if (t.isMoving()) { const auto k = t.movingPart(); box (t.movingBlock(), k.s, k.e); }
         else if (drag.on && drag.moved && drag.what == Drag::copy) box (drag.block, drag.part.s + drag.by, drag.part.e + drag.by);
+        if (const int row = tallRow (set); row >= 0)
+        {
+            const int b = set * setSize + row; const auto& cs = t.lane (b).curves; const float top = (rowAt (row, set).y + curveY) * q.ky;
+            if (t.isShaping() && t.shapingBlock() == b && ! cs.empty())      // λευκό: ό,τι ακολουθεί το χέρι σου, από ποντίκι ή strips
+                for (const auto& k : t.curveBumps())
+                {
+                    const bool whole = k.left <= 0.0;
+                    const double a = whole ? 0.0 : juce::jmax (0.0, k.at - k.left), e = whole ? t.length() : juce::jmin (t.length(), k.at + k.right);
+                    g.setColour (juce::Colours::white);
+                    if (e > a) g.strokePath (curvePath (cs[(size_t) engine.curveOf (b)], a, e, beats / (laneW * q.kx), X, top, curveH * q.ky), juce::PathStrokeType (3.0f * juce::jmax (0.7f, q.s), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                }
+            if (drag.on && drag.what == Drag::flatten && drag.moved)
+            {
+                const float a = X (juce::jmin (drag.at, drag.at + drag.by)), e = X (juce::jmax (drag.at, drag.at + drag.by));
+                g.setColour (juce::Colours::white.withAlpha (0.14f)); g.fillRect (a, top, e - a, curveH * q.ky);
+            }
+        }
         const auto& w = engine.linearWindow;
         if (w.second > w.first)
         {
@@ -246,7 +361,35 @@ private:
     int seenRev = -1, pieceRev = -1, pieceTake = -1;
     double seenMs = 0.0, cost = 0.0, seconds = 0.0;
 
-    void content (juce::Graphics& g, const LoopGrid::Geo& q, float fs, juce::Typeface::Ptr face, juce::Colour (*light) (int), int set, int span)
+    // ψηλή σειρά: η επιλεγμένη καμπύλη και τα ονόματα
+    void curves (juce::Graphics& g, const LoopGrid::Geo& q, float fs, juce::Typeface::Ptr face, juce::Rectangle<float> full, const Row& row, int b, juce::Colour col, const std::function<float (double)>& absX, double org, double beats, float k)
+    {
+        const auto& t = engine.linear; const auto& cs = t.lane (b).curves;
+        const double len = juce::jmin (beats, t.length()), px = beats / (double) (laneW * q.kx * k);
+        const std::function<float (double)> X = [&] (double beat) { return absX (org + beat); };
+        const float lw = 2.4f * juce::jmax (0.7f, q.s);
+        const juce::PathStrokeType pen (lw, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+        if (! row.curve) return;
+        const int sel = engine.curveOf (b), n = juce::jmax (1, (int) cs.size()), first = firstChip (b);
+        LinearCurve flat; flat.name = "Volume"; flat.now = flat.played = std::make_shared<const LinearCurve::Line> (2, engine.volPos[(size_t) b].load());
+        const LinearCurve& c = cs.empty() ? flat : cs[(size_t) sel];
+        const float top = full.getY() + curveY * q.ky, room = curveH * q.ky, bottom = top + room;
+        g.setColour (juce::Colour (0xff262220).withAlpha (0.55f)); g.fillRect (full.getX(), top - 3.0f * q.ky, full.getWidth(), 1.5f * juce::jmax (0.7f, q.s));
+        if (c.edited()) { LinearCurve was = c; was.now = was.played; g.setColour (col.withAlpha (0.33f)); g.strokePath (curvePath (was, 0.0, len, px, X, top, room), juce::PathStrokeType (1.5f * juce::jmax (0.7f, q.s))); }
+        auto p = curvePath (c, 0.0, len, px, X, top, room);
+        { auto fill = p; fill.lineTo (X (len), bottom); fill.lineTo (X (0.0), bottom); fill.closeSubPath(); g.setColour (col.withAlpha (0.15f)); g.fillPath (fill); }
+        g.setColour (cs.empty() ? col.withAlpha (0.5f) : col); g.strokePath (p, pen);
+
+        for (int i = 0; i < juce::jmin (3, n); ++i)
+        {
+            const auto r = chipRect (q, row.y, i); const bool on = first + i == sel;
+            g.setColour (on ? juce::Colour (0xfff3f4f6) : juce::Colour (0xff3a332e)); g.fillRoundedRectangle (r, 7.0f * q.s);
+            g.setColour (on ? juce::Colour (0xff262220) : juce::Colour (0xffd9d2ca)); g.setFont (hobby::makeFont (face, 16.0f * fs));
+            g.drawText (cs.empty() ? juce::String ("Volume") : juce::String::fromUTF8 (cs[(size_t) (first + i)].name.c_str()), r.reduced (10.0f * q.kx, 0.0f), juce::Justification::centredLeft, true);
+        }
+    }
+
+    void content (juce::Graphics& g, const LoopGrid::Geo& q, float fs, juce::Typeface::Ptr face, juce::Colour (*light) (int), int set, int span, float k)
     {
         const auto& take = engine.linear;
         const juce::Colour dark (0xff262220), base (0xff2d2926), white (0xfff3f4f6), dim (0xff968e86), faint (0xff5a514a);
@@ -270,12 +413,13 @@ private:
             const int b = set * setSize + c;
             const bool act = engine.active[(size_t) b].load() != 0;
             const juce::Colour col = light (b);
-            const juce::Rectangle<float> lane (laneX * q.kx, (laneY + laneStep * (float) c) * q.ky, laneW * q.kx, laneH * q.ky);
+            const auto row = rowAt (c, set);
+            const juce::Rectangle<float> full (laneX * q.kx, row.y * q.ky, laneW * q.kx, row.h * q.ky), lane = row.curve ? full.withHeight ((curveY - 4.0f) * q.ky) : full;
             const float cr = 9.0f * q.s;
-            g.setColour (base.withAlpha (0.75f)); g.fillRoundedRectangle (lane, cr);
+            g.setColour (base.withAlpha (0.75f)); g.fillRoundedRectangle (full, cr);
 
             const float d = 30.0f * fs;
-            const juce::Rectangle<float> dot (40.0f * q.kx, lane.getCentreY() - d * 0.5f, d, d);
+            const juce::Rectangle<float> dot (40.0f * q.kx, (row.curve ? full.getY() + 21.0f * q.ky : lane.getCentreY()) - d * 0.5f, d, d);
             g.setColour (act ? col : base.brighter (0.1f)); g.fillEllipse (dot);
             g.setColour (act ? dark : faint); g.setFont (hobby::makeFont (face, 18.0f * fs).boldened());
             g.drawText (juce::String (b + 1), dot, juce::Justification::centred, false);
@@ -286,6 +430,7 @@ private:
             }
 
             const auto& l = take.lane (b);
+            if (! take.isOn()) curves (g, q, fs, face, full, row, b, col, X, org, beats, k);
             int lo = 127, hi = 0;                         // κοινό ύψος για ελεύθερες νότες και λούπες του block, τουλάχιστον μία οκτάβα
             for (const auto& n : l.notes) { lo = juce::jmin (lo, n.note); hi = juce::jmax (hi, n.note); }
             for (const auto& s : l.segs) for (const auto& n : s.notes) { lo = juce::jmin (lo, n.note); hi = juce::jmax (hi, n.note); }

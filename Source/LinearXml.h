@@ -3,6 +3,7 @@
 #include <memory>
 #include <juce_core/juce_core.h>
 #include "LinearTake.h"
+#include <cstring>
 
 namespace flow
 {
@@ -34,6 +35,26 @@ inline std::vector<LinearTake::Midi> linearMidiFromText (const juce::String& tex
     return v;
 }
 
+// καμπύλη: 16 bit ανά τιμή, συμπιεσμένη
+inline juce::String linearLineToText (const LinearCurve::Line& l)
+{
+    juce::MemoryOutputStream raw;
+    { juce::GZIPCompressorOutputStream z (raw); short p = 0; for (const float v : l) { const auto q = (short) juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * 32000.0f); z.writeShort ((short) (q - p)); p = q; } }
+    return juce::Base64::toBase64 (raw.getData(), raw.getDataSize());
+}
+inline std::shared_ptr<const LinearCurve::Line> linearLineFromText (const juce::String& text, double length)
+{
+    juce::MemoryOutputStream raw;
+    if (! juce::Base64::convertFromBase64 (raw, text.trim())) return nullptr;
+    juce::MemoryInputStream in (raw.getData(), raw.getDataSize(), false); juce::GZIPDecompressorInputStream z (in);
+    const size_t n = LinearCurve::count (length); auto l = std::make_shared<LinearCurve::Line>(); l->reserve (n);
+    unsigned char q[2]; int p = 0;
+    while (l->size() < n && z.read (q, 2) == 2) { p += (short) (q[0] | q[1] << 8); l->push_back (juce::jlimit (0.0f, 1.0f, (float) p / 32000.0f)); }
+    if (l->empty()) return nullptr;
+    l->resize (n, l->back());
+    return l;
+}
+
 // cache: το έτοιμο στοιχείο, ξαναγράφεται μόνο όταν αλλάζει η λήψη (η αυτόματη αποθήκευση περνά συχνά από εδώ)
 struct LinearXmlCache { int rev = -1; std::unique_ptr<juce::XmlElement> xml; };
 inline void linearToXml (const LinearTake& take, juce::XmlElement& root, LinearXmlCache* cache = nullptr)
@@ -53,7 +74,7 @@ inline void linearToXml (const LinearTake& take, juce::XmlElement& root, LinearX
     for (int b = 0; b < LinearTake::kBlocks; ++b)
     {
         const auto& l = d.lanes[(size_t) b];
-        if (l.notes.empty() && l.segs.empty() && l.midi.empty() && l.cuts.empty()) continue;
+        if (l.notes.empty() && l.segs.empty() && l.midi.empty() && l.cuts.empty() && l.curves.empty()) continue;
         auto* lx = x->createNewChildElement ("Lane");
         lx->setAttribute ("b", b);
         juce::StringArray t;
@@ -70,6 +91,15 @@ inline void linearToXml (const LinearTake& take, juce::XmlElement& root, LinearX
             t.clear();
             for (const auto& n : s.notes) t.add (juce::String (n.t, 3) + ":" + juce::String (n.d, 3) + ":" + juce::String (n.note));
             sx->addTextElement (t.joinIntoString (" "));
+        }
+        for (const auto& c : l.curves)
+        {
+            auto* cx = lx->createNewChildElement ("Curve");
+            cx->setAttribute ("slot", c.slot); cx->setAttribute ("index", c.index); cx->setAttribute ("id", juce::String::fromUTF8 (c.id.c_str())); cx->setAttribute ("name", juce::String::fromUTF8 (c.name.c_str()));
+            if (! c.owner.empty()) cx->setAttribute ("plugin", juce::String::fromUTF8 (c.owner.c_str()));
+            if (c.stepped) cx->setAttribute ("steps", 1);
+            cx->createNewChildElement ("Played")->addTextElement (linearLineToText (*c.played));
+            if (c.edited()) cx->createNewChildElement ("Now")->addTextElement (linearLineToText (*c.now));
         }
         if (! l.midi.empty()) lx->createNewChildElement ("Midi")->addTextElement (linearMidiToText (l.midi));
     }
@@ -117,6 +147,15 @@ inline void linearFromXml (LinearTake& take, const juce::XmlElement& root, MapFn
                 if (! (s.L > 0.01) || ! (s.e > s.s) || ! std::isfinite (s.a)) continue;
                 triples (sx->getAllSubText(), 512, [&] (double t, double len, int note) { s.notes.push_back ({ (float) t, (float) len, note }); });
                 l.segs.push_back (std::move (s));
+            }
+            for (auto* cx : lx->getChildWithTagNameIterator ("Curve"))
+            {
+                LinearCurve c; c.slot = cx->getIntAttribute ("slot", -1); c.index = cx->getIntAttribute ("index"); c.id = cx->getStringAttribute ("id").toStdString(); c.name = cx->getStringAttribute ("name").toStdString();
+                c.owner = cx->getStringAttribute ("plugin").toStdString();
+                c.stepped = cx->getIntAttribute ("steps", 0) != 0;
+                if (auto* q = cx->getChildByName ("Played")) c.played = linearLineFromText (q->getAllSubText(), d.length);
+                c.now = c.played; if (auto* q = cx->getChildByName ("Now")) if (auto z = linearLineFromText (q->getAllSubText(), d.length)) c.now = z;
+                if (c.now != nullptr && c.played != nullptr && l.curves.size() < 24 && (c.slot >= 0 || l.curves.empty())) l.curves.push_back (std::move (c));
             }
             if (auto* m = lx->getChildByName ("Midi")) l.midi = linearMidiFromText (m->getAllSubText());
         }

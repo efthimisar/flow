@@ -128,6 +128,7 @@ public:
         loopsView.grid.onSet = [this] (int i) { if (i != engine.activeSet.load()) { engine.activeSet = i; ++engine.setChangeCount; saveNow(); } };
         loopsView.linear.blockName = loopsView.grid.blockName;
         loopsView.linear.onSet = loopsView.grid.onSet;
+        loopsView.linear.onSelect = [this] (int b) { selectBlock (b); };
         loopsView.linear.onRec = [this] { engine.recorder.pressButton(); };
         undoTile.onClick = [this] { if (learnClick (flow::ctlUndo)) return; if (isActive (selected)) engine.pressUndo (selected); };
         stopTile.onClick = [this] { if (learnClick (flow::ctlStop)) return; if (isActive (selected)) engine.pressStop (selected); };

@@ -615,6 +615,7 @@ public:
     void setSetItems (std::vector<SetItem> s) { setItems = std::move (s); if (menuOpen) repaint(); }
     void mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& wd) override
     {
+        if (view == viewLinear && linear.mouseWheel (wd.deltaY)) { repaint(); return; }
         if (! menuOpen && ! orbMode && view == viewPerformance && ! list.isVisible() && std::abs (wd.deltaY) > 0.0f)
         {
             const int c = orbRingAt (e.position);
@@ -1921,7 +1922,7 @@ public:
         }
         for (auto& h : hot)
             if (h.first.contains (e.position)) { auto fn = h.second; fn(); repaint(); return; }
-        if (view == viewLinear) { linear.mouseDown (e.position, getLocalBounds(), e.mods.isShiftDown()); repaint(); return; }
+        if (view == viewLinear) { linear.mouseDown (e.position, getLocalBounds(), e.mods.isShiftDown(), e.getNumberOfClicks() == 2); repaint(); return; }
         if (view != viewPerformance) return;
         // δαχτυλίδια γύρω από τον orb: πάτημα = επιλογή ring (σχέδιο με scroll, ταχύτητα με Shift+scroll)
         { const int rc = orbRingAt (e.position); if (rc >= 0) { if (onOrbRing) onOrbRing (rc); repaint (orbRect()); return; } }
