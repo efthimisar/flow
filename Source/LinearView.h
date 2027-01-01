@@ -36,7 +36,11 @@ public:
         if (! engine.linear.isOn() && pieceRev != engine.linear.revision())
         {
             pieceRev = engine.linear.revision();
-            engine.setPiece (have ? std::make_shared<const LinearTake::Data> (engine.linear.snapshot()) : nullptr, engine.linear.barOffset());
+            auto d = have ? std::make_shared<const LinearTake::Data> (engine.linear.snapshot()) : nullptr;
+            const uint32_t changedBlocks = engine.linear.takeDirty();
+            if (have && pieceTake == engine.linear.takeId()) { engine.editPiece (std::move (d), changedBlocks); ++engine.changeCount; }   // διόρθωση: συνεχίζει να παίζει, και να σωθεί
+            else engine.setPiece (std::move (d), engine.linear.barOffset());
+            pieceTake = engine.linear.takeId();
         }
         engine.pieceView = visible && have ? 1 : 0;
         const auto st = engine.recorder.getState();
@@ -134,7 +138,7 @@ private:
     Engine& engine;
     juce::Image cache;
     juce::String seenSig;
-    int seenRev = -1, pieceRev = -1;
+    int seenRev = -1, pieceRev = -1, pieceTake = -1;
     double seenMs = 0.0, cost = 0.0, seconds = 0.0;
 
     void content (juce::Graphics& g, const LoopGrid::Geo& q, float fs, juce::Typeface::Ptr face, juce::Colour (*light) (int), int set, int span)

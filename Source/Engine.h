@@ -1542,6 +1542,12 @@ namespace flow
             pieceBarOff = barOffset;
             std::swap (piece.score, d);              // το παλιό σβήνεται έξω από το thread ήχου, μαζί με το d
         }
+        void editPiece (std::shared_ptr<const LinearTake::Data> d, uint32_t blocksChanged)    // message thread: διόρθωση, η θέση και το Play μένουν
+        {
+            const juce::ScopedLock sl (lock);
+            std::swap (piece.score, d);
+            piece.replaced (blocksChanged); piecePos = piece.pos;
+        }
         void pieceProcess()
         {
             const double sk = pieceSeek.exchange (-1.0);

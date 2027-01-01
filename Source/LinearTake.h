@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <utility>
 #include <vector>
+#include "LinearEdit.h"
 
 namespace flow
 {
@@ -32,10 +33,13 @@ public:
     struct Tempo { double t, bpm; };
     struct Run { double t; bool on; };                         // το Play/Stop όλων, όπως το είδαν τα plugins: τα δικά τους sequencers δεν περνούν από το Midi
     static constexpr size_t kMaxMidi = 200000;                 // ανά block
-    struct Lane { std::vector<Note> notes; std::vector<Seg> segs; std::vector<Midi> midi; };
+    struct Lane { std::vector<Note> notes; std::vector<Seg> segs; std::vector<Midi> midi; std::vector<double> cuts; };   // cuts: όπου πέρασε το μαχαιράκι, beats από την αρχή
+    using Edit = LinearEdit<Lane>;
+    using Part = typename Edit::Part;
     // μια λήψη έξω από το ρολόι: χρόνοι από το 0, τίποτα ανοιχτό (αποθήκευση στο set)
     // clock = το beat του ρολογιού στην αρχή της λήψης: ένα sequencer μετράει τη θέση του από εκεί
-    struct Data { double length = 0.0, clock = 0.0; std::vector<Tempo> tempo; std::vector<Run> runs; std::array<Lane, kBlocks> lanes; };
+    // bar = πού πέφτει η πρώτη γραμμή μέτρου, κρατημένη από την πρώτη διόρθωση (-1 = την ορίζουν οι λούπες)
+    struct Data { double length = 0.0, clock = 0.0, bar = -1.0; std::vector<Tempo> tempo; std::vector<Run> runs; std::array<Lane, kBlocks> lanes; };
     // κατάσταση της λούπας ενός block στο τέλος κάθε buffer. kind: 0 δεν ακούγεται, 1 γράφεται, 2 παίζει
     struct State { int kind = 0; double a = 0.0, L = 0.0; int key = 0; };
 
@@ -126,7 +130,7 @@ public:
     {
         Data d; d.length = std::max (0.0, end - origin); d.lanes = lanes;
         for (const auto& q : tempo) d.tempo.push_back ({ std::max (0.0, q.t - origin), q.bpm });
-        d.clock = clockAtStart(); for (const auto& q : runs) d.runs.push_back ({ std::max (0.0, q.t - origin), q.on });
+        d.bar = bar; d.clock = clockAtStart(); for (const auto& q : runs) d.runs.push_back ({ std::max (0.0, q.t - origin), q.on });
         for (auto& l : d.lanes)
         {
             if (! l.segs.empty() && l.segs.back().open && l.segs.back().rec) l.segs.pop_back();
@@ -140,7 +144,7 @@ public:
     bool restore (Data d)
     {
         if (on) return false;
-        lanes = std::move (d.lanes); tempo = std::move (d.tempo); runs = std::move (d.runs); clock0 = d.clock; origin = 0.0; end = std::max (0.0, d.length); ++rev;
+        lanes = std::move (d.lanes); tempo = std::move (d.tempo); runs = std::move (d.runs); clock0 = d.clock; bar = d.bar; origin = 0.0; end = std::max (0.0, d.length); ++rev; fresh();
         return true;
     }
     void clear() { if (! on) restore ({}); }
@@ -149,13 +153,14 @@ public:
     {
         std::array<Lane, kBlocks> n;
         for (size_t i = 0; i < lanes.size(); ++i) n[(size_t) dest[i]] = std::move (lanes[i]);
-        lanes = std::move (n); ++rev;
+        lanes = std::move (n); ++rev; fresh();
     }
     const Lane& lane (int b) const { return lanes[(size_t) b]; }
     int droppedEvents() const { return dropped.load(); }
     // πού πέφτουν τα μέτρα: beats από την αρχή της λήψης ως την πρώτη γραμμή μέτρου των λουπών (0 όσο δεν υπάρχει λούπα)
     double barOffset() const
     {
+        if (bar >= 0.0) return bar;
         const Seg* f = nullptr;
         for (const auto& l : lanes) for (const auto& s : l.segs) if (! s.rec && (f == nullptr || s.s < f->s)) f = &s;
         if (f == nullptr) return 0.0;
@@ -163,7 +168,165 @@ public:
         return p > 3.98 || p < 0.02 ? 0.0 : p;
     }
 
+    //==================== διορθώσεις (message thread) ====================
+    // Χρόνοι σε beats από την αρχή του κομματιού. b = block, ή all για όλα μαζί. false = δεν άλλαξε τίποτα (και όσο γράφει το Rec Audio).
+    // Κάθε κλήση που πετυχαίνει είναι ένα βήμα αναίρεσης. Ένα σύρσιμο (beginMove, moveTo..., endMove) είναι ένα βήμα όλο μαζί.
+    static constexpr int all = -1;
+    std::vector<Part> parts (int b) const
+    {
+        if (on || b < 0 || b >= kBlocks) return {};
+        return Edit::parts (lanes[(size_t) b], length(), barOffset());
+    }
+    // το κομμάτι που πιάνει μεγαλύτερο μέρος του [from, to)· ένα pad είναι συνήθως ένα μέτρο
+    bool partAt (int b, double from, double to, Part& p) const
+    {
+        double best = 1.0e-6;
+        for (const auto& q : parts (b)) if (const double o = std::min (to, q.e) - std::max (from, q.s); o > best) { best = o; p = q; }
+        return best > 1.0e-6;
+    }
+    bool hasContent (int b, double from, double to) const
+    {
+        for (int i = b < 0 ? 0 : b; i < (b < 0 ? kBlocks : b + 1); ++i) { Part p; if (partAt (i, from, to, p)) return true; }
+        return false;
+    }
+    bool split (int b, double at)
+    {
+        if (at < 0.05 || at > length() - 0.05) return false;
+        return edit (b, [&] (Lane& l, int i)
+        {
+            bool in = false; for (const auto& p : parts (i)) in |= at > p.s + 0.05 && at < p.e - 0.05;
+            if (! in) return false;
+            l.cuts.insert (std::upper_bound (l.cuts.begin(), l.cuts.end(), at), at);
+            return true;
+        });
+    }
+    bool erase (int b, double from, double to)
+    {
+        from = std::max (0.0, from); to = std::min (length(), to);
+        if (to - from < 0.05) return false;
+        return edit (b, [&] (Lane& l, int i) { if (! hasContent (i, from, to)) return false; Edit::put (l, from, to, nullptr, length()); return true; });
+    }
+    // ό,τι υπήρχε στον προορισμό αντικαθίσταται. Αν περισσεύει στο τέλος, το κομμάτι μεγαλώνει
+    bool copy (int b, double from, double to, double dest)
+    {
+        from = std::max (0.0, from); to = std::min (length(), to); dest = std::max (0.0, dest);
+        if (to - from < 0.05 || std::abs (dest - from) < 0.01 || dest + to - from > kMaxBeats) return false;
+        const double was = length(), now = std::max (was, dest + to - from);
+        if (b != all && ! hasContent (b, from, to)) return false;
+        return edit (b, [&] (Lane& l, int i)
+        {
+            if (! hasContent (i, from, to) && ! hasContent (i, dest, dest + to - from)) return false;
+            auto c = Edit::cut (l, from, to, was); for (auto& s : c.segs) s.first = false;
+            Edit::put (l, dest, dest + to - from, &c, was); return true;
+        }, now);
+    }
+    // η λούπα [from, to) φτάνει ως το newTo: επαναλαμβάνεται, ή κόβεται αν είναι πιο κοντά
+    bool setLoopEnd (int b, double from, double to, double newTo)
+    {
+        if (b < 0 || b >= kBlocks || on || newTo - from < 0.25 || newTo > kMaxBeats) return false;
+        if (newTo < to) return erase (b, newTo, to);
+        double L = 0.0; for (const auto& s : lanes[(size_t) b].segs) if (s.s - origin < to - 0.02 && s.e - origin > to - 0.05) L = s.L;
+        L = std::min (L, to - from);
+        if (L < 0.05 || newTo - to < 0.05) return false;
+        const double was = length();
+        return edit (b, [&] (Lane& l, int)
+        {
+            for (double t = to; t < newTo - 0.05; t += L)
+            {
+                const double n = std::min (L, newTo - t), len = std::max (was, t);
+                auto c = Edit::cut (l, t - L, t - L + n, len); for (auto& s : c.segs) s.first = false; c.cuts.clear();
+                Edit::put (l, t, t + n, &c, len);
+                l.cuts.erase (std::remove_if (l.cuts.begin(), l.cuts.end(), [t] (double q) { return std::abs (q - t) < 0.01; }), l.cuts.end());
+            }
+            return true;
+        }, std::max (was, newTo));
+    }
+    // σύρσιμο: το [from, to) πηγαίνει delta beats πιο πέρα από εκεί που ξεκίνησε
+    bool beginMove (int b, double from, double to)
+    {
+        endMove();
+        from = std::max (0.0, from); to = std::min (length(), to);
+        if (on || to - from < 0.05 || ! hasContent (b, from, to)) return false;
+        moving = true; moved = false; mvB = b; mvFrom = from; mvTo = to; mvBy = 0.0;
+        return true;
+    }
+    bool moveTo (double delta)
+    {
+        if (! moving || on) return false;
+        delta = std::max (-mvFrom, std::min (kMaxBeats - mvTo, delta));
+        if (std::abs (delta - mvBy) < 1.0e-6) return false;
+        if (moved) { undo (false); moved = false; }
+        mvBy = delta;
+        if (std::abs (delta) < 0.01) { mvBy = 0.0; return true; }
+        const double was = length();
+        moved = edit (mvB, [&] (Lane& l, int i)
+        {
+            if (! hasContent (i, mvFrom, mvTo)) return false;
+            const auto c = Edit::cut (l, mvFrom, mvTo, was);
+            Edit::put (l, mvFrom, mvTo, nullptr, was);
+            Edit::put (l, mvFrom + mvBy, mvTo + mvBy, &c, was); return true;
+        }, std::max (was, mvTo + mvBy));
+        return moved;
+    }
+    void endMove() { moving = moved = false; }
+    bool isMoving() const { return moving; }
+    Part movingPart() const { return { mvFrom + mvBy, mvTo + mvBy, false }; }
+    int movingBlock() const { return mvB; }
+
+    bool canUndo() const { return ! on && ! past.empty(); }
+    bool canRedo() const { return ! on && ! next.empty(); }
+    bool undo() { endMove(); return undo (true); }
+    bool redo() { endMove(); return canRedo() && swapStep (next, past); }
+
+    int takeId() const { return id; }                     // αλλάζει όταν έρχεται άλλο κομμάτι, όχι με μια διόρθωση
+    uint32_t takeDirty() { return std::exchange (dirty, 0u); }   // blocks που άλλαξαν από διόρθωση από την προηγούμενη φορά
+
 private:
+    static constexpr double kMaxBeats = 20000.0;
+    static constexpr size_t kMaxUndo = 64;
+    struct Step { std::vector<std::pair<int, Lane>> lanes; double end = 0.0; };
+    std::vector<Step> past, next;
+    bool moving = false, moved = false; int mvB = 0; double mvFrom = 0.0, mvTo = 0.0, mvBy = 0.0;
+    int id = 0; uint32_t dirty = 0;
+    void fresh() { past.clear(); next.clear(); moving = moved = false; dirty = 0; ++id; }
+    void settleOrigin()   // μετά την εγγραφή οι χρόνοι είναι του ρολογιού: από την πρώτη διόρθωση μετρούν από το 0
+    {
+        if (bar >= 0.0 && origin == 0.0) return;
+        auto d = snapshot(); d.bar = barOffset();
+        lanes = std::move (d.lanes); tempo = std::move (d.tempo); runs = std::move (d.runs); clock0 = d.clock; bar = d.bar; origin = 0.0; end = d.length;
+    }
+    template <typename Fn> bool edit (int b, Fn&& fn, double newEnd = -1.0)
+    {
+        if (on || b >= kBlocks || length() <= 0.0) return false;
+        settleOrigin();
+        Step st; st.end = end;
+        for (int i = b < 0 ? 0 : b; i < (b < 0 ? kBlocks : b + 1); ++i)
+        {
+            Lane l = lanes[(size_t) i];
+            if (! fn (l, i)) continue;
+            st.lanes.push_back ({ i, std::move (l) });
+        }
+        if (st.lanes.empty()) return false;
+        for (auto& x : st.lanes) { std::swap (lanes[(size_t) x.first], x.second); dirty |= 1u << x.first; }
+        if (newEnd > end) end = newEnd;
+        past.push_back (std::move (st)); if (past.size() > kMaxUndo) past.erase (past.begin());
+        next.clear(); ++rev;
+        return true;
+    }
+    bool undo (bool keep)
+    {
+        if (! canUndo()) return false;
+        swapStep (past, next); if (! keep) next.pop_back();
+        return true;
+    }
+    bool swapStep (std::vector<Step>& from, std::vector<Step>& to)
+    {
+        Step s = std::move (from.back()); from.pop_back();
+        for (auto& x : s.lanes) { std::swap (lanes[(size_t) x.first], x.second); dirty |= 1u << x.first; }
+        std::swap (end, s.end); to.push_back (std::move (s)); ++rev;
+        return true;
+    }
+
     enum : uint8_t { evStart, evStop, evShift, evOn, evOff, evLoop, evMidi, evTempo, evRun };
     struct Ev { uint8_t type, b, n, pad; double beat, x, y; };
     std::vector<Ev> ring;
@@ -180,7 +343,7 @@ private:
     std::array<Lane, kBlocks> lanes;
     std::vector<Tempo> tempo;
     std::vector<Run> runs;
-    double clock0 = 0.0, origin = 0.0, end = 0.0;
+    double clock0 = 0.0, origin = 0.0, end = 0.0, bar = -1.0;
     bool on = false;
     int rev = 0;
 
@@ -212,7 +375,8 @@ private:
             {
                 origin = e.beat - e.x; end = e.beat; on = true;
                 for (auto& x : lanes) { x.segs.clear(); x.notes.clear(); x.midi.clear(); }
-                tempo.clear(); runs.clear(); clock0 = 0.0;
+                for (auto& x : lanes) x.cuts.clear();
+                tempo.clear(); runs.clear(); clock0 = 0.0; bar = -1.0; fresh();
                 if (e.x > 0.0)   // αυτόματο Rec Audio: η νότα που το ξεκίνησε παίχτηκε λίγο πριν
                     for (const auto& p : pre) if (p.n.t >= origin) lanes[(size_t) p.b].notes.push_back (p.n);
                 if (e.x > 0.0) for (const auto& p : preMidi) if (p.second.t >= origin) lanes[p.first].midi.push_back (p.second);

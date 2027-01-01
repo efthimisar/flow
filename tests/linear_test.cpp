@@ -3,6 +3,7 @@
 #include "engine_tests.cpp"
 #undef main
 #include "../Source/LinearXml.h"
+#include "../Source/LinearView.h"
 
 static const double BPS = 256.0 / 48000.0 * 2.0;   // beats ανά buffer στα 120 bpm
 static double now (Rig& r) { return r.e.beatPosOut.load(); }
@@ -230,10 +231,108 @@ static void t_play()
     CHECK (tp[1]->got.size() >= 2 && r.e.loopsStopped.load() == 0 && r.e.loopStoppedOut[0].load() != 0);
 }
 
+// ---- διορθώσεις
+static LinearTake::Data piece()   // block 0: κρατημένη συγχορδία και πετάλι · block 1: λούπα 4 beats από το 8 ως το 24 · 32 beats
+{
+    LinearTake::Data d; d.length = 32; d.tempo.push_back ({ 0, 120 }); d.runs.push_back ({ 0, true });
+    auto note = [] (LinearTake::Lane& l, double t, double e, int n, bool view) { l.midi.push_back ({ t, 0x90, (uint8_t) n, 100 }); l.midi.push_back ({ e, 0x80, (uint8_t) n, 0 }); if (view) l.notes.push_back ({ t, e, n, false }); };
+    auto& a = d.lanes[0]; note (a, 0, 1, 60, true); note (a, 3.95, 15.9, 62, true); note (a, 16, 17, 64, true); note (a, 24, 25, 65, true);
+    a.midi.push_back ({ 3.0, 0xb0, 64, 127 }); a.midi.push_back ({ 18.0, 0xb0, 64, 0 }); a.midi.push_back ({ 9.0, 0xe0, 0, 90 }); a.midi.push_back ({ 10.0, 0xe0, 0, 64 });
+    auto& b = d.lanes[1]; LinearTake::Seg s; s.s = s.a = 8; s.e = 24; s.L = 4; s.first = true; s.open = false; for (int i = 0; i < 4; ++i) s.notes.push_back ({ (float) i, 0.5f, 70 + i }); b.segs.push_back (s);
+    for (int i = 0; i < 16; ++i) note (b, 8 + i, 8.5 + i, 70 + i % 4, false);
+    for (auto& l : d.lanes) std::stable_sort (l.midi.begin(), l.midi.end(), [] (auto& x, auto& y) { return x.t < y.t; });
+    return d;
+}
+static bool sane (const LinearTake& t)   // σε χρονική σειρά, καμία νότα κολλημένη ή σβησμένη δύο φορές
+{
+    for (int b = 0; b < LinearTake::kBlocks; ++b)
+    {
+        std::array<int, 128> h {}; double last = -1;
+        for (const auto& m : t.lane (b).midi) { if (m.t < last - 1e-9 || m.t < 0) return false; last = m.t; if ((m.b0 & 0xf0) == 0x90 && ++h[m.b1] > 1) return false; if ((m.b0 & 0xf0) == 0x80 && --h[m.b1] < 0) return false; }
+        for (int k : h) if (k != 0) return false;
+    }
+    return true;
+}
+static std::vector<double> ons (const LinearTake& t, int b, int n) { std::vector<double> v; for (const auto& m : t.lane (b).midi) if ((m.b0 & 0xf0) == 0x90 && m.b1 == n) v.push_back (m.t); return v; }
+static std::vector<double> offs (const LinearTake& t, int b, int n) { std::vector<double> v; for (const auto& m : t.lane (b).midi) if ((m.b0 & 0xf0) == 0x80 && m.b1 == n) v.push_back (m.t); return v; }
+static int ctlAt (const LinearTake& t, int b, double at, int st, int num, int def) { for (const auto& m : t.lane (b).midi) if (m.t <= at + 1e-9 && (m.b0 & 0xf0) == st && (st == 0xe0 || m.b1 == num)) def = m.b2; return def; }
+static bool sameData (const LinearTake::Data& a, const LinearTake::Data& b)
+{
+    if (a.length != b.length) return false;
+    for (size_t i = 0; i < a.lanes.size(); ++i)
+    {
+        const auto& x = a.lanes[i]; const auto& y = b.lanes[i];
+        if (x.midi.size() != y.midi.size() || x.notes.size() != y.notes.size() || x.segs.size() != y.segs.size() || x.cuts != y.cuts) return false;
+        for (size_t k = 0; k < x.midi.size(); ++k) if (x.midi[k].t != y.midi[k].t || x.midi[k].b0 != y.midi[k].b0 || x.midi[k].b1 != y.midi[k].b1 || x.midi[k].b2 != y.midi[k].b2) return false;
+        for (size_t k = 0; k < x.segs.size(); ++k) if (x.segs[k].s != y.segs[k].s || x.segs[k].e != y.segs[k].e || x.segs[k].a != y.segs[k].a) return false;
+    }
+    return true;
+}
+static void t_edit()
+{
+    std::printf ("Διορθώσεις: γόμα, αντιγραφή, μαχαιράκι, σύρσιμο, αναίρεση\n");
+    LinearTake t; t.restore (piece()); const auto base = t.snapshot(); CHECK (sane (t) && ! t.canUndo() && ! t.undo());
+    // γόμα στη μέση κρατημένης νότας: μένει το πριν και το μετά, το πετάλι σηκώνεται και ξαναπατιέται
+    CHECK (t.erase (0, 8, 12) && sane (t));
+    CHECK (ons (t, 0, 62) == (std::vector<double> { 3.95, 12 }) && offs (t, 0, 62) == (std::vector<double> { 8, 15.9 }));
+    CHECK (ctlAt (t, 0, 7.9, 0xb0, 64, 0) == 127 && ctlAt (t, 0, 8, 0xb0, 64, 0) == 0 && ctlAt (t, 0, 12, 0xb0, 64, 0) == 127 && ctlAt (t, 0, 18, 0xb0, 64, 0) == 0);
+    CHECK (ctlAt (t, 0, 9.5, 0xe0, 0, 64) == 64 && t.lane (1).midi.size() == 32);
+    CHECK (t.undo() && sameData (t.snapshot(), [&] { auto d = base; d.bar = 0; return d; }()) && t.canRedo() && t.redo() && ons (t, 0, 62).size() == 2 && t.undo());
+    // νότα λίγο πριν από το μέτρο φεύγει μαζί του· άδειο σημείο δεν γράφει βήμα
+    CHECK (t.erase (0, 4, 8) && ons (t, 0, 62) == (std::vector<double> { 8 }) && t.undo());
+    CHECK (! t.erase (3, 0, 8) && ! t.erase (0, 28, 32) && ! t.canUndo());
+    // όλα τα blocks, ένα βήμα
+    CHECK (t.erase (LinearTake::all, 8, 16) && sane (t) && ons (t, 1, 70).front() == 16 && t.lane (1).segs.front().s == 16 && t.lane (1).segs.front().a == 8 && t.undo() && ! t.canUndo() && sameData (t.snapshot(), base));
+    // αντιγραφή λούπας, και πέρα από το τέλος
+    CHECK (t.copy (1, 8, 12, 0) && sane (t) && ons (t, 1, 70).front() == 0 && ons (t, 1, 73).front() == 3 && t.lane (1).segs.size() == 2 && ! t.lane (1).segs[0].first);
+    CHECK (t.copy (1, 20, 24, 32) && t.length() == 36 && ons (t, 1, 70).back() == 32 && t.undo() && t.length() == 32 && t.undo());
+    // αντιγραφή με bend και πετάλι: η κατάσταση μετά μένει όπως ήταν
+    CHECK (t.copy (0, 8, 10, 20) && sane (t) && ctlAt (t, 0, 21, 0xe0, 0, 64) == 90 && ctlAt (t, 0, 22, 0xe0, 0, 64) == 64 && ctlAt (t, 0, 20, 0xb0, 64, 0) == 127 && ctlAt (t, 0, 22, 0xb0, 64, 0) == 0 && ons (t, 0, 62).back() == 20 && offs (t, 0, 62).back() == 22 && t.undo());
+    // κομμάτια και μαχαιράκι
+    auto p = t.parts (0); CHECK (p.size() == 2 && p[0].s == 0 && p[0].e == 20 && p[1].s == 24 && p[1].e == 28);
+    p = t.parts (1); CHECK (p.size() == 1 && p[0].loop && p[0].s == 8 && p[0].e == 24);
+    CHECK (t.split (1, 16) && ! t.split (1, 16) && ! t.split (1, 4) && t.parts (1).size() == 2 && t.lane (1).midi.size() == 32);
+    LinearTake::Part q; CHECK (t.partAt (1, 16, 20, q) && q.s == 16 && q.e == 24 && ! t.partAt (1, 0, 4, q));
+    // σύρσιμο: πολλές θέσεις, ένα βήμα, ό,τι πατήθηκε στη διαδρομή μένει άθικτο
+    CHECK (t.beginMove (1, 16, 24) && t.moveTo (-4) && t.moveTo (-10) && t.moveTo (4)); t.endMove();
+    CHECK (sane (t) && ons (t, 1, 70) == (std::vector<double> { 8, 12, 20, 24 }) && t.parts (1).size() == 2 && t.undo() && t.lane (1).segs.size() == 1 && t.undo() && ! t.canUndo() && sameData (t.snapshot(), base));
+    CHECK (t.beginMove (1, 16, 24) && t.moveTo (-4) && t.moveTo (0)); t.endMove(); CHECK (! t.canUndo() && ! t.canRedo() && sameData (t.snapshot(), base));
+    CHECK (t.beginMove (0, 0, 20) && ! t.moveTo (-3)); t.endMove();
+    // η λούπα μακραίνει και κονταίνει
+    CHECK (t.setLoopEnd (1, 8, 24, 30) && sane (t) && ons (t, 1, 70).back() == 28 && ons (t, 1, 73).back() == 27 && t.undo());
+    CHECK (t.setLoopEnd (1, 8, 24, 12) && sane (t) && ons (t, 1, 70).size() == 1 && t.undo());
+    // σώσιμο μαζί με τις κοψιές, τυχαίες πράξεις και πλήρης αναίρεση
+    CHECK (t.split (1, 12)); juce::XmlElement root ("F"); linearToXml (t, root); LinearTake u; linearFromXml (u, root, [] (int i) { return i; }); CHECK (u.parts (1).size() == 2 && ! u.canUndo() && u.barOffset() == 0.0); t.undo();
+    juce::Random rnd (5); int steps = 0; bool ok = true;
+    for (int i = 0; i < 400; ++i)
+    {
+        const int b = rnd.nextInt (4) == 0 ? LinearTake::all : rnd.nextInt (2); const double a = rnd.nextInt (120) * 0.25, n = 0.25 + rnd.nextInt (40) * 0.25, d = rnd.nextInt (150) * 0.25;
+        bool done = false;
+        switch (rnd.nextInt (5)) { case 0: done = t.erase (b, a, a + n); break; case 1: done = t.copy (b, a, a + n, d); break; case 2: done = t.split (b, a); break;
+            case 3: if (t.beginMove (b, a, a + n)) { t.moveTo (d - a); t.moveTo (a - d); done = t.moveTo (1.5); } t.endMove(); break; default: if (rnd.nextBool() && t.canUndo()) { t.undo(); t.redo(); } break; }
+        steps += done; ok = ok && sane (t); if (steps >= 60) { while (t.undo()) {} steps = 0; ok = ok && sameData (t.snapshot(), base); }
+    }
+    CHECK (ok);
+}
+static void t_edit_play()
+{
+    std::printf ("Διόρθωση όσο παίζει: δεν σταματά, τα άλλα blocks δεν διακόπτονται\n");
+    Rig r; std::array<Tap*, 2> tp {};
+    for (int b = 0; b < 2; ++b) { r.add (b, 0, 127); auto t = std::make_unique<Tap>(); tp[(size_t) b] = t.get(); r.e.swapPlugin (b, std::move (t), false); }
+    auto& L = r.e.linear; L.restore (piece()); 
+    LinearView v (r.e); v.poll (true); r.e.pieceSeek = 6.0; r.step (1); r.e.pressPlayStop(); r.step (4); CHECK (r.e.piece.playing);
+    while (r.e.piecePos.load() < 9.2) r.step (1);
+    tp[0]->got.clear(); tp[1]->got.clear(); const double at = r.e.piecePos.load(); const int cc = r.e.changeCount.load();
+    L.erase (1, 8, 16); v.poll (true); CHECK (std::abs (r.e.piecePos.load() - at) < 1e-9 && r.e.changeCount.load() != cc); r.step (1);
+    CHECK (r.e.piece.playing && tp[0]->got.empty() && ! tp[1]->got.empty() && (tp[1]->got[0].a & 0xf0) == 0x80);
+    tp[1]->got.clear(); while (r.e.piecePos.load() < 15.5) r.step (1); CHECK (tp[1]->got.empty()); while (r.e.piecePos.load() < 16.5) r.step (1); CHECK (! tp[1]->got.empty());
+    L.restore (piece()); v.poll (true); r.step (1); CHECK (! r.e.piece.playing && r.e.piecePos.load() == 0.0);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play();
+    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play();
     dir().deleteRecursively();
     std::printf ("%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     std::fflush (stdout); _exit (fails ? 1 : 0);

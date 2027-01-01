@@ -22,6 +22,13 @@ public:
         playing = true; locate();
     }
     void stop() { if (playing) release.set(); playing = false; }
+    // μια διόρθωση: παίζει συνέχεια, ξαναπιάνουν μόνο τα blocks που άλλαξαν
+    void replaced (uint32_t blocks)
+    {
+        if (! ready()) { stop(); return; }
+        pos = std::min (pos, score->length);
+        if (playing) for (size_t b = 0; b < LinearTake::kBlocks; ++b) if ((blocks >> b) & 1u) { release.set (b); chase.set (b); }
+    }
     void seek (double p)
     {
         if (! ready()) return;
