@@ -207,7 +207,7 @@ public:
             if (! p.playing) { if (cur.on) leave (0.012 * sr); }
             else
             {
-                const double beat = p.from() + i * bps;
+                const double beat = p.beatAt (i);
                 const LinearTake::Clip* c = nullptr; double edge = 1.0e18;
                 for (const auto& k : p.score->lanes[LinearTake::audio].clips)
                 {
@@ -215,6 +215,7 @@ public:
                     if (k.e > beat + 1.0e-6) { c = &k; edge = k.e; break; }
                 }
                 next = (int) std::min ((double) n, std::max (i + 1.0, std::ceil (i + (edge - beat) / bps - 1.0e-6)));
+                if (i < p.wrapAt()) next = std::min (next, p.wrapAt());
                 if (c == nullptr) { if (cur.on) leave (0.012 * sr); }
                 else
                 {

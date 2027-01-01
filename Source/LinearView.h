@@ -334,6 +334,22 @@ private:
                 g.setColour (juce::Colours::white.withAlpha (0.14f)); g.fillRect (a, top, e - a, curveH * q.ky);
             }
         }
+        if (const auto& k = engine.linearMark; k.on() && ! t.isMoving())      // διαλεγμένο μέρος
+            for (int c = 0; c < numRowsShown(); ++c)
+                if (k.lane < 0 || k.lane == blockAt (c, set))
+                {
+                    const auto r = rowAt (c, set);
+                    g.setColour (juce::Colours::white.withAlpha (0.10f)); g.fillRoundedRectangle (X (k.s), r.y * q.ky, X (k.e) - X (k.s), r.h * q.ky, 9.0f * q.s);
+                    g.setColour (juce::Colours::white.withAlpha (0.75f)); g.drawRoundedRectangle (X (k.s) + 1.0f, r.y * q.ky + 1.0f, X (k.e) - X (k.s) - 2.0f, r.h * q.ky - 2.0f, 9.0f * q.s, 1.6f * juce::jmax (0.7f, q.s));
+                }
+        if (engine.cycleOn())                        // κύκλος: λευκή μπάρα πάνω από τα μέτρα, με το σύμβολο της επανάληψης
+        {
+            const float a = X (engine.pieceCycle.first), e = X (engine.pieceCycle.second), h = 22.0f * q.ky, y = (laneY - 37.0f) * q.ky;
+            g.setColour (juce::Colour (0xfff3f4f6)); g.fillRoundedRectangle (a, y, e - a, h, 6.0f * q.s);
+            auto p = juce::Drawable::parseSVGPath ("M-8 -1V-2A3 3 0 0 1 -5 -5H6M3.5 -8L6.5 -5L3.5 -2M8 1V2A3 3 0 0 1 5 5H-6M-3.5 2L-6.5 5L-3.5 8");
+            g.setColour (juce::Colour (0xff262220));
+            g.strokePath (p, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), juce::AffineTransform::scale (h / 22.0f).translated ((a + e) * 0.5f, y + h * 0.5f));
+        }
         const auto& w = engine.linearWindow;
         if (w.second > w.first)
         {

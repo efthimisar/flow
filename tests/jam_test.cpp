@@ -200,6 +200,35 @@ static void t_linear_edit()
     p.set (J::kMute, true); p.tap (J::kGroupA + 1); CHECK (p.offB == 1);
 }
 
+static void t_linear_mark()
+{
+    std::printf ("Linear: SELECT διαλέγει μέρος, CLEAR / DUPLICATE / encoder πιάνουν όλο το μέρος, NOTE REPEAT το παίζει σε κύκλο\n");
+    Pad p; for (int b = 0; b < 2; ++b) p.r.add (b, 0, 127);
+    LinearTake::Data d; d.length = 64.0;
+    for (int b = 0; b < 2; ++b) for (int i = 0; i < 16; ++i) { auto& l = d.lanes[(size_t) b]; l.notes.push_back ({ i * 4.0, i * 4.0 + 1, 40 + i, false }); l.midi.push_back ({ i * 4.0, 0x90, (uint8_t) (40 + i), 99 }); l.midi.push_back ({ i * 4.0 + 1, 0x80, (uint8_t) (40 + i), 0 }); }
+    auto& L = p.r.e.linear; L.restore (d); p.r.e.setPiece (std::make_shared<const LinearTake::Data> (d)); p.view = 2; p.send(); auto& K = p.r.e.linearMark;
+    auto at = [&] (int b, int n) { for (const auto& x : L.lane (b).notes) if (x.note == n) return x.t; return -1.0; };
+    auto count = [&] (int b) { return (int) L.lane (b).notes.size(); };
+    auto undo = [&] { p.set (J::kShift, true); p.pad (0, 0); p.set (J::kShift, false); };
+    p.tap (J::kNoteRepeat); CHECK (! p.r.e.cycleOn() && p.msg.startsWith ("Hold SELECT"));
+    p.set (J::kSelect, true); p.pad (0, 4); p.pad (0, 2); p.set (J::kSelect, false); CHECK (K.on() && K.lane == 0 && K.s == 16 && K.e == 40 && p.r.e.pieceSeek.load() < 0 && count (0) == 16);
+    p.draw (10000); CHECK (p.led (0, 2) == J::colour (1, 3) && p.led (0, 5) == J::colour (1, 0) && p.led (1, 2) == J::colour (2, 0) && p.j.keys[36] == 127 && p.j.keys[9] == 14);
+    p.tap (J::kNoteRepeat); CHECK (p.r.e.cycleOn() && p.r.e.pieceCycle.first == 16 && p.r.e.pieceCycle.second == 40); p.draw (10000); CHECK (p.j.keys[9] == 127 && p.j.pads[3] == J::white && p.j.pads[6] == J::whiteDim);
+    p.r.e.pieceView = 1; p.r.e.pressPlayStop(); p.r.step (4); CHECK (p.r.e.piecePos.load() >= 16.0 && p.r.e.piecePos.load() < 17.0); p.r.e.pressPlayStop(); p.r.step (2);
+    p.set (J::kClear, true); p.pad (0, 3); p.set (J::kClear, false); CHECK (count (0) == 10 && count (1) == 16 && at (0, 43) == 12 && at (0, 50) == 40); undo(); CHECK (count (0) == 16);
+    p.set (J::kDuplicate, true); p.pad (0, 3); p.pad (0, 5); p.set (J::kDuplicate, false); CHECK (at (0, 50) < 0 && L.lane (0).notes[10].note == 44 && L.lane (0).notes[10].t == 40); undo();
+    p.set (J::kPad1 + 3, true); p.turn (1); p.set (J::kPad1 + 3, false); CHECK (at (0, 44) == 20 && at (0, 49) == 40 && K.s == 20 && K.e == 44); undo();
+    p.set (J::kSelect, true); p.tap (J::kScene1); p.set (J::kSelect, false); CHECK (K.lane == LinearTake::all && K.s == 0 && K.e == 8 && p.r.e.pieceCycle.second == 8);                 // κουμπιά 1-8: όλα, ο κύκλος ακολουθεί
+    p.set (J::kDuplicate, true); p.pad (0, 0); p.pad (1, 7); p.set (J::kDuplicate, false); CHECK (at (0, 54) < 0 && at (1, 54) < 0 && count (0) == 16); undo();
+    p.set (J::kClear, true); p.pad (1, 0); p.set (J::kClear, false); CHECK (count (0) == 14 && count (1) == 14); undo();
+    p.set (J::kPad1 + 8, true); p.turn (1); p.set (J::kPad1 + 8, false); CHECK (at (0, 40) == 4 && at (1, 40) == 4); undo();
+    p.tap (J::kNoteRepeat); CHECK (! p.r.e.cycleOn()); p.tap (J::kSelect); CHECK (! K.on());
+    p.set (J::kClear, true); p.pad (0, 0); p.set (J::kClear, false); CHECK (count (0) == 14); undo();
+    // σε άλλη σελίδα: zoom, πρώτο pad, encoder, τελευταίο pad
+    p.r.e.pieceSeek = 0; p.tap (J::kEncPush); p.set (J::kSelect, true); p.pad (0, 6); p.turn (1); p.pad (0, 1); p.set (J::kSelect, false); CHECK (K.s == 24 && K.e == 40);
+    p.r.e.setPiece (std::make_shared<const LinearTake::Data> (d)); CHECK (! K.on());
+}
+
 static void t_linear_curves()
 {
     std::printf ("Linear: AUTO, τα strips κουνούν την καμπύλη του επιλεγμένου block\n");
@@ -248,7 +277,7 @@ static void t_reports()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_loops(); t_rec(); t_clear_copy(); t_step(); t_shift(); t_linear(); t_linear_edit(); t_linear_curves(); t_reports();
+    t_loops(); t_rec(); t_clear_copy(); t_step(); t_shift(); t_linear(); t_linear_edit(); t_linear_mark(); t_linear_curves(); t_reports();
     std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }

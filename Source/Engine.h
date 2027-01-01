@@ -1553,6 +1553,7 @@ namespace flow
             auto binds = bindPiece (d.get());
             const juce::ScopedLock sl (lock);
             releaseKnobs(); std::swap (pieceBinds, binds);
+            piece.setCycle (-1.0, -1.0); pieceCycle = { -1.0, -1.0 }; linearMark = {};   // άλλο κομμάτι
             piece.stop(); piece.pos = 0.0; piecePos = 0.0; pieceSeek = -1.0; piecePlaying = 0;
             pieceBarOff = barOffset;
             std::swap (piece.score, d);              // το παλιό σβήνεται έξω από το thread ήχου, μαζί με το d
@@ -1637,6 +1638,11 @@ namespace flow
             if (std::abs (pos - v.start) > 0.02f) v.touched = true;
             return v.touched ? pos : c[0].at (piece.to());
         }
+        // message thread: το μέρος που διάλεξες στο Linear (lane ή όλα τα blocks), και ο κύκλος
+        struct LinearMark { int lane = LinearTake::all; double s = 0.0, e = 0.0; bool on() const { return e > s; } } linearMark;
+        std::pair<double, double> pieceCycle { -1.0, -1.0 };
+        bool cycleOn() const { return pieceCycle.second > pieceCycle.first; }
+        void setPieceCycle (double from, double to) { pieceCycle = { from, to }; const juce::ScopedLock sl (lock); piece.setCycle (from, to); }
         int linearCurve = 0;                         // message thread: ποια καμπύλη του επιλεγμένου block έχουν η οθόνη και τα strips του Jam
         int curveOf (int b) const { return juce::jlimit (0, juce::jmax (0, linear.numCurves (b) - 1), linearCurve); }
         // message thread, πριν από το linear.poll: οι κινήσεις των knobs πάνε στη λήψη, ή παίρνουν τον έλεγχο από την καμπύλη
@@ -2104,7 +2110,7 @@ namespace flow
             const double beat1 = blkBeat0 + (double) numSamples * blkBps;
             if (metroOn.load())
             {
-                if (piece.playing) renderMetronome (numSamples, piece.from() - pieceBarOff, piece.pos - pieceBarOff, true);   // Linear: χτυπά με τα μέτρα και το tempo του κομματιού
+                if (piece.playing) renderMetronome (numSamples, piece.from() - pieceBarOff, piece.from() + numSamples * piece.beatsPerSample() - pieceBarOff, true);   // Linear: χτυπά με τα μέτρα και το tempo του κομματιού
                 else renderMetronome (numSamples, blkBeat0, beat1);
                 const int mc = metroChannel.load();
                 if (mc >= 0 && mc < numOutputChannels)

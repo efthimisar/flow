@@ -449,10 +449,28 @@ static void t_sound()
     std::printf ("  αρχείο %d KB για %.1f δλ\n", (int) (file.getSize() / 1024), (double) back->length / back->rate); juce::ignoreUnused (P);
 }
 
+static void t_cycle()
+{
+    std::printf ("Κύκλος: γυρίζει στο ακριβές δείγμα, οι νότες κλείνουν, άλμα έξω, διόρθωση όσο γυρίζει\n");
+    LinearPlayer P; auto d = std::make_shared<LinearTake::Data>(); d->length = 32; d->tempo = { { 0, 120 } };
+    for (int i = 0; i < 32; ++i) { d->lanes[0].midi.push_back ({ (double) i, 0x90, (uint8_t) (40 + i), 100 }); d->lanes[0].midi.push_back ({ i + 1.5, 0x80, (uint8_t) (40 + i), 0 }); }
+    std::stable_sort (d->lanes[0].midi.begin(), d->lanes[0].midi.end(), [] (auto& a, auto& b) { return a.t < b.t; });
+    P.score = d; P.setCycle (8, 12); P.start(); CHECK (P.pos == 8.0);
+    std::vector<std::pair<long, int>> ons; long n = 0; std::bitset<128> down; bool ok = true;
+    auto run = [&] (long samples) { for (const long e = n + samples; n < e; n += 500) { P.begin (500, 48000); P.render (0, [&] (int at, uint8_t a, uint8_t k, uint8_t v) { if ((a & 0xf0) == 0x90 && v > 0) { ok = ok && ! down[k]; down.set (k); ons.push_back ({ n + at, k }); } else if ((a & 0xf0) == 0x80 || (a & 0xf0) == 0x90) down.reset (k); }); } };
+    run (24000 * 12);
+    std::vector<long> t48, t51; for (auto& x : ons) { if (x.second == 48) t48.push_back (x.first); if (x.second == 51) t51.push_back (x.first); if (x.second == 47) ok = ok && x.first % 96000 < 2; else ok = ok && x.second >= 48 && x.second <= 51; }
+    CHECK (ok && t48.size() == 3 && std::abs (t48[1] - 96000) <= 1 && std::abs (t48[2] - 192000) <= 2 && t51.size() == 3 && std::abs (t51[2] - 264000) <= 2);
+    CHECK (down.count() <= 2); P.replaced (1); run (24000); CHECK (P.playing && ok);
+    P.seek (20); run (24000 * 3); CHECK (P.pos > 22.9 && P.pos < 23.1); P.setCycle (8, 12); CHECK (P.pos == 8.0); P.setCycle (-1, -1); run (24000 * 6); CHECK (P.pos > 13.9);
+    P.setCycle (28, 40); P.seek (30); run (24000 * 4); CHECK (P.playing && std::abs (P.pos - 30) < 0.02);       // ως το τέλος του κομματιού
+    P.stop(); run (500); CHECK (down.none());
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play(); t_curves(); t_sound();
+    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play(); t_curves(); t_sound(); t_cycle();
     dir().deleteRecursively();
     std::printf ("%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     std::fflush (stdout); _exit (fails ? 1 : 0);
