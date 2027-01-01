@@ -1542,6 +1542,7 @@ namespace flow
             pieceBarOff = barOffset;
             std::swap (piece.score, d);              // το παλιό σβήνεται έξω από το thread ήχου, μαζί με το d
         }
+        std::pair<double, double> linearWindow { 0.0, 0.0 };          // message thread: τι δείχνουν τα 8 pads του Jam, ίδια = όλο το κομμάτι
         void editPiece (std::shared_ptr<const LinearTake::Data> d, uint32_t blocksChanged)    // message thread: διόρθωση, η θέση και το Play μένουν
         {
             const juce::ScopedLock sl (lock);

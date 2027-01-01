@@ -161,6 +161,44 @@ static void t_linear()
     p.r.add (6, 36, 59); p.view = 2; p.tap (J::kNext); p.draw (10000); CHECK (p.led (0, 0) == 0);
 }
 
+static void t_linear_edit()
+{
+    std::printf ("Linear: zoom, μαχαιράκι, γόμα, αντιγραφή, σύρσιμο, undo από τα pads\n");
+    Pad p; for (int b = 0; b < 3; ++b) p.r.add (b, 0, 127);
+    LinearTake::Data d; d.length = 64.0;                                                                       // 16 μέτρα: 2 ανά στήλη
+    auto put = [&] (int b, double t, int n) { auto& l = d.lanes[(size_t) b]; l.notes.push_back ({ t, t + 1, n, false }); l.midi.push_back ({ t, 0x90, (uint8_t) n, 99 }); l.midi.push_back ({ t + 1, 0x80, (uint8_t) n, 0 }); };
+    for (int i = 0; i < 16; ++i) put (0, i * 4, 40 + i); put (1, 8, 60); put (1, 40, 62);
+    auto& L = p.r.e.linear; L.restore (d); p.r.e.setPiece (std::make_shared<const LinearTake::Data> (d)); p.view = 2; p.send();
+    auto at = [&] (int b, int n) { for (const auto& x : L.lane (b).notes) if (x.note == n) return x.t; return -1.0; };
+    auto count = [&] (int b) { return (int) L.lane (b).notes.size(); };
+    auto undo = [&] { p.set (J::kShift, true); p.pad (0, 0); p.set (J::kShift, false); };
+    const int P = J::kPad1;
+    p.set (P + 2, true); CHECK (p.r.e.pieceSeek.load() < 0); p.set (P + 2, false); CHECK (p.r.e.pieceSeek.load() == 16.0);   // πηγαίνει στο άφημα
+    // γόμα: ένα pad, από ως, και όλα τα blocks. Ένα βήμα το καθένα, η θέση δεν αλλάζει
+    p.set (J::kClear, true); p.pad (0, 1); CHECK (count (0) == 14 && at (0, 42) < 0 && p.msg == "Deleted"); p.pad (2, 1); CHECK (p.msg == "Nothing here");
+    p.set (P + 3, true); p.tap (P + 5); p.set (P + 3, false); CHECK (count (0) == 8); p.set (J::kClear, false); CHECK (p.r.e.pieceSeek.load() == 16.0);
+    undo(); CHECK (count (0) == 14 && p.msg == "Undo"); undo(); CHECK (count (0) == 16); undo(); CHECK (p.msg == "Nothing to undo");
+    p.set (J::kShift, true); p.pad (0, 1); p.draw (10000); CHECK (count (0) == 14 && p.led (0, 0) == J::white && p.led (0, 1) == J::white); p.set (J::kShift, false); undo();
+    p.set (J::kClear, true); p.tap (J::kScene1 + 1); p.set (J::kClear, false); CHECK (count (0) == 14 && count (1) == 1); undo(); CHECK (count (0) == 16 && count (1) == 2);
+    // αντιγραφή: σε άλλο pad, σε κι άλλο, το ίδιο pad ξανά = αμέσως μετά
+    p.set (J::kDuplicate, true); p.pad (1, 1); p.draw (10000); CHECK (p.led (1, 1) == J::white); p.pad (1, 3); p.pad (1, 7); CHECK (count (1) == 4 && p.msg == "Pasted"); p.set (J::kDuplicate, false); undo(); undo();
+    p.set (J::kDuplicate, true); p.pad (1, 1); p.pad (1, 1); p.pad (1, 1); p.set (J::kDuplicate, false); CHECK (count (1) == 4 && L.lane (1).notes[1].t == 16 && L.lane (1).notes[2].t == 24); undo(); undo();
+    p.set (J::kDuplicate, true); p.set (P + 0, true); p.tap (P + 1); p.set (P + 0, false); p.pad (0, 4); p.set (J::kDuplicate, false); CHECK (L.lane (0).notes[8].note == 40 && L.lane (0).notes[11].note == 43 && L.lane (0).notes[12].note == 52); undo();
+    // zoom: 1 μέτρο, 1 χτύπος· η σελίδα ακολουθεί τη θέση
+    p.tap (J::kEncPush); p.pad (0, 4); CHECK (p.r.e.pieceSeek.load() == 16.0); p.tap (J::kScene1 + 7); CHECK (p.r.e.pieceSeek.load() == 28.0); p.turn (1); p.draw (10000); CHECK (p.r.e.linearWindow.first == 32.0 && p.r.e.linearWindow.second == 64.0 && p.led (1, 2) == J::colour (2, 0) && p.led (1, 3) == 0);
+    // μαχαιράκι και σύρσιμο: το κομμάτι από την κοψιά και μετά, ένα βήμα
+    p.set (J::kPadMode, true); p.pad (0, 4); p.pad (0, 4); CHECK (p.msg == "Nothing to cut here"); p.set (J::kPadMode, false); CHECK (L.parts (0).size() == 2 && L.parts (0)[1].s == 48.0);
+    p.set (P + 5, true); p.turn (-1); p.draw (10000); p.turn (-2); CHECK (p.led (0, 4) == J::white); const double sk = p.r.e.pieceSeek.load(); p.set (P + 5, false); CHECK (at (0, 52) == 45.0 && p.r.e.pieceSeek.load() == sk && ! L.isMoving());
+    undo(); CHECK (at (0, 52) == 48.0); p.set (J::kShift, true); p.set (P + 5, true); p.turn (1); p.set (P + 5, false); p.set (J::kShift, false); CHECK (at (0, 52) == 48.25); undo();
+    p.set (P + 8 + 2, true); p.tap (P + 8 + 3); p.turn (4); p.set (P + 8 + 2, false); CHECK (at (1, 62) == 44.0 && at (1, 60) == 8.0); undo();    // δύο pads: ακριβώς αυτά τα μέτρα
+    p.tap (J::kEncPush); p.r.e.pieceSeek = 40.0; p.draw (10000); CHECK (p.r.e.linearWindow.first == 40.0 && p.r.e.linearWindow.second == 48.0 && p.led (1, 0) == J::white && p.led (1, 1) == 0); p.turn (1); CHECK (p.r.e.pieceSeek.load() == 41.0);
+    p.set (J::kDuplicate, true); p.pad (1, 0); p.turn (1); p.pad (1, 2); p.set (J::kDuplicate, false); CHECK (count (1) == 3 && L.lane (1).notes[2].t == 50.0); undo();                // επικόλληση σε άλλη σελίδα
+    p.tap (J::kEncPush); p.draw (10000); CHECK (p.r.e.linearWindow.first == p.r.e.linearWindow.second);
+    // όσο κρατάς pad αλλάζει η οθόνη, βγαίνει το καλώδιο: τίποτα δεν μένει πιασμένο
+    p.set (P, true); p.turn (1); p.tap (J::kSong); p.set (P, false); CHECK (! L.isMoving()); p.view = 2; p.set (P, true); p.turn (1); p.j.disconnected(); CHECK (! L.isMoving());
+    p.set (J::kMute, true); p.tap (J::kGroupA + 1); CHECK (p.offB == 1);
+}
+
 static void t_reports()
 {
     std::printf ("reports: πολλά πλήκτρα μαζί, encoder που γυρίζει από το 15 στο 0, άσχετα reports\n");
@@ -175,7 +213,7 @@ static void t_reports()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_loops(); t_rec(); t_clear_copy(); t_step(); t_shift(); t_linear(); t_reports();
+    t_loops(); t_rec(); t_clear_copy(); t_step(); t_shift(); t_linear(); t_linear_edit(); t_reports();
     std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }

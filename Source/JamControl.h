@@ -5,7 +5,9 @@
 //
 //   Λούπες   στήλες 1-6 = blocks, 7 = ▶ σκηνής, 8 = ■ σκηνής · κουμπιά 1-6 = ■ του block
 //   STEP     τα 64 pads = 4 μέτρα σε 1/16 της λούπας του επιλεγμένου block · encoder = ποια νότα, πατημένος = ύψος, με SHIFT = 1/16 νωρίτερα / αργότερα
-//   Linear   σειρές 1-6 = blocks, 8 στήλες = όλο το κομμάτι · όσο γράφει το Rec Audio τα pads μένουν λούπες
+//   Linear   σειρές 1-6 = blocks, 8 στήλες = όλο το κομμάτι, 8 μέτρα ή 8 χτύποι (πάτημα encoder) · όσο γράφει το Rec Audio τα pads μένουν λούπες
+//            pad = πήγαινε εκεί (στο άφημα) · pad + encoder = σύρσιμο · PAD MODE = μαχαιράκι · CLEAR = γόμα · DUPLICATE = αντιγραφή · κουμπιά 1-8 = όλα τα blocks
+//            δύο pads μαζί = από το ένα ως το άλλο · SHIFT + τα δύο πρώτα pads = UNDO, REDO
 #include "Engine.h"
 
 namespace flow
@@ -46,7 +48,7 @@ public:
 
     void disconnected()      // κανένα πλήκτρο δεν μένει πατημένο
     {
-        held.fill (false); lastBits.fill (0); encLast = -1; dupBlock = -1;
+        held.fill (false); lastBits.fill (0); encLast = -1; dupBlock = -1; letGo(); zoom = 0; engine.linearWindow = {};
     }
 
     // ένα report από τη συσκευή, μαζί με το id στο byte 0
@@ -63,7 +65,7 @@ public:
                 {
                     const auto i = (size_t) (n / 8); const int m = 1 << (n % 8);
                     if (((bits[i] ^ lastBits[i]) & m) == 0 || ((bits[i] & m) != 0) != down) continue;
-                    const bool mod = n == kClear || n == kDuplicate || n == kMute || n == kEncPush || n == kTempo;
+                    const bool mod = n == kClear || n == kDuplicate || n == kMute || n == kEncPush || n == kTempo || n == kPadMode || n == kShift;
                     if (mod != ((pass == 0) == down)) continue;
                     held[(size_t) n] = down;
                     key (n, down);
@@ -101,8 +103,9 @@ public:
         key (ledNext) = set == 1 ? full : on;
 
         if (m == modeLinear) renderLinear (set);
-        else if (m == modeStep) renderStep();
-        else renderLoops (set);
+        else engine.linearWindow = {};
+        if (m == modeStep) renderStep();
+        else if (m == modeLoops) renderLoops (set);
 
         const bool ra = linearShown && linearShown();
         const bool rec = ra ? recAudio() : recLoop();
@@ -120,7 +123,7 @@ private:
     int encLast = -1;
     juce::uint32 now = 0;
 
-    enum Led { ledSong = 0, ledStep = 1, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33, ledMute = 35 };
+    enum Led { ledSong = 0, ledStep = 1, ledCut = 2, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33, ledMute = 35 };
     static constexpr uint8_t on = 14, full = 127;   // φωτάκια: έχει λειτουργία αλλά δεν χρησιμοποιείται τώρα = χαμηλά, χρησιμοποιείται = τέρμα
     uint8_t& key (Led l) { return keys[(size_t) l]; }
     uint8_t& pad (int r, int c) { return pads[(size_t) (8 + r * 8 + c)]; }
@@ -144,8 +147,8 @@ private:
     {
         const Mode m = mode();
         if (n == kGrid) { if (m == modeLoops || ! down) { if (onQuantize) onQuantize (down); } return; }
-        if (n == kDuplicate) { dupBlock = -1; return; }
-        if (! down) return;
+        if (n == kDuplicate) { dupBlock = -1; src = Src(); return; }
+        if (! down) { if (n == kPad1 + srcKey) src.open = false; if (grab.row != none) linearUp (n, m == modeLinear); return; }   // και αν άλλαξε οθόνη όσο κρατιόταν
 
         if (n >= kPad1 && n < kPad1 + 64) { padDown (m, (n - kPad1) / 8, (n - kPad1) % 8); return; }
         if (n >= kScene1 && n < kScene1 + 8) { topDown (m, n - kScene1); return; }
@@ -153,7 +156,7 @@ private:
         {
             const int b = curSet() * setSize + n - kGroupA;
             if (! active (b)) return;
-            if (held[kMute] && m == modeLoops) { if (onBlockOff) onBlockOff (b); }
+            if (held[kMute] && m != modeStep) { if (onBlockOff) onBlockOff (b); }
             else if (onSelect) { onSelect (b); page = 0; cursor = -1; seenChange = -1; }
             return;
         }
@@ -169,6 +172,7 @@ private:
             case kRec: if (linearShown && linearShown()) { if (onRecAudio) onRecAudio(); } else engine.pressRec (true); break;   // στο Linear Rec Audio, αλλιώς ό,τι το πετάλι Rec MIDI loop
             case kPrev: if (onSet) onSet (0); break;
             case kNext: if (onSet) onSet (1); break;
+            case kEncPush: if (m == modeLinear && grab.row == none) { zoom = (zoom + 1) % 3; linRev = -1; } break;
             case kTempo: if (m == modeLoops) engine.tapFromUi(); break;
             default: break;
         }
@@ -176,14 +180,19 @@ private:
 
     void topDown (Mode m, int c)
     {
-        if (m == modeLinear) { seekPart (c); return; }
+        if (m == modeLinear) { linearDown (everyBlock, c); return; }
         if (m == modeStep) { if (c < numPages()) { page = c; } return; }
         if (c < setSize) engine.stopBlock (curSet() * setSize + c);
     }
 
     void padDown (Mode m, int r, int c)
     {
-        if (m == modeLinear) { if (r < setSize) seekPart (c); return; }
+        if (m == modeLinear)
+        {
+            if (held[kShift] && r == 0 && c < 2) { if (c == 0) say (engine.linear.undo() ? "Undo" : "Nothing to undo"); else say (engine.linear.redo() ? "Redo" : "Nothing to redo"); return; }
+            if (r < setSize) linearDown (r, c);
+            return;
+        }
         if (m == modeStep) { stepDown (r * 8 + c); return; }
         if (c == setSize)     { if (rowHasLoop (r)) { flash (r, 0); if (onRow) onRow (r); } return; }
         if (c == setSize + 1) { if (rowHasLoop (r)) { flash (r, 1); engine.stopRow (r); } return; }
@@ -203,7 +212,7 @@ private:
     void turn (int d)
     {
         const Mode m = mode();
-        if (m == modeLinear) { seekBars (d); return; }
+        if (m == modeLinear) { linearTurn (d); return; }
         if (m == modeStep) { if (held[kEncPush]) pitch (d); else if (held[kShift]) nudge (d); else moveCursor (d); return; }
         if (held[kTempo]) engine.setTempo (std::round (engine.tempo.load()) + d);
     }
@@ -437,25 +446,38 @@ private:
     }
 
     //==================== Linear ====================
-    int linRev = -1, linSet = -1, partBars = 2, parts = 0;
+    static constexpr int none = -2, everyBlock = -1;             // σειρά: 0-5 block, everyBlock = τα κουμπιά 1-8
+    int linRev = -1, linSet = -1, linZoom = -1, linPage = -1;
+    int zoom = 0, page8 = 0, partBars = 2;                       // 0 όλο το κομμάτι · 1 ένα μέτρο ανά στήλη · 2 ένας χτύπος
     double linOff = 0.0;
     std::array<std::array<bool, 8>, setSize> filled {};
+    struct Grab { int row = none, col = 0, last = 0; bool used = false; } grab;    // το pad που κρατιέται, και ως πού
+    struct Src { int row = none, col = 0; double from = 0.0, to = 0.0, next = 0.0; bool open = false; } src;   // τι αντιγράφει το DUPLICATE
 
-    double partStart (int c) const { return juce::jmax (0.0, c * partBars * (double) beatsPerBar + (linOff > 0.0 && c > 0 ? linOff - beatsPerBar : 0.0)); }
+    double unit() const { return zoom == 0 ? partBars * (double) beatsPerBar : zoom == 1 ? (double) beatsPerBar : 1.0; }
+    double base() const { return linOff > 0.0 ? linOff - beatsPerBar : 0.0; }        // πριν από την πρώτη γραμμή μέτρου: μια στήλη πιο κοντή
+    double partStart (int c) const { return juce::jmax (0.0, base() + (page8 * 8 + c) * unit()); }
+    double partEnd (int c) const { return base() + (page8 * 8 + c + 1) * unit(); }
+    bool inPiece (int c) const { return partEnd (c) > 0.02 && partStart (c) < engine.linear.length() - 0.05; }
+    int blockOf (int row) const { return row == everyBlock ? LinearTake::all : curSet() * setSize + row; }
+    void letGo() { if (engine.linear.isMoving()) engine.linear.endMove(); grab = Grab(); src = Src(); }
+
     void scan (int set)
     {
         const auto& t = engine.linear;
-        if (t.revision() == linRev && set == linSet) return;
-        linRev = t.revision(); linSet = set; linOff = t.barOffset();
-        const double len = t.length(), org = t.originBeat();
-        const int bars = juce::jmax (1, (int) std::ceil ((len - (linOff > 0.0 ? linOff - beatsPerBar : 0.0) - 0.05) / beatsPerBar));
-        partBars = (bars + 7) / 8;
-        parts = 0; while (parts < 8 && (parts == 0 || partStart (parts) < len - 0.05)) ++parts;
+        const double len = t.length();
+        linOff = t.barOffset();
+        partBars = (juce::jmax (1, (int) std::ceil ((len - base() - 0.05) / beatsPerBar)) + 7) / 8;
+        if (zoom == 0) page8 = 0;
+        else if (grab.row == none && src.row == none) page8 = juce::jmax (0, (int) std::floor ((seekPos() - base() + 1.0e-3) / (8.0 * unit())));   // η σελίδα ακολουθεί τη θέση, όχι όσο κρατάς κάτι
+        if (t.revision() == linRev && set == linSet && zoom == linZoom && page8 == linPage) return;
+        linRev = t.revision(); linSet = set; linZoom = zoom; linPage = page8;
+        const double org = t.originBeat();
         for (int c = 0; c < setSize; ++c)
         {
             auto& f = filled[(size_t) c]; f.fill (false);
             const auto& l = t.lane (set * setSize + c);
-            auto mark = [&] (double a, double e) { for (int p = 0; p < parts; ++p) if (a < (p + 1 < parts ? partStart (p + 1) : len) - 0.02 && e > partStart (p) + 0.02) f[(size_t) p] = true; };
+            auto mark = [&] (double a, double e) { for (int p = 0; p < 8; ++p) if (inPiece (p) && a < juce::jmin (len, partEnd (p)) - 0.02 && e > partStart (p) + 0.02) f[(size_t) p] = true; };
             for (const auto& n : l.notes) mark (n.t - org, n.open ? len : n.e - org);
             for (const auto& s : l.segs) mark (s.s - org, s.open ? len : s.e - org);
         }
@@ -463,22 +485,111 @@ private:
     void renderLinear (int set)
     {
         scan (set);
+        engine.linearWindow = zoom == 0 ? std::pair<double, double> (0.0, 0.0) : std::pair<double, double> (partStart (0), juce::jmin (engine.linear.length(), partEnd (7)));
         const double pos = seekPos();
-        int cur = 0; for (int p = 1; p < parts; ++p) if (pos >= partStart (p) - 1.0e-3) cur = p;
-        for (int p = 0; p < parts; ++p)
+        int cur = -1; for (int p = 0; p < 8; ++p) if (inPiece (p) && pos >= partStart (p) - 1.0e-3) cur = p;
+        if (cur == 7 && pos > partEnd (7) + 1.0e-3) cur = -1;
+        for (int p = 0; p < 8; ++p)
         {
+            if (! inPiece (p)) continue;
             pads[(size_t) p] = p == cur ? white : whiteDim;
             for (int c = 0; c < setSize; ++c)
                 if (filled[(size_t) c][(size_t) p]) pad (c, p) = p == cur ? white : colour (hueOf (set * setSize + c), 0);
         }
+        auto show = [&] (int row, double from, double to)       // ό,τι κρατάς: τέρμα φωτεινό, στο χρώμα του block
+        {
+            for (int p = 0; p < 8; ++p)
+                if (from < partEnd (p) - 0.02 && to > partStart (p) + 0.02)
+                    for (int c = 0; c < setSize; ++c) if (row == c || (row == everyBlock && filled[(size_t) c][(size_t) p])) pad (c, p) = blink() ? white : colour (hueOf (set * setSize + c), 2);
+        };
+        if (src.row != none) show (src.row, src.from, src.to);
+        else if (engine.linear.isMoving()) { const auto q = engine.linear.movingPart(); show (grab.row, q.s, q.e); }
         key (ledPlay) = engine.piecePlaying.load() != 0 ? full : on;
+        key (ledCut) = held[kPadMode] ? full : on;
+        key (ledClear) = held[kClear] ? full : on;
+        key (ledDup) = held[kDuplicate] ? full : on;
+        key (ledMute) = held[kMute] ? full : on;
+        key (ledShift) = held[kShift] ? full : on;
+        if (held[kShift]) { pad (0, 0) = engine.linear.canUndo() ? white : off; pad (0, 1) = engine.linear.canRedo() ? white : off; }
     }
+
+    void linearDown (int row, int c)
+    {
+        scan (curSet());
+        auto& t = engine.linear;
+        const int b = blockOf (row);
+        const double from = partStart (c), to = juce::jmin (t.length(), partEnd (c));
+        if (held[kDuplicate]) { duplicate (row, c, from, to); return; }
+        if (! inPiece (c)) return;
+        if (held[kPadMode]) { say (t.split (b, from) ? "Cut" : "Nothing to cut here"); return; }
+        const bool second = grab.row == row && grab.col != c;   // το πρώτο κρατιέται ακόμη: από το ένα ως το άλλο
+        if (held[kClear])
+        {
+            if (second && grab.used) t.undo();                   // το πρώτο σβήστηκε με το πάτημα: όλα μαζί ένα βήμα
+            const double a = second ? juce::jmin (from, partStart (grab.col)) : from, e = second ? juce::jmax (to, juce::jmin (t.length(), partEnd (grab.col))) : to;
+            const bool ok = t.erase (b, a, e);
+            if (second) grab.used = ok; else grab = { row, c, c, ok };
+            clearing = true;
+            say (ok ? "Deleted" : "Nothing here");
+            return;
+        }
+        if (second && ! clearing) { grab.last = c; grab.used = true; return; }
+        if (grab.row != none) return;
+        clearing = false; grab = { row, c, c, false };
+        if (row == everyBlock) seekPart (c);                     // τα κουμπιά πηγαίνουν αμέσως, τα pads στο άφημα
+    }
+    void linearUp (int n, bool here)
+    {
+        const int i = n >= kPad1 && n < kPad1 + 64 ? n - kPad1 : -1;
+        const int row = i >= 0 ? i / 8 : n >= kScene1 && n < kScene1 + 8 ? everyBlock : none, c = i >= 0 ? i % 8 : n - kScene1;
+        if (row == none) return;
+                if (grab.row != row || grab.col != c) return;
+        if (engine.linear.isMoving()) engine.linear.endMove();
+        const bool go = here && ! grab.used && ! clearing && row != everyBlock;
+        grab = Grab(); clearing = false;
+        if (go) seekPart (c);
+    }
+    bool clearing = false;
+    void duplicate (int row, int c, double from, double to)
+    {
+        auto& t = engine.linear;
+        if (src.row == row && src.open && src.col != c) { src.from = juce::jmin (src.from, from); src.to = juce::jmax (src.to, to); src.next = src.to; return; }
+        if (src.row != row)
+        {
+            if (! inPiece (c) || ! t.hasContent (blockOf (row), from, to)) { say ("Nothing here"); return; }
+            src = { row, c, from, to, to, true }; srcKey = row == everyBlock ? kScene1 - kPad1 + c : row * 8 + c;
+            return;
+        }
+        const bool again = from >= src.from - 0.01 && from < src.to - 0.01;   // το ίδιο pad ξανά: αμέσως μετά, και πάλι μετά
+        const double at = again ? src.next : from;
+        if (t.copy (blockOf (row), src.from, src.to, at)) { src.next = at + src.to - src.from; say ("Pasted"); }
+    }
+    void linearTurn (int d)
+    {
+        auto& t = engine.linear;
+        if (held[kDuplicate]) { if (zoom != 0) page8 = juce::jlimit (0, (int) ((t.length() - base()) / (8.0 * unit())) + 1, page8 + d); return; }   // άλλη σελίδα, για επικόλληση πιο μακριά
+        if (grab.row == none || clearing || grab.row == everyBlock) { seekBars (d); return; }
+        if (! t.isMoving())
+        {
+            const int b = blockOf (grab.row), lo = juce::jmin (grab.col, grab.last), hi = juce::jmax (grab.col, grab.last);
+            LinearTake::Part q { partStart (lo), juce::jmin (t.length(), partEnd (hi)), false };
+            if (lo == hi && ! t.partAt (b, q.s, q.e, q)) return;  // ένα pad: το κομμάτι που βρίσκεται εκεί · δύο pads: ακριβώς αυτά
+            if (! t.beginMove (b, q.s, q.e)) return;
+            grab.used = true; movedBy = 0.0;
+        }
+        const double step = (zoom == 0 ? 4.0 : zoom == 1 ? 1.0 : 0.25) * (held[kShift] ? 0.25 : 1.0);
+        const auto q = t.movingPart();
+        movedBy = juce::jmax (movedBy + d * step, movedBy - q.s);  // δεν μαζεύει γυρίσματα πέρα από την αρχή
+        t.moveTo (movedBy);
+    }
+    double movedBy = 0.0;
+    int srcKey = -1000;
     double seekPos() const { const double s = engine.pieceSeek.load(); return s >= 0.0 ? s : engine.piecePos.load(); }
-    void seekPart (int c) { scan (curSet()); if (c < parts) engine.pieceSeek = partStart (c); }
+    void seekPart (int c) { if (inPiece (c)) engine.pieceSeek = partStart (c); }
     void seekBars (int d)
     {
         scan (curSet());
-        const double len = engine.linear.length(), bar = (double) beatsPerBar;
+        const double len = engine.linear.length(), bar = zoom == 2 ? 1.0 : (double) beatsPerBar, linOff = std::fmod (this->linOff, bar);   // με zoom στους χτύπους, χτύπο χτύπο
         // γραμμές μέτρου: 0, και μετά linOff + k μέτρα (ή k μέτρα χωρίς μετατόπιση)
         double pos = seekPos();
         for (int i = 0; i < std::abs (d); ++i)
