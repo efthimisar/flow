@@ -6406,7 +6406,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.91"; }
+    const String getApplicationVersion() override { return "0.90.92"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
