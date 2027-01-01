@@ -5,6 +5,7 @@
 //   autosave_test block  η οθόνη Block του S88: τα 8 knobs, το βελάκι, ο encoder
 //   autosave_test list   η λίστα plugins του S88: ο τοίχος
 //   autosave_test fx     οι οθόνες FX και MIDI FX του S88
+//   autosave_test rings  η οθόνη Orb Rings του S88
 //   autosave_test s88 <serum_default_state.bin>   οι οθόνες των plugins στο S88, από τα κουμπιά του (Serum 2, s88.json, plugin χωρίς οθόνες)
 // Θέλει JUCE_MODAL_LOOPS_PERMITTED=1. MainT.cpp = το Main.cpp χωρίς το START_JUCE_APPLICATION.
 #include <sstream>
@@ -220,6 +221,35 @@ int main (int argc, char** argv)
         turn (1); go (1); go (1); OK (e.getMidiFx (0) == nullptr && e.numFx (0) == 8);
         go (37); OK (m.s88Chain == 0 && m.s88BlockOpen()); go (38); go (35); OK (m.s88Chain == 0 && e.pendingBlock() < 0); go (35); OK (e.pendingBlock() >= 0);   // Block: πίσω, και μετά νέο block
         std::printf ("fx: %d έλεγχοι, %d αποτυχίες\n", cnt, bad); std::fflush (stdout); _exit (bad ? 1 : 0);
+    }
+    if (mode == "rings")   // η οθόνη Orb Rings του S88
+    {
+        {   // xvfb χωρίς window manager, όπως στο fx
+            static DynamicLibrary x11 ("libX11.so.6"); using Fn = int (*) (void*, void*);
+            if (auto* set = reinterpret_cast<Fn (*) (Fn)> (x11.getFunction ("XSetErrorHandler"))) set ([] (void*, void*) { return 0; });
+        }
+        auto go = [&] (int c) { m.handleS88Control (c, 1); m.handleS88Control (c, 0); };
+        auto turn = [&] (int d) { m.handleS88Control (100, d); };
+        auto knob = [&] (int k, int d) { for (int i = 0; i < 16; ++i) m.handleS88Control (200 + k, d * 16); };   // ένα τέταρτο της στροφής
+        auto sig = [&] { Image x (Image::RGB, 480, 272, true), y (Image::RGB, 480, 272, true); Graphics gl (x), g2 (y); m.drawS88OrbRings (gl, g2); return m.s88RingsSig(); };
+        go (39); OK (m.s88RingsOpen && m.s88Ring == 0); sig(); go (1); OK (m.knobStage == 0);                     // χωρίς block δεν γίνεται ανάθεση
+        for (int b = 0; b < 2; ++b) { e.swapPlugin (b, std::unique_ptr<AudioPluginInstance> (new OwnPlug ("Synth", { 1, 2, 3, 4, 5 })), false); e.setZone (b, 36 + b * 12, 47 + b * 12); }
+        pump (60); m.selectBlock (0); auto* pl = e.getPlugin (0);
+        knob (0, -1); OK (m.orbAutoDep[0][0] == 0);                                                              // χωρίς ανάθεση τα knobs δεν κάνουν τίποτα
+        turn (-1); OK (m.s88Ring == 0); turn (1); OK (m.s88Ring == 1); for (int i = 0; i < 5; ++i) go (5); OK (m.s88Ring == 3); go (4); go (4); OK (m.s88Ring == 1);
+        go (1); OK (m.s88RingLearning (1) && m.pluginWindows.count (pl) == 1); auto a = sig(); go (1); OK (m.knobStage == 0 && sig() != a && m.orbTarget (0, 4) == nullptr);   // δεύτερο πάτημα: ακύρωση
+        go (1); turn (1); OK (m.knobStage == 0 && m.s88Ring == 2); turn (-1);                                    // άλλο ring: ακύρωση
+        go (1); pump (450); pl->getParameters()[2]->beginChangeGesture(); pl->getParameters()[2]->setValueNotifyingHost (0.4f); pl->getParameters()[2]->endChangeGesture(); pump (150);
+        OK (m.orbTarget (0, 4) == pl->getParameters()[2] && m.knobStage == 0); sig();
+        OK (orbshapes::depthPercent (m.orbAutoDep[0][1]) == 100); knob (2, 1); OK (orbshapes::depthPercent (m.orbAutoDep[0][1]) == 100); knob (2, -1); OK (orbshapes::depthPercent (m.orbAutoDep[0][1]) == 50);
+        for (int i = 0; i < 4; ++i) knob (2, -1); OK (orbshapes::depthPercent (m.orbAutoDep[0][1]) == 0); knob (2, 1); OK (orbshapes::depthPercent (m.orbAutoDep[0][1]) == 50);
+        const int sh = m.orbAutoPat[0][1]; go (2); OK (m.orbAutoPat[0][1] != sh); go (3); OK (m.orbAutoPat[0][1] == sh); if (sh < 0) go (2); sig();
+        OK (m.orbAutoSpd[0][1] == orbshapes::defaultSpeed); knob (3, 1); OK (m.orbAutoSpd[0][1] == 3); knob (3, 1); OK (m.orbAutoSpd[0][1] == 4); for (int i = 0; i < 4; ++i) knob (3, -1); OK (m.orbAutoSpd[0][1] == 0); sig();
+        const int hold = e.holdMode[0].load(); knob (5, 1); OK (e.holdMode[0].load() == hold && m.orbAutoSpd[0][2] == orbshapes::defaultSpeed);
+        OK (! m.orbRecArmed); go (39); pump (30); OK (m.orbRecArmed && m.s88RingsOpen); sig(); go (39); pump (30); OK (! m.orbRecArmed);   // ξανά το κουμπί = Rec motion
+        m.selectBlock (1); sig(); OK (m.orbTarget (1, 4) == nullptr); m.selectBlock (0);
+        go (1); OK (m.s88RingLearning (1)); go (35); OK (! m.s88RingsOpen && m.knobStage == 0 && m.orbTarget (0, 4) != nullptr && e.pendingBlock() < 0);
+        std::printf ("rings: %d έλεγχοι, %d αποτυχίες\n", cnt, bad); std::fflush (stdout); _exit (bad ? 1 : 0);
     }
     if (mode == "s88")
     {

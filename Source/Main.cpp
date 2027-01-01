@@ -1305,7 +1305,8 @@ private:
         if (ctl >= 200 && ctl < 208 && ! listOpen && s88PlugLayer()) { s88KnobTurn (ctl - 200, v); return; }   // οθόνες plugin: τα 8 knobs
         if (ctl >= 200 && ctl < 308)   // ποτενσιόμετρα και touch του S88: στην οθόνη του block, αλλού δεν χρησιμοποιούνται
         {
-            if (! listOpen && s88BlockOpen()) { if (ctl >= 300) s88BlockTap (ctl - 300, v != 0); else s88BlockKnob (ctl - 200, v); }
+            if (! listOpen && s88RingsOpen && engine.pendingBlock() < 0) { if (ctl >= 300) s88RingAcc[ctl - 300] = 0.0f; else s88RingKnob (ctl - 200, v); }
+            else if (! listOpen && s88BlockOpen()) { if (ctl >= 300) s88BlockTap (ctl - 300, v != 0); else s88BlockKnob (ctl - 200, v); }
             return;
         }
         if (! listOpen && s88PlugLayer())
@@ -1322,7 +1323,7 @@ private:
         if (ctl == 100)   // περιστροφή: + = δεξιά
         {
             if (listOpen) list.wallStep (v > 0 ? 1 : -1);
-            else if (s88RingsOpen) orbShapeStep (s88Ring, v > 0 ? 1 : -1);   // Orb Rings: περιστροφή = σχέδιο του επιλεγμένου ring
+            else if (s88RingsOpen) s88RingSelect (s88Ring + (v > 0 ? 1 : -1));
             else if (s88ChainOpen()) s88ChainTurn (v > 0 ? 1 : -1);
             else if (s88BlockOpen()) s88BlockTurn (v > 0 ? 1 : -1);
             return;
@@ -1373,14 +1374,11 @@ private:
         {
             switch (ctl)
             {
-                case 1:   // πάτημα encoder: ring χωρίς ανάθεση → μαθαίνει παράμετρο (άγγιξέ την στο plugin)· με ανάθεση δεν κάνει τίποτα (το ring αλλάζει με κλίση αριστερά/δεξιά)
-                    if (isActive (selected) && orbTarget (selected, s88Ring * 4) == nullptr) startKnobLearn (s88Ring * 4);
-                    else orbDepthStep (s88Ring, 1);   // με ανάθεση: επόμενο ποσοστό (100 → 75 → 50 → 35 → 20 → 10 → 100)
-                    return;
-                case 2: orbSpeedStep (s88Ring, 1); return;    // κλίση πάνω = ταχύτερο
-                case 3: orbSpeedStep (s88Ring, -1); return;   // κλίση κάτω = πιο αργό
-                case 4: s88Ring = (s88Ring + 3) % 4; orbSelRing = s88Ring; return;
-                case 5: s88Ring = (s88Ring + 1) % 4; orbSelRing = s88Ring; return;
+                case 1: s88RingAssign (s88Ring); return;
+                case 2: orbShapeStep (s88Ring, 1); return;    // κλίση πάνω / κάτω = το σχέδιο της κίνησης
+                case 3: orbShapeStep (s88Ring, -1); return;
+                case 4: s88RingSelect (s88Ring - 1); return;
+                case 5: s88RingSelect (s88Ring + 1); return;
                 default: break;
             }
         }
@@ -1408,7 +1406,7 @@ private:
             case 36: s88Chain = 0; onVstClick(); break;
             case 37: s88ChainButton (2); break;
             case 38: s88ChainButton (3); break;
-            case 39: s88Chain = 0; if (! s88RingsOpen) { s88RingsOpen = true; s88Ring = 0; s88Slot = 0; } else motionTile.triggerClick(); break;   // 1ο πάτημα: οθόνη Orb Rings· 2ο: Rec motion (η οθόνη μένει)
+            case 39: s88Chain = 0; if (! s88RingsOpen) { s88RingsOpen = true; s88Ring = 0; } else motionTile.triggerClick(); break;   // 1ο πάτημα: οθόνη Orb Rings· 2ο: Rec motion (η οθόνη μένει)
             default: break;
         }
     }
@@ -1936,13 +1934,6 @@ private:
         toBgr565 (R, buf); keyScreens.submit (1, buf.data());
     }
 
-    // 2: το σχέδιο συνεχίζεται από την αριστερή οθόνη στη δεξιά (οθαλμαπάτη χωρίς διακοπή)
-    void drawS88Art (Graphics& gl, Graphics& gRt)
-    {
-        gl.fillAll (Colours::black);   // χωρίς σχέδια και χρώματα: καθαρό μαύρο (η λωρίδα με τις λέξεις είναι από πάνω)
-        gRt.fillAll (Colours::black);
-    }
-
     // 3: η λίστα plugins, ένας τοίχος και στις δύο οθόνες: 2 σειρές των 8, τα αγαπημένα πρώτα με αστέρι. Πάνω δεξιά το block όπου θα μπει
     std::map<String, Image> s88WallThumbs;   // οι εικόνες στο μέγεθος του πλακιδίου, όσο είναι ανοιχτή η λίστα ή τα FX
     int s88WallTop = 0;                      // πρώτη ορατή σειρά
@@ -2003,7 +1994,7 @@ private:
 
     String s88Sig;
     bool s88RingsOpen = false, s88Blink = false;
-    int s88Ring = 0, s88Slot = 0;   // επιλεγμένο ring (0..3) και θέση παραμέτρου (0..3)
+    int s88Ring = 0;   // επιλεγμένο ring (0..3)
 
     // ---- Οθόνη Block (S88) ----
     // Αριστερά όλα τα blocks, μία σειρά για κάθε set· δεξιά όλες οι λειτουργίες του επιλεγμένου σε τρεις σειρές.
@@ -2610,6 +2601,47 @@ private:
         }
     }
 
+    // ---- Orb Rings (S88): κάθε ring έχει δύο knobs, AMOUNT και SPEED. Encoder: περιστροφή = ring, κλίση πάνω / κάτω = σχέδιο, πάτημα = ανάθεση ----
+    float s88RingAcc[8] = {};
+    bool s88RingLearning (int r) const { return knobStage != 0 && knobSlot == r * 4; }
+    void s88RingSelect (int r)
+    {
+        r = jlimit (0, 3, r);
+        if (r == s88Ring) return;
+        if (knobStage != 0) stopKnobLearn();
+        s88Ring = orbSelRing = r;
+        syncOrbAuto();
+    }
+    void s88RingAssign (int r)
+    {
+        if (s88RingLearning (r)) { stopKnobLearn(); setMessage (gr ("Assignment cancelled")); return; }
+        if (! isActive (selected)) { setMessage (gr ("Load an instrument (VST) first")); return; }
+        if (panelMode == panelMaster) header.onMaster();
+        panelMode = panelInstrument;   // το παράθυρο του plugin μπροστά, για να κουνήσεις το χειριστήριο
+        updateEditor();
+        toggleWindowForPanel (false);
+        startKnobLearn (r * 4);
+    }
+    void s88RingKnob (int k, int d)
+    {
+        const int r = k / 2;
+        if (orbTarget (selected, r * 4) == nullptr) return;
+        auto& a = s88RingAcc[k];
+        if ((float) d * a < 0.0f) a = 0.0f;   // αλλαγή φοράς: ξεκινάει από την αρχή
+        a += (float) d;
+        const float thr = k % 2 == 0 ? 48.0f : 128.0f;   // μονάδες encoder (1024 = μια περιστροφή)
+        const int n = (int) (a / thr);
+        if (n == 0) return;
+        a -= (float) n * thr;
+        auto& dep = orbAutoDep[(size_t) selected][(size_t) r];
+        for (int i = 0; i < std::abs (n); ++i)
+        {
+            if (k % 2 != 0) { if (orbAutoPat[(size_t) selected][(size_t) r] != orbshapes::userShape) orbSpeedStep (r, n); }   // η γραμμένη κίνηση πάει πάντα με τα 16 μέτρα
+            else if (n > 0 ? dep > 0 : dep < orbshapes::depthSteps - 1) orbDepthStep (r, n > 0 ? -1 : 1);                      // οι θέσεις πάνε από το 100% προς το 0%
+        }
+        saveNow();
+    }
+
     // Orb Rings: υπογραφή περιεχομένου (επιλογή, σχέδιο, ταχύτητα, τιμή, θέση της τελείας, θέση στα 16 μέτρα): ξαναστέλνεται μόνο αν άλλαξε κάτι
     String s88RingsSig()
     {
@@ -2625,81 +2657,67 @@ private:
         return s;
     }
 
-    // Orb Rings: 2 ring ανά οθόνη, ένας μεγάλος κύκλος ανά ring (σύμβολο σχεδίου + τελεία), από κάτω η ανάθεση και η τιμή, δεξιά 5 τελείες ταχύτητας.
-    // Λευκό περίγραμμα στο επιλεγμένο ring. Κάτω γραμμή = τα 16 μέτρα (κόκκινη όσο γράφει το Rec motion).
+    // Orb Rings: 2 ανά οθόνη. Τόξο = AMOUNT, μέσα το σχέδιο και η τελεία που κινείται. Κάτω κόκκινη γραμμή = τα 16 μέτρα, όσο γράφει το Rec motion
     void drawS88OrbRings (Graphics& gl, Graphics& gRt)
     {
-        drawS88Art (gl, gRt);
         static const Colour rc[4] { Colour (0xffd96b4a), Colour (0xffe8b94a), Colour (0xff4a9ab8), Colour (0xffa86a9a) };
-        const Colour white (0xffffffff), dim (0xffb0aaa2), none (0xff6a645e);
-        const float ph = (float) (std::fmod (jmax (0.0, engine.beatPosOut.load()), 64.0) / 64.0);
-        const bool ok = selected >= 0 && selected < flow::numBlocks;
-        Graphics* gs[2] = { &gl, &gRt };
-        for (int sc = 0; sc < 2; ++sc)
+        const Colour white (0xffffffff), lab (0xffb9b3ac), dim (0xff77716a), faint (0xff4a4540);
+        auto font = [this] (float size) { return hobby::makeFont (typeface, size).boldened(); };
+        const bool ok = isActive (selected);
+        const size_t b = (size_t) (ok ? selected : 0);
+        gl.fillAll (Colours::black); gRt.fillAll (Colours::black);
+        for (int r = 0; r < 4; ++r)
         {
-            auto& g = *gs[sc];
-            g.setColour (Colour (0xff1c1a19).withAlpha (0.8f));
-            g.fillRoundedRectangle (14.0f, 50.0f, 452.0f, 208.0f, 14.0f);
-            g.setColour (Colour (0xff3a3430)); g.fillRect (240.0f, 66.0f, 1.0f, 176.0f);
-            for (int i = 0; i < 2; ++i)
+            auto& g = r < 2 ? gl : gRt;
+            const Rectangle<float> c (4.0f + (float) (r % 2) * 240.0f, 46.0f, 232.0f, 218.0f), badge (c.getX() + 10.0f, 55.0f, 26.0f, 26.0f);
+            const float cx = c.getCentreX(), cy = 138.0f, cr = 40.0f;
+            auto* p = orbTarget (selected, r * 4);
+            const bool on = r == s88Ring, learn = s88RingLearning (r);
+            const int shape = ok ? orbAutoPat[b][(size_t) r] : -1, amount = ok ? orbshapes::depthPercent (orbAutoDep[b][(size_t) r]) : 0;
+            g.setColour (on ? Colour (0xff2b2826) : Colour (0xff1f1d1c)); g.fillRoundedRectangle (c, 10.0f);
+            if (on) { g.setColour (white); g.drawRoundedRectangle (c.reduced (1.5f), 9.0f, 3.0f); }
+            g.setColour (rc[r]); g.fillEllipse (badge);
+            g.setColour (Colour (0xff1c1a19)); g.setFont (font (19.0f)); g.drawText (String (r + 1), badge, Justification::centred, false);
+            g.setColour (learn ? Colour (0xffe8b94a) : p != nullptr ? white : dim); g.setFont (font (22.0f));
+            g.drawFittedText (learn ? String ("MOVE A KNOB") : p != nullptr ? p->getName (32) : String ("ASSIGN"), Rectangle<int> ((int) c.getX() + 44, 54, 180, 28), Justification::centredLeft, 1, 0.6f);
+
+            g.setColour (Colour (0xff131211)); g.fillEllipse (cx - cr, cy - cr, 2.0f * cr, 2.0f * cr);
+            g.setColour (Colour (0xff3a3632)); g.drawEllipse (cx - cr - 5.0f, cy - cr - 5.0f, 2.0f * cr + 10.0f, 2.0f * cr + 10.0f, 5.0f);
+            if (p != nullptr)
             {
-                const int r = sc * 2 + i;
-                const float x0 = i == 0 ? 26.0f : 246.0f;
-                const float cx = x0 + 88.0f, cy = 146.0f, cr = 40.0f;
-                g.setColour (rc[r]); g.fillEllipse (x0, 60.0f, 20.0f, 20.0f);
-                g.setColour (white); g.setFont (hobby::makeFont (typeface, 19.0f).boldened());
-                g.drawText ("Ring " + String (r + 1), Rectangle<float> (x0 + 28.0f, 57.0f, 150.0f, 26.0f), Justification::centredLeft, false);
-                auto* p = knobTarget (r * 4);
-                const int sh = ok ? orbAutoPat[(size_t) selected][(size_t) r] : -1;
-                const int sp = ok ? orbAutoSpd[(size_t) selected][(size_t) r] : orbshapes::defaultSpeed;
-                g.setColour (Colour (0xff2e2a27)); g.fillEllipse (cx - cr, cy - cr, 2.0f * cr, 2.0f * cr);
-                g.setColour (s88Ring == r ? white : Colour (0xff4a443f));
-                g.drawEllipse (cx - cr, cy - cr, 2.0f * cr, 2.0f * cr, s88Ring == r ? 3.0f : 2.0f);
-                if (p != nullptr && sh >= 0)
+                if (amount > 0)
                 {
-                    orbshapes::drawSymbol (g, sh, { cx, cy }, cr * 0.62f, Colour (0xfff2eee8), hobby::makeFont (typeface, 20.0f));
-                    const auto dp = orbPos[(size_t) selected][(size_t) r];
-                    g.setColour (rc[r]); g.fillEllipse (cx + dp.x * cr * 0.62f - 5.0f, cy + dp.y * cr * 0.62f - 5.0f, 10.0f, 10.0f);
+                    Path arc; arc.addCentredArc (cx, cy, cr + 5.0f, cr + 5.0f, 0.0f, 0.0f, MathConstants<float>::twoPi * jmin (0.9999f, (float) amount * 0.01f), true);
+                    g.setColour (rc[r]); g.strokePath (arc, PathStrokeType (5.0f));
                 }
-                if (p != nullptr)   // ποσοστό ανάθεσης: τόξο γύρω από τον κύκλο, από την κορυφή δεξιόστροφα (0% = μόνο η αχνή γραμμή, 100% = ολόκληρος κύκλος)
+                if (shape >= 0)
                 {
-                    const int dpi = ok ? orbAutoDep[(size_t) selected][(size_t) r] : 0;
-                    const float fr = (float) orbshapes::depthPercent (dpi) * 0.01f, ra = cr + 8.0f;
-                    Path track; track.addCentredArc (cx, cy, ra, ra, 0.0f, 0.0f, MathConstants<float>::twoPi, true);
-                    g.setColour (Colour (0xff3a3430)); g.strokePath (track, PathStrokeType (3.0f));
-                    if (fr > 0.0f)
-                    {
-                        Path ar; ar.addCentredArc (cx, cy, ra, ra, 0.0f, 0.0f, MathConstants<float>::twoPi * jmin (0.9999f, fr), true);
-                        g.setColour (Colour (0xffe8b94a)); g.strokePath (ar, PathStrokeType (5.0f));
-                    }
+                    const auto dot = orbPos[b][(size_t) r];
+                    orbshapes::drawSymbol (g, shape, { cx, cy }, cr * 0.66f, Colour (0xfff2eee8), font (20.0f));
+                    g.setColour (rc[r]); g.fillEllipse (cx + dot.x * cr * 0.66f - 5.0f, cy + dot.y * cr * 0.66f - 5.0f, 10.0f, 10.0f);
                 }
-                for (int d = 0; d < orbshapes::speedSteps; ++d)   // πάνω = ταχύτερο
+                if (on)   // κλίση πάνω / κάτω = το σχέδιο
                 {
-                    const int lvl = orbshapes::speedSteps - 1 - d;
-                    const float dy = cy - 32.0f + (float) d * 16.0f;
-                    const bool cur = lvl == sp && sh >= 0 && sh != orbshapes::userShape;
-                    g.setColour (cur ? white : Colour (0xff5a544e));
-                    const float dr = cur ? 4.5f : 3.0f;
-                    g.fillEllipse (x0 + 158.0f - dr, dy - dr, 2.0f * dr, 2.0f * dr);
-                }
-                if (p != nullptr)
-                {
-                    g.setFont (hobby::makeFont (typeface, 17.0f)); g.setColour (white);
-                    g.drawText (p->getName (24), Rectangle<float> (x0, cy + cr + 8.0f, 190.0f, 22.0f), Justification::centred, true);
-                    g.setFont (hobby::makeFont (typeface, 15.0f).boldened()); g.setColour (dim);
-                    g.drawText (String (roundToInt (jlimit (0.0f, 1.0f, p->getValue()) * 100.0f)) + "%", Rectangle<float> (x0, cy + cr + 30.0f, 190.0f, 20.0f), Justification::centred, false);
-                }
-                else
-                {
-                    g.setFont (hobby::makeFont (typeface, 16.0f)); g.setColour (none);
-                    g.drawText (knobStage != 0 && knobSlot == r * 4 ? String::fromUTF8 ("touch a parameter\xe2\x80\xa6") : String ("not assigned"), Rectangle<float> (x0, cy + cr + 8.0f, 190.0f, 22.0f), Justification::centred, false);
-                    g.setFont (hobby::makeFont (typeface, 12.0f));
-                    g.drawText ("push to assign", Rectangle<float> (x0, cy + cr + 30.0f, 190.0f, 18.0f), Justification::centred, false);
+                    g.setColour (white);
+                    for (float s : { -1.0f, 1.0f }) { Path a; a.addTriangle (cx + 72.0f, cy + s * 24.0f, cx + 63.0f, cy + s * 14.0f, cx + 81.0f, cy + s * 14.0f); g.fillPath (a); }
                 }
             }
-            g.setColour (Colour (0xff3a3430)); g.fillRect (0, 266, KeyScreens::width, 6);
-            const float fw = jlimit (0.0f, (float) KeyScreens::width, ph * 2.0f * (float) KeyScreens::width - (float) (sc * KeyScreens::width));
-            g.setColour (orbRecArmed ? hobby::kCoral : Colour (0xffc9c3ba)); g.fillRect (0.0f, 266.0f, fw, 6.0f);
+            else { g.setColour (on ? white : Colour (0xff5a544e)); g.fillRect (cx - 11.0f, cy - 2.0f, 22.0f, 4.0f); g.fillRect (cx - 2.0f, cy - 11.0f, 4.0f, 22.0f); }
+
+            for (int k = 0; k < 2; ++k)   // κάτω από το κάθε knob η τιμή του
+            {
+                const Rectangle<float> t (c.getX() + (float) k * 120.0f, 196.0f, 112.0f, 66.0f);
+                const bool live = p != nullptr && (k == 0 || (shape >= 0 && shape != orbshapes::userShape));
+                g.setColour (live ? lab : faint); g.setFont (font (18.0f)); g.drawText (k == 0 ? "AMOUNT" : "SPEED", t.withHeight (20.0f), Justification::centred, false);
+                g.setColour (live ? rc[r] : faint); g.setFont (font (31.0f));
+                g.drawText (! live ? String::fromUTF8 ("\xe2\x80\x93") : k == 0 ? String (amount) + "%" : String (roundToInt (orbshapes::periodSeconds (orbAutoSpd[b][(size_t) r]))) + " s", t.withTrimmedTop (22.0f).withHeight (36.0f), Justification::centred, false);
+            }
+        }
+        if (orbRecArmed)
+        {
+            const float w = (float) KeyScreens::width, x = (float) (std::fmod (jmax (0.0, engine.beatPosOut.load()), 64.0) / 64.0) * 2.0f * w;
+            gl.setColour (hobby::kRed); gl.fillRect (0.0f, 267.0f, jmin (w, x), 5.0f);
+            gRt.setColour (hobby::kRed); gRt.fillRect (0.0f, 267.0f, jmax (0.0f, x - w), 5.0f);
         }
     }
 
