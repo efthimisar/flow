@@ -78,7 +78,8 @@ RecorderEngine::RecorderEngine() : juce::Thread ("FlowRecorderWriter") {}
 RecorderEngine::~RecorderEngine()
 {
     stopWorker();
-    if (writer != nullptr) finishTake (false);
+    if (taking) finishTake (false);
+    dropExport (ExportState::Idle);
 }
 
 void RecorderEngine::startWorker() { startThread (juce::Thread::Priority::normal); }
@@ -90,7 +91,8 @@ void RecorderEngine::prepare (double sr)
 
     const bool wasPrepared = prepared.exchange (false);
     stopWorker();
-    if (wasPrepared && writer != nullptr) { finishTake (false); resetArmed(); }   // άλλαξε το sample rate μέσα σε λήψη
+    if (wasPrepared) dropExport (ExportState::Failed);   // το export δεν αλλάζει sample rate στη μέση
+    if (wasPrepared && taking) { finishTake (false); resetArmed(); }   // άλλαξε το sample rate μέσα σε λήψη
 
     sampleRate = sr;
     const int cap = (int) std::ceil (4.0 * sr);
@@ -209,7 +211,7 @@ void RecorderEngine::trackState (double bpm, const int* off, const int* stopped,
 
 void RecorderEngine::drainInfo (bool atStart)
 {
-    const bool rec = atStart || (getState() == State::Recording && writer != nullptr);
+    const bool rec = atStart || (getState() == State::Recording && taking);
     for (;;)
     {
         const int ready = infoFifo.getNumReady();
@@ -404,7 +406,7 @@ void RecorderEngine::drainMidi()
         if (ready <= 0) break;
         int s1, n1, s2, n2;
         midiFifo.prepareToRead (ready, s1, n1, s2, n2);
-        const bool rec = getState() == State::Recording && writer != nullptr;
+        const bool rec = getState() == State::Recording && taking;
         const bool armedAuto = ! rec && getState() == State::Armed && autoMode.load();
         auto take = [&] (int start, int cnt)
         {
@@ -482,13 +484,14 @@ void RecorderEngine::resetArmed()
 
 void RecorderEngine::enterError()
 {
-    writer.reset();
+    writer.reset(); taking = false;
     for (auto& w : stemWriter) w.reset();
     state = (int) State::Error;
 }
 
 void RecorderEngine::closeWriters (bool& ok)
 {
+    taking = false;
     if (writer != nullptr) { ok = writer->sync() && ok; writer.reset(); }
     for (auto& w : stemWriter)
         if (w != nullptr) { w->sync(); w.reset(); }
@@ -554,7 +557,7 @@ void RecorderEngine::finishTake (bool full)
 // Αυτόματο κομμάτι: κόβει την ησυχία στο τέλος (κρατά kAutoTailSeconds), πετά πολύ σύντομα κομμάτια, και οπλίζει ξανά
 void RecorderEngine::finishAuto (bool full)
 {
-    if (! autoMode.load() || writer == nullptr) { finishTake (full); return; }
+    if (! autoMode.load() || ! taking) { finishTake (full); return; }
     const double sr = juce::jmax (1.0, sampleRate.load());
     const int64_t liveRel = lastLive - takeStartFrame;                       // τελευταίος ήχος/πλήκτρο μέσα στο κομμάτι
     const int64_t keep = juce::jlimit<int64_t> (0, framesWritten.load(), liveRel + (int64_t) (kAutoTailSeconds * sr));
@@ -562,14 +565,14 @@ void RecorderEngine::finishAuto (bool full)
     {
         bool ok = true;
         closeWriters (ok);
-        masterFile.deleteFile();
-        for (int b = 0; b < kStems; ++b) { stemFile[b].deleteFile(); midiFile[b].deleteFile(); }
+        if (kAutoWav) masterFile.deleteFile();
+        if (kStemsZip) for (int b = 0; b < kStems; ++b) { stemFile[b].deleteFile(); midiFile[b].deleteFile(); }
         resetArmed();
         return;
     }
     if (keep < framesWritten.load())
     {
-        writer->truncateFrames (keep);
+        if (writer != nullptr) writer->truncateFrames (keep);
         for (auto& w : stemWriter) if (w != nullptr) w->truncateFrames (keep);
         framesWritten = keep;
         const int64_t endFrame = takeStartFrame + keep;
@@ -582,14 +585,17 @@ void RecorderEngine::finishAuto (bool full)
 
 void RecorderEngine::startTake (int backFrames)
 {
-    juce::File dir = getFolder();
-    if (! dir.createDirectory().wasOk() || ! dir.hasWriteAccess()) { enterError(); return; }
-    const auto base = makeTakeBase (dir, juce::Time::getCurrentTime());
-    masterFile = base.withFileExtension ("wav");
-    zipFile = base.withFileExtension ("zip");
-
-    auto w = std::make_unique<WavWriter> (masterFile, sampleRate.load());
-    if (! w->ok()) { enterError(); return; }
+    juce::File dir = getFolder(), base;
+    std::unique_ptr<WavWriter> w;
+    if (kAutoWav)
+    {
+        if (! dir.createDirectory().wasOk() || ! dir.hasWriteAccess()) { enterError(); return; }
+        base = makeTakeBase (dir, juce::Time::getCurrentTime());
+        masterFile = base.withFileExtension ("wav");
+        zipFile = base.withFileExtension ("zip");
+        w = std::make_unique<WavWriter> (masterFile, sampleRate.load());
+        if (! w->ok()) { enterError(); return; }
+    }
 
     for (auto& v : takeMidi) v.clear();
     takeInfo.clear();
@@ -605,7 +611,7 @@ void RecorderEngine::startTake (int backFrames)
     { const juce::ScopedLock sl (infoLock); infoStart = infoLatest; }
     takeStartTime = juce::Time::getCurrentTime();
     takeBpm = juce::jlimit (20.0, 400.0, tempoBpm.load());
-    for (int b = 0; b < kStems; ++b) midiFile[b] = dir.getChildFile (base.getFileName() + "_block" + juce::String (b + 1).paddedLeft ('0', 2) + ".mid");
+    if (kStemsZip) for (int b = 0; b < kStems; ++b) midiFile[b] = dir.getChildFile (base.getFileName() + "_block" + juce::String (b + 1).paddedLeft ('0', 2) + ".mid");
     takeMask = kStemsZip ? stemMaskNow.load() : 0u;
     for (int b = 0; b < kStems; ++b)
     {
@@ -618,6 +624,7 @@ void RecorderEngine::startTake (int backFrames)
 
     { const juce::ScopedLock sl (fileLock); currentFile = masterFile; }
     writer = std::move (w);
+    taking = true;
     framesWritten = 0;
     framesSinceSync = 0;
     tapeFull = false;
@@ -626,7 +633,7 @@ void RecorderEngine::startTake (int backFrames)
 
 bool RecorderEngine::writeRange (const juce::AudioBuffer<float>& src, int start, int n)
 {
-    if (! writer->write (src.getReadPointer (0) + start, src.getReadPointer (1) + start, n)) return false;
+    if (writer != nullptr && ! writer->write (src.getReadPointer (0) + start, src.getReadPointer (1) + start, n)) return false;
     for (int b = 0; b < kStems; ++b)
         if (stemWriter[b] != nullptr)
             if (! stemWriter[b]->write (src.getReadPointer (2 + 2 * b) + start, src.getReadPointer (3 + 2 * b) + start, n))
@@ -647,6 +654,7 @@ void RecorderEngine::workerStep()
         }
     }
 
+    if (exportCancel.exchange (false)) dropExport (ExportState::Idle);
     drainMidi();
     drainInfo (false);
     for (;;)
@@ -666,6 +674,7 @@ void RecorderEngine::workerStep()
         framesConsumed += cnt;
         const float* l = chunk.getReadPointer (0);
         const float* r = chunk.getReadPointer (1);
+        exportChunk (l, r, cnt);
 
         if (autoMode.load())
         {
@@ -685,7 +694,7 @@ void RecorderEngine::workerStep()
                 break;   // δεν ξεκινά μόνο του: περιμένει το πάτημα
             case State::Recording:
             {
-                if (writer == nullptr) break;
+                if (! taking) break;
                 const int64_t remaining = maxFrames - framesWritten.load();
                 const int todo = (int) juce::jmin<int64_t> (cnt, remaining);
                 if (todo > 0)
@@ -702,7 +711,7 @@ void RecorderEngine::workerStep()
                 if (framesSinceSync >= (int64_t) (kSyncSeconds * sampleRate.load()))
                 {
                     framesSinceSync = 0;
-                    bool ok = writer->sync();
+                    bool ok = writer == nullptr || writer->sync();
                     for (auto& w : stemWriter) if (w != nullptr) w->sync();
                     if (! ok) enterError();
                 }
@@ -712,5 +721,65 @@ void RecorderEngine::workerStep()
             case State::Error:
                 break;   // ο ήχος περνά αλλά δεν γράφεται
         }
+    }
+}
+
+// ---------------------------------------------------------------- export του κομματιού: μόνο όταν το ζητήσεις
+// Γράφει σε προσωρινό αρχείο· το WAV εμφανίζεται στον φάκελο μόνο ολόκληρο.
+bool RecorderEngine::beginExport()
+{
+    if (getExport() == ExportState::Running || ! prepared.load()) return false;
+    const juce::File dir = getFolder();
+    if (! dir.createDirectory().wasOk() || ! dir.hasWriteAccess()) return false;
+    const auto target = makeTakeBase (dir, juce::Time::getCurrentTime()).withFileExtension ("wav");
+    exportPart = dir.getChildFile ("." + target.getFileName() + ".part");
+    auto w = std::make_unique<WavWriter> (exportPart, sampleRate.load());
+    if (! w->ok()) { w.reset(); exportPart.deleteFile(); return false; }
+    { const juce::ScopedLock sl (fileLock); exportFile = target; }
+    exportWriter = std::move (w);               // ο worker δεν το αγγίζει πριν γίνει Running
+    exportFrom = exportTail = exportTo = -1; exportDropped = dropped.load(); exportCancel = false;
+    exportSt = (int) ExportState::Running;
+    return true;
+}
+juce::File RecorderEngine::getExportFile() const { const juce::ScopedLock sl (fileLock); return exportFile; }
+
+void RecorderEngine::dropExport (ExportState next)
+{
+    if (getExport() != ExportState::Running) return;
+    exportWriter.reset();
+    exportPart.deleteFile();
+    exportSt = (int) next;
+}
+
+void RecorderEngine::exportChunk (const float* l, const float* r, int n)
+{
+    if (getExport() != ExportState::Running) return;
+    const int64_t a = framesConsumed - n, from = exportFrom.load(), tail = exportTail.load(), to = exportTo.load();
+    if (dropped.load() != exportDropped) { dropExport (ExportState::Failed); return; }   // έχασε ήχο: καλύτερα κανένα αρχείο παρά ένα με κενό
+    if (from < 0) return;
+    const int s = (int) juce::jlimit<int64_t> (0, n, from - a), e = to < 0 ? n : (int) juce::jlimit<int64_t> (0, n, to - a);
+    if (e > s)
+    {
+        bool ok = true;
+        const int64_t fade0 = tail < 0 ? -1 : tail + (int64_t) ((kExportTailSeconds - 1.0) * sampleRate.load());
+        if (fade0 >= 0 && a + e > fade0)        // ουρά που δεν σβήνει μόνη της: χαμηλώνει στο τελευταίο δευτερόλεπτο
+        {
+            exportL.assign (l + s, l + e); exportR.assign (r + s, r + e);
+            for (int i = 0; i < e - s; ++i)
+            {
+                const float g = (float) juce::jlimit (0.0, 1.0, 1.0 - (double) (a + s + i - fade0) / sampleRate.load());
+                exportL[(size_t) i] *= g; exportR[(size_t) i] *= g;
+            }
+            ok = exportWriter->write (exportL.data(), exportR.data(), e - s);
+        }
+        else ok = exportWriter->write (l + s, r + s, e - s);
+        if (! ok) { dropExport (ExportState::Failed); return; }
+    }
+    if (to >= 0 && framesConsumed >= to)
+    {
+        const bool ok = exportWriter->sync();
+        exportWriter.reset();
+        if (! ok || ! exportPart.moveFileTo (getExportFile())) { exportPart.deleteFile(); exportSt = (int) ExportState::Failed; return; }
+        exportSt = (int) ExportState::Done;
     }
 }

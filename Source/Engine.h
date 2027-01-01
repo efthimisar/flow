@@ -1531,6 +1531,7 @@ namespace flow
         void stopAllProcess (double beat0, double beat1)
         {
             const auto now = juce::Time::getMillisecondCounter();
+            if (exporting()) exportGuard();
             if (const int c = tapeCmd.load(); seenTape != c && (piece.playing || (pieceView.load() != 0 && piece.ready() && recorder.getState() != RecorderEngine::State::Recording)))
             {   // Linear: το ίδιο κουμπί παίζει ή σταματά το κομμάτι. Οι λούπες, τα sequencers και το Rec Audio-In loop σταματούν όπως με το Stop όλων
                 if ((c - seenTape) & 1) { if (piece.playing) piece.stop(); else piece.start(); }
@@ -1582,6 +1583,7 @@ namespace flow
         {
             auto binds = bindPiece (d.get());
             const juce::ScopedLock sl (lock);
+            if (exporting()) exportDrop();
             releaseKnobs(); std::swap (pieceBinds, binds);
             piece.setCycle (-1.0, -1.0); pieceCycle = { -1.0, -1.0 }; linearMark = {};   // άλλο κομμάτι
             piece.stop(); piece.pos = 0.0; piecePos = 0.0; pieceSeek = -1.0; piecePlaying = 0;
@@ -1646,33 +1648,35 @@ namespace flow
             for (auto& v : pieceBinds) for (auto& k : v) { if (k.active && ! k.touched) k.p->setValue (k.before); k.active = k.touched = false; }
         }
         void rebindPiece() { auto f = bindPiece (piece.score.get()); const juce::ScopedLock sl (lock); keepKnobs (f); }
+        bool pieceDrives() const { return piece.playing || (exportPhase.load() == expTail && piece.ready()); }   // στην ουρά του export οι καμπύλες μένουν στην τελευταία τιμή τους
+        double pieceAt() const { return piece.playing ? piece.to() : piece.score->length; }
         void pieceKnobs (int b)                      // audio thread, πριν από το plugin: μία τιμή ανά buffer
         {
             auto& v = pieceBinds[(size_t) b];
             for (auto& k : v)
             {
-                if (! piece.playing) { if (k.active && ! k.touched) k.p->setValue (k.before); k.active = k.touched = false; continue; }
+                if (! pieceDrives()) { if (k.active && ! k.touched) k.p->setValue (k.before); k.active = k.touched = false; continue; }
                 if (! k.active) { k.active = true; k.touched = false; k.before = k.p->getValue(); k.sent = -1.0f; }
                 if (k.touched || k.j >= piece.score->lanes[(size_t) b].curves.size()) continue;
-                const float x = piece.score->lanes[(size_t) b].curves[k.j].at (piece.to());
+                const float x = piece.score->lanes[(size_t) b].curves[k.j].at (pieceAt());
                 if (std::abs (x - k.sent) > 2.0e-5f) { k.p->setValue (x); k.sent = x; }
             }
         }
         float pieceLevel (int b, float pos)          // η θέση έντασης που ισχύει τώρα
         {
             auto& v = pieceVol[(size_t) b];
-            if (! piece.playing) { v.active = false; return pos; }
+            if (! pieceDrives()) { v.active = false; return pos; }
             const auto& c = piece.score->lanes[(size_t) b].curves;
             if (c.empty() || c[0].slot >= 0) return pos;
             if (! v.active) { v.active = true; v.touched = false; v.start = pos; }
             if (std::abs (pos - v.start) > 0.02f) v.touched = true;
-            return v.touched ? pos : c[0].at (piece.to());
+            return v.touched ? pos : c[0].at (pieceAt());
         }
         // message thread: το μέρος που διάλεξες στο Linear (lane ή όλα τα blocks), και ο κύκλος
         struct LinearMark { int lane = LinearTake::all; double s = 0.0, e = 0.0; bool on() const { return e > s; } } linearMark;
         std::pair<double, double> pieceCycle { -1.0, -1.0 };
         bool cycleOn() const { return pieceCycle.second > pieceCycle.first; }
-        void setPieceCycle (double from, double to) { pieceCycle = { from, to }; const juce::ScopedLock sl (lock); piece.setCycle (from, to); }
+        void setPieceCycle (double from, double to) { pieceCycle = { from, to }; const juce::ScopedLock sl (lock); if (! exporting()) piece.setCycle (from, to); }
         int linearCurve = 0;                         // message thread: ποια καμπύλη του επιλεγμένου block έχουν η οθόνη και τα strips του Jam
         int curveOf (int b) const { return juce::jlimit (0, juce::jmax (0, linear.numCurves (b) - 1), linearCurve); }
         // message thread, πριν από το linear.poll: οι κινήσεις των knobs πάνε στη λήψη, ή παίρνουν τον έλεγχο από την καμπύλη
@@ -1723,7 +1727,13 @@ namespace flow
             const int pc = panicCount.load();
             if (piece.playing && (pc != piecePanic || recorder.getState() == RecorderEngine::State::Recording)) piece.stop();   // Panic, ή νέα λήψη με το A#0
             piecePanic = pc;
-            piece.begin (blkSamples, sampleRate.load());
+            if (exportPhase.load() == expWait && exportQuiet >= (juce::int64) (0.25 * sampleRate.load())) { piece.pos = 0.0; piece.start(); recorder.exportStart(); exportPhase = expPlay; }
+            const bool ended = ! piece.begin (blkSamples, sampleRate.load());
+            if (exportPhase.load() == expPlay && ! piece.playing)
+            {
+                if (ended) { recorder.exportTailStart(); exportQuiet = exportCount = 0; exportPhase = expTail; }
+                else exportDrop();                   // σταμάτησε στη μέση: μισό αρχείο δεν μένει
+            }
             const auto now = juce::Time::getMillisecondCounter();
             if (piece.playing)
             {
@@ -1731,9 +1741,63 @@ namespace flow
                 head.playing = piece.pluginsRun();
                 pieceLastMs = now; pieceRan = true;
             }
+            else if (exportPhase.load() == expTail) { for (auto* h : { &head, &headAlways }) h->bpm = piece.tempo(); pieceLastMs = now; }   // οι επαναλήψεις σβήνουν στο tempo του κομματιού
             if (pieceRan && ! piece.playing && now - pieceLastMs > 8000) pieceRan = false;
-            recorder.holdAuto (piece.playing ? 2 : pieceRan ? 1 : 0);
+            recorder.holdAuto (piece.playing || exporting() ? 2 : pieceRan ? 1 : 0);
             piecePlaying = piece.playing ? 1 : 0; piecePos = piece.pos;
+        }
+
+        //---- export: το κομμάτι παίζει μία φορά από την αρχή, όπως είναι διορθωμένο, και ό,τι βγαίνει από το master γράφεται σε WAV.
+        // Παίζει σε πραγματικό χρόνο, από τον ίδιο δρόμο με το Play: κάθε plugin ακούγεται στο αρχείο όπως το ακούς. Όσο κρατά, ό,τι παίζεις δεν ακούγεται.
+        enum { expOff = 0, expWait, expPlay, expTail };   // ησυχία πριν · παίζει · σβήνει η ουρά
+        std::atomic<int> exportPhase { expOff };
+        int exportPanic = 0;                         // κάτω από το lock
+        juce::int64 exportQuiet = 0, exportCount = 0;
+        bool exporting() const { return exportPhase.load() != expOff; }
+        enum class ExportStart { Ok, NoPiece, Recording, SoundLoading, NoAudio, NoFolder };
+        ExportStart startExport()                    // message thread
+        {
+            if (exporting() || recorder.getExport() == RecorderEngine::ExportState::Running) return ExportStart::Ok;
+            const auto al = audioLoop.getState();
+            if (recorder.getState() == RecorderEngine::State::Recording || linear.isOn() || al == AudioLoop::Rec || al == AudioLoop::Closing || al == AudioLoop::Over) return ExportStart::Recording;
+            if (! piece.ready()) return ExportStart::NoPiece;
+            if (! linear.getSoundName().empty() && linear.getSound() == nullptr) return ExportStart::SoundLoading;
+            if (numOutChannels.load() <= 0) return ExportStart::NoAudio;
+            if (! recorder.beginExport()) return ExportStart::NoFolder;
+            const juce::ScopedLock sl (lock);
+            piece.stop(); piece.setCycle (-1.0, -1.0);
+            seenTape = tapeCmd.load(); tapeTaps = 0;
+            exportPanic = ++panicCount;              // κλείνει ό,τι κρατιέται ή ηχεί
+            exportQuiet = exportCount = 0; exportPhase = expWait;
+            return ExportStart::Ok;
+        }
+        void cancelExport() { const juce::ScopedLock sl (lock); if (exporting()) { piece.stop(); exportDrop(); } }
+        double exportProgress() const { const double n = piece.score != nullptr ? piece.score->length : 0.0; const int p = exportPhase.load(); return p == expTail ? 1.0 : p == expPlay && n > 0.0 ? juce::jlimit (0.0, 1.0, piecePos.load() / n) : 0.0; }   // message thread
+        void exportDrop() { recorder.cancelExport(); exportEnded(); }        // κάτω από το lock
+        void exportEnded() { exportPhase = expOff; piece.setCycle (pieceCycle.first, pieceCycle.second); }
+        void exportGuard()                           // audio thread, αρχή κάθε buffer: μόνο το κομμάτι ακούγεται
+        {
+            if (tapeCmd.load() != seenTape || panicCount.load() != exportPanic || recorder.getState() == RecorderEngine::State::Recording || recorder.getExport() != RecorderEngine::ExportState::Running)
+            {   // Play/Stop, Panic ή νέα λήψη: ακυρώνεται
+                seenTape = tapeCmd.load(); piece.stop(); exportDrop(); return;
+            }
+            pieceSeek = -1.0;
+            loopsStopped = 1; pluginsRun = 0; stopAllAt = -1.0;
+            for (size_t b = 0; b < (size_t) numBlocks; ++b) { rowPend[b] = -1; rowPendRec[b] = 0; }
+        }
+        bool exportBlocks (const juce::MidiMessage& m) const   // τι δεν περνά από τα πλήκτρα και τα πετάλια όσο γράφεται: ό,τι αφήνεις περνά, για να μη μείνει τίποτα πατημένο
+        {
+            return ! (m.isNoteOff() || (m.isController() && m.getControllerNumber() == 64 && m.getControllerValue() < 64) || (m.isPitchWheel() && m.getPitchWheelValue() == 8192));
+        }
+        void exportMeter (float peak, int n)         // audio thread, πριν από το recorder.process
+        {
+            const int p = exportPhase.load();
+            if (p != expWait && p != expTail) return;
+            const double sr = sampleRate.load();
+            exportCount += n;
+            exportQuiet = peak < (p == expWait ? 1.0e-3f : 1.0e-4f) ? exportQuiet + n : 0;
+            if (p == expWait) { if (exportCount > (juce::int64) (4.0 * sr)) exportQuiet = exportCount; return; }   // κάτι που ηχεί μόνο του δεν το περιμένουμε άλλο
+            if (exportQuiet >= (juce::int64) (0.5 * sr) || exportCount >= (juce::int64) (RecorderEngine::kExportTailSeconds * sr)) { recorder.exportEnd(); exportEnded(); }
         }
 
         // το Play/Stop όλων φτάνει στα plugins και στο Rec Audio-In loop. Μια ηχογράφηση δεν κόβεται ποτέ: το Stop περιμένει να κλείσει η στρώση που γράφεται
@@ -1839,6 +1903,7 @@ namespace flow
         void audioDeviceStopped() override
         {
             const juce::ScopedLock sl (lock);
+            if (exporting()) { piece.stop(); exportDrop(); }   // η συσκευή έκλεισε στη μέση
             for (auto& B : blocks)
             {
                 if (B.plugin != nullptr) B.plugin->releaseResources();
@@ -1979,6 +2044,7 @@ namespace flow
             }
             if (inReady) audioLoop.process (audioInBuf.getWritePointer (0), audioInBuf.getWritePointer (1), numSamples, blkBeat0, blkBps, beatsPerBar);
             linearCapture.write (inReady ? audioInBuf.getReadPointer (0) : nullptr, inReady ? audioInBuf.getReadPointer (1) : nullptr, numSamples);
+            if (inReady && exporting()) audioInBuf.clear();      // export: μόνο ο ήχος του κομματιού, όχι ό,τι έρχεται τώρα
             if (pieceVoice.wants (piece) && audioInBuf.getNumSamples() >= numSamples)   // Linear: ο ήχος του κομματιού, μαζί με ό,τι παίζεις από πάνω, από τα ίδια εφέ
             {
                 if (! inReady) { audioInBuf.clear(); inReady = true; }
@@ -2167,6 +2233,7 @@ namespace flow
             {
                 juce::AudioBuffer<float> mview (masterBuf.getArrayOfWritePointers(), 2, numSamples);
                 juce::AudioBuffer<float> sview (stemBuf.getArrayOfWritePointers(), 2 * RecorderEngine::kStems, numSamples);
+                if (exporting()) exportMeter (juce::jmax (masterBuf.getMagnitude (0, 0, numSamples), masterBuf.getMagnitude (1, 0, numSamples)), numSamples);
                 recorder.process (mview, sview, stemMask);
             }
 
@@ -2934,6 +3001,7 @@ private:
             for (const auto metadata : midiIn)
             {
                 const auto msg = metadata.getMessage();
+                if (exporting() && exportBlocks (msg)) continue;
                 const int pos = juce::jlimit (0, numSamples - 1, metadata.samplePosition);
                 if (! msg.isMidiClock() && ! msg.isActiveSense()) ++midiCount;
                 if (msg.isNoteOnOrOff() || (msg.isController() && msg.getControllerNumber() == 64)) recorder.humanActivity();   // αυτόματο Rec Audio: παίζεις

@@ -59,6 +59,9 @@ public:
         std::function<int()> audioInGet, audioInPairGet, audioInLevelGet;   // Master: είσοδος ήχου (Off/On, ζεύγος 0..3, επίπεδο 0..3)
         std::function<void (int)> audioInSet, audioInPairSet, audioInLevelSet;
         std::function<String()> audioInInfo;
+        struct Export { double seconds = 0.0, progress = -1.0; juce::String done; };   // κομμάτι του Linear (0 = δεν υπάρχει) · < 0 = δεν γράφεται τώρα · το τελευταίο αρχείο
+        std::function<Export()> exportInfo;
+        std::function<void()> exportStart, exportCancel, exportShow;   // exportShow: το αρχείο στο Finder
         std::function<int()> recAutoGet;
         std::function<void (int)> recAutoSet;
         std::function<std::vector<PaintBlock>()> paintBlocks;
@@ -179,7 +182,7 @@ public:
         g.setColour (hobby::kScreen);
         g.fillRoundedRectangle (getLocalBounds().toFloat(), 14.0f);
 
-        static const char* titles[] = { "SETTINGS", "SAVE SET", "LOAD SET", "RESTORE LAST SESSION", "REC AUDIO FOLDER", "MASTER OUTPUT", "PANIC", "ORB IMAGES", "LOOP RECORDING", "MIDI LEARN", "WINDOW SIZE", "SMART MASTER", "BLOCK TOOLS", "ORB KNOBS", "SETS", "VOLUME PEDALS", "MY PLUGINS", "REC AUDIO INFO" };
+        static const char* titles[] = { "SETTINGS", "SAVE SET", "LOAD SET", "RESTORE LAST SESSION", "EXPORT", "MASTER OUTPUT", "PANIC", "ORB IMAGES", "LOOP RECORDING", "MIDI LEARN", "WINDOW SIZE", "SMART MASTER", "BLOCK TOOLS", "ORB KNOBS", "SETS", "VOLUME PEDALS", "MY PLUGINS", "REC AUDIO INFO" };
         g.setColour (dim()); g.setFont (font (13.0f, true));
         g.drawText (titles[(int) page], 40, 26, 500, 20, Justification::centredLeft, false);
         {
@@ -376,6 +379,11 @@ private:
                 g.strokePath (cb, PathStrokeType (2.0f));
                 break;
             }
+            case 22: // export: βέλος που βγαίνει από το κουτί
+                p.startNewSubPath (c.x, c.y + 4.0f); p.lineTo (c.x, c.y - 12.0f);
+                p.startNewSubPath (c.x - 6.0f, c.y - 6.5f); p.lineTo (c.x, c.y - 12.5f); p.lineTo (c.x + 6.0f, c.y - 6.5f);
+                p.startNewSubPath (c.x - 6.0f, c.y - 1.0f); p.lineTo (c.x - 11.0f, c.y - 1.0f); p.lineTo (c.x - 11.0f, c.y + 11.0f); p.lineTo (c.x + 11.0f, c.y + 11.0f); p.lineTo (c.x + 11.0f, c.y - 1.0f); p.lineTo (c.x + 6.0f, c.y - 1.0f);
+                g.strokePath (p, st); break;
             case 21: for (int i = 0; i < 3; ++i) g.fillEllipse (c.x - 16.0f + (float) i * 12.0f, c.y - 4.0f, 8.0f, 8.0f); break;   // τρεις τελείες: τα plugins που διαλέγω
             case 15: g.drawEllipse (c.x - 11.0f, c.y - 11.0f, 22.0f, 22.0f, 2.2f); g.fillEllipse (c.x - 3.0f, c.y - 3.0f, 6.0f, 6.0f); break;
             default: break;
@@ -395,7 +403,7 @@ private:
             { 9, "Loop recording", false, false, [this] { showPage (LoopRec); } },
             { 15, "Orb knobs", false, false, {}, true, 13 },
             { 11, "Smart master", false, false, {}, true, 11 },
-            { 4, "Rec Audio folder", false, false, [this] { showPage (RecFolder); } },
+            { 22, "Export", false, false, [this] { showPage (RecFolder); } },
             { 4, "Rec Audio info", false, false, [this] { showPage (PaintInfo); } },
             { 8, "Window size", false, false, [this] { showPage (WindowSize); } },
             { 10, "MIDI learn", false, false, [this] { showPage (Learn); } },
@@ -835,42 +843,84 @@ private:
     }
 
     // ---------- rec folder ----------
-    void paintRecFolder (juce::Graphics& g)
+    void paintRecFolder (juce::Graphics& g)   // το κομμάτι του Linear σε WAV, μόνο όταν το ζητήσεις, και σε ποιον φάκελο
     {
         using namespace juce;
+        const auto ex = host.exportInfo ? host.exportInfo() : Host::Export();
+        const int W = getWidth(), H = getHeight(), w = jmin (820, W - 80);
+        const bool tight = H < 420;
+        auto head = [&] (const String& t, int y) { g.setColour (dim()); g.setFont (font (12.0f, true)); g.drawText (t, 40, y, 300, 16, Justification::centredLeft, false); };
+        auto box = [&] (Rectangle<int> r) { g.setColour (Colour (0xff36322f)); g.fillRoundedRectangle (r.toFloat(), 10.0f); g.setColour (lineC()); g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 10.0f, 1.0f); };
+        auto clock = [] (double s) { const int n = (int) s; return String (n / 60) + ":" + String (n % 60).paddedLeft ('0', 2); };
+
+        // το κομμάτι
+        int y = tight ? 58 : 66;
+        head ("Linear", y); y += 20;
+        const Rectangle<int> row (40, y, w - 150, 46), btn (40 + w - 138, y, 138, 46);
+        const bool have = ex.seconds > 0.0, busy = ex.progress >= 0.0;
+        box (row);
+        if (busy)
+        {
+            g.saveState(); Path clip; clip.addRoundedRectangle (row.toFloat(), 10.0f); g.reduceClipRegion (clip);
+            g.setColour (Colour (0xff5a5550)); g.fillRect (row.toFloat().withWidth ((float) row.getWidth() * (float) ex.progress)); g.restoreState();
+        }
+        g.setColour (have ? txt() : dim()); g.setFont (font (15.0f, true));
+        const auto in = row.reduced (16, 0);
+        g.drawText (! have ? String ("Nothing recorded yet") : busy ? clock (ex.seconds * ex.progress) + " / " + clock (ex.seconds) : clock (ex.seconds), in, Justification::centredLeft, false);
+        if (! busy && ex.done.isNotEmpty())
+        {
+            const bool h = host.exportShow && hov (row);
+            g.setColour (h ? txt() : dim()); g.setFont (font (13.0f));
+            g.drawText (String::fromUTF8 ("\xe2\x9c\x93  ") + ex.done, in.withTrimmedLeft (70), Justification::centredRight, true);
+            if (host.exportShow) hits.push_back ({ row, [this] { host.exportShow(); } });
+        }
+        if (busy) smallPill (g, btn, "Cancel", false, [this] { if (host.exportCancel) host.exportCancel(); repaint(); });
+        else if (have) smallPill (g, btn, "Export WAV", true, [this] { if (host.exportStart) host.exportStart(); repaint(); });
+        else pill (g, btn, "Export WAV", false, false, {});
+        y += 52;
+        note (g, busy ? "Plays once from the start and writes what you hear. Keys and pedals are silent until it ends." : "Stereo WAV, 24 bit, with your edits, curves and Audio In. Takes as long as the piece lasts.", y);
+
+        // ο φάκελος
         const File cur = host.recFolder ? host.recFolder() : File();
-        g.setColour (dim()); g.setFont (font (12.0f, true));
-        g.drawText ("Now", 40, 78, 300, 16, Justification::centredLeft, false);
-        const Rectangle<int> r (40, 98, juce::jmin (620, getWidth() - 80), 42);
-        g.setColour (Colour (0xff36322f)); g.fillRoundedRectangle (r.toFloat(), 10.0f);
-        g.setColour (lineC()); g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 10.0f, 1.0f);
+        y += tight ? 24 : 36;
+        head ("Folder", y); y += 20;
+        const Rectangle<int> r (40, y, w, 40);
+        box (r);
         drawSymbol (g, Symbol::Folder, { (float) r.getX() + 26.0f, (float) r.getCentreY() }, 20.0f, txt());
         String path = cur.getFullPathName();
         const auto home = File::getSpecialLocation (File::userHomeDirectory).getFullPathName();
         if (home.isNotEmpty() && path.startsWith (home)) path = "~" + path.substring (home.length());
         g.setColour (txt()); g.setFont (font (14.0f));
         g.drawText (path, r.withTrimmedLeft (48).withTrimmedRight (12), Justification::centredLeft, true);
-        g.setColour (dim()); g.setFont (font (12.0f, true));
-        g.drawText ("Quick choice", 40, 164, 300, 16, Justification::centredLeft, false);
+        y += 48;
         struct Q { String name; File f; };
-        const File home2 = File::getSpecialLocation (File::userHomeDirectory);
-        std::vector<Q> q {
+        const std::vector<Q> q {
             { "Music/Flow", File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Flow") },
             { "Desktop", File::getSpecialLocation (File::userDesktopDirectory) },
             { "Documents", File::getSpecialLocation (File::userDocumentsDirectory) },
-            { "Downloads", home2.getChildFile ("Downloads") },
+            { "Downloads", File::getSpecialLocation (File::userHomeDirectory).getChildFile ("Downloads") },
+            { "Other...", File() },
         };
-        int x = 40;
-        for (auto& e : q)
+        const int pw = (w - 40) / 5;
+        for (int i = 0; i < 5; ++i)
         {
-            const bool on = e.f == cur;
-            pill (g, { x, 186, 140, 44 }, e.name, on, true, [this, f = e.f] { if (host.setRecFolder) host.setRecFolder (f); if (onChanged) onChanged(); repaint(); });
-            x += 150;
+            const auto& e = q[(size_t) i];
+            smallPill (g, { 40 + i * (pw + 10), y, pw, 38 }, e.name, i < 4 && e.f == cur, [this, i, f = e.f]
+            {
+                if (i == 4) { if (host.chooseRecFolder) host.chooseRecFolder(); return; }
+                if (host.setRecFolder) host.setRecFolder (f);
+                if (onChanged) onChanged();
+                repaint();
+            });
         }
-        pill (g, { 40, 252, 230, 46 }, "Another folder...", false, true, [this] { if (host.chooseRecFolder) host.chooseRecFolder(); });
-        chipRow (g, 40, 328, "Auto record", "Rec Audio records by itself while you play and saves a separate file after 1 minute of silence", { "Off", "On" },
-                 host.recAutoGet ? host.recAutoGet() : 0, [this] (int v) { if (host.recAutoSet) host.recAutoSet (v); });
-        note (g, "The quick choices change immediately. Any other folder opens the macOS folder window.", getHeight() - 28);
+        y += tight ? 48 : 62;
+        g.setColour (txt()); g.setFont (font (14.0f, true));
+        g.drawText ("Auto record", 40, y, 300, 18, Justification::centredLeft, false);
+        g.setColour (dim()); g.setFont (font (11.0f));
+        g.drawFittedText ("Rec Audio starts by itself when you play. Each new piece replaces the one in Linear", 40, y + 18, w - 2 * (pw + 10) - 10, 16, Justification::centredLeft, 1);
+        const int ar = host.recAutoGet ? host.recAutoGet() : 0;
+        for (int i = 0; i < 2; ++i)
+            smallPill (g, { 40 + (3 + i) * (pw + 10), y, pw, 38 }, i == 0 ? "Off" : "On", i == ar, [this, i] { if (host.recAutoSet) host.recAutoSet (i); if (onChanged) onChanged(); repaint(); });
     }
 
     // ---------- Rec Audio info: ομάδα και sequencer ανά block ----------

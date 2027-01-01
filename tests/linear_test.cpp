@@ -467,10 +467,61 @@ static void t_cycle()
     P.stop(); run (500); CHECK (down.none());
 }
 
+// ---- export: το Rec Audio δεν αφήνει αρχείο, το export γράφει το κομμάτι όπως είναι τώρα
+struct Beep : public Fake   // τόνος όσο κρατιέται νότα, με ουρά 0.3 δλ
+{
+    std::bitset<128> on; float env = 0, ph = 0; bool drone = false;
+    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer& m) override
+    {
+        for (const auto x : m) { const auto e = x.getMessage(); if (e.isNoteOn()) on.set ((size_t) e.getNoteNumber()); else if (e.isNoteOff()) on.reset ((size_t) e.getNoteNumber()); else if (e.isAllNotesOff()) on.reset(); }
+        for (int i = 0; i < b.getNumSamples(); ++i) { env = on.any() || drone ? 0.5f : env * 0.99952f; ph += 0.05f; for (int c = 0; c < b.getNumChannels(); ++c) b.setSample (c, i, env * std::sin (ph)); }
+        m.clear();
+    }
+};
+static void t_export()
+{
+    std::printf ("Export: μόνο όταν το ζητάς, από την αρχή ως να σβήσει, χωρίς ό,τι παίζεις\n");
+    using X = RecorderEngine::ExportState; using S = Engine::ExportStart;
+    Rig r; r.add (0, 0, 127); auto bp = std::make_unique<Beep>(); auto* P = bp.get(); r.e.swapPlugin (0, std::move (bp), false); r.e.limiterOn = 0;
+    const auto d = dir().getChildFile ("export"); d.deleteRecursively(); r.e.recorder.setFolder (d);
+    auto files = [&] { return d.findChildFiles (juce::File::findFiles, false).size(); };
+    LinearView v (r.e);
+    CHECK (r.e.startExport() == S::NoPiece);
+    recTo (r, true); r.on (60); for (int i = 0; i < 60; ++i) { r.step (5); juce::Thread::sleep (2); } r.off (60); CHECK (r.e.startExport() == S::Recording); recTo (r, false); v.poll (true);
+    CHECK (r.e.recorder.getState() == RecorderEngine::State::Stopped && r.e.recorder.getElapsedSeconds() > 1.0 && files() == 0);
+    LinearTake::Data k; k.length = 8; k.tempo.push_back ({ 0, 120 }); k.runs.push_back ({ 0, true });
+    for (double t : { 0.0, 4.0 }) { k.lanes[0].midi.push_back ({ t, 0x90, 60, 100 }); k.lanes[0].midi.push_back ({ t + 1, 0x80, 60, 0 }); k.lanes[0].notes.push_back ({ t, t + 1, 60, false }); }
+    auto& L = r.e.linear; L.restore (k); v.poll (true); r.step (1);
+    auto pump = [&] (int n) { for (int i = 0; i < n && r.e.recorder.getExport() == X::Running; ++i) { r.step (1); if (i % 8 == 0) juce::Thread::sleep (1); } };
+    auto finish = [&] { for (int i = 0; i < 6000 && r.e.recorder.getExport() == X::Running; ++i) { r.step (1); juce::Thread::sleep (1); } };
+    juce::AudioBuffer<float> w; double rate = 0;
+    auto load = [&] { juce::WavAudioFormat f; std::unique_ptr<juce::AudioFormatReader> rd (f.createReaderFor (r.e.recorder.getExportFile().createInputStream().release(), true)); if (rd == nullptr) { w.setSize (2, 0); return; } rate = rd->sampleRate; CHECK (rd->bitsPerSample == 24 && rd->numChannels == 2); w.setSize (2, (int) rd->lengthInSamples); rd->read (&w, 0, w.getNumSamples(), 0, true, true); };
+    auto pk = [&] (double a, double b) { return w.getMagnitude (0, (int) (a * rate), (int) ((b - a) * rate)); };
+    // διορθωμένο: η νότα στο 4 σβήνει, μπαίνει αντίγραφο στο 6. Κύκλος, κρατημένη νότα και ό,τι παίζεις δεν μπαίνουν
+    CHECK (L.erase (0, 4, 6) && L.copy (0, 0, 2, 6)); v.poll (true); const float vol = r.e.volPos[0].load();
+    r.e.setPieceCycle (0, 2); r.on (70); r.step (20);
+    CHECK (r.e.startExport() == S::Ok && r.e.exporting() && files() == 1); pump (700); CHECK (r.e.piecePlaying.load() != 0); r.on (72); pump (20); r.off (72); r.off (70); r.e.pieceSeek = 7.0; r.e.pressTile (0, 0); finish();
+    CHECK (r.e.recorder.getExport() == X::Done && ! r.e.exporting() && files() == 1 && r.e.cycleOn() && r.e.piece.cycling() && r.e.volPos[0].load() == vol);
+    load(); const double len = w.getNumSamples() / juce::jmax (1.0, rate); std::printf ("  %.2f δλ\n", len);
+    CHECK (len > 4.4 && len < 5.5 && pk (0.0, 0.02) > 0.1f && pk (0.1, 0.45) > 0.2f); if (len < 4.4) return;
+    CHECK (pk (1.2, 2.9) < 0.002f && pk (3.05, 3.45) > 0.2f && pk (len - 0.4, len) < 1e-3f);
+    // Play/Stop, Panic, Rec: ακυρώνεται, δεν μένει τίποτα μισό
+    for (int c = 0; c < 4; ++c)
+    {
+        CHECK (r.e.startExport() == S::Ok); pump (c == 3 ? 5 : 300); CHECK (r.e.exporting());
+        if (c == 0) r.e.pressPlayStop(); else if (c == 1) r.e.panic(); else if (c == 2) recTo (r, true); else r.e.cancelExport();
+        finish(); CHECK (r.e.recorder.getExport() == X::Idle && ! r.e.exporting() && files() == 1 && ! r.e.piece.playing); if (c == 2) { recTo (r, false); L.restore (k); v.poll (true); r.step (1); }
+    }
+    // κάτι που ηχεί μόνο του: 10 δλ μετά το τέλος, χαμηλώνοντας
+    P->drone = true; CHECK (r.e.startExport() == S::Ok); finish(); CHECK (r.e.recorder.getExport() == X::Done && files() == 2); load();
+    const double l2 = w.getNumSamples() / juce::jmax (1.0, rate); CHECK (std::abs (l2 - 14.0) < 0.1); if (l2 > 13.5) { CHECK (pk (12.5, 12.9) > 0.2f && pk (l2 - 0.02, l2) < 0.03f); }
+    P->drone = false; d.deleteRecursively();
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play(); t_curves(); t_sound(); t_cycle();
+    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play(); t_curves(); t_sound(); t_cycle(); t_export();
     dir().deleteRecursively();
     std::printf ("%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     std::fflush (stdout); _exit (fails ? 1 : 0);

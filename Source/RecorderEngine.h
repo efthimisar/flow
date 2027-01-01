@@ -1,7 +1,8 @@
 #pragma once
 // Μηχανή εγγραφής (Rec Audio). Δεν εξαρτάται από GUI/plugin.
 //  - Ο audio thread μόνο αντιγράφει το σήμα σε lock-free FIFO και μετρά peaks.
-//  - Ένας background thread κρατά το pre-roll, ανιχνεύει ήχο, γράφει το WAV (24-bit, στερεοφωνικό)
+//  - Το Rec Audio δεν γράφει αρχείο (kAutoWav): το κομμάτι ζει στο Linear. WAV (24-bit, στερεοφωνικό) γράφει μόνο το export, όταν το ζητήσεις.
+//  - Ένας background thread ανιχνεύει ήχο, μετρά τη λήψη και γράφει το αρχείο του export.
 //    Το zip με ένα WAV και ένα MIDI ανά block (stems για το Ableton Live) είναι κλειστό, βλ. kStemsZip.
 #include <juce_core/juce_core.h>
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -11,6 +12,7 @@ class RecorderEngine : private juce::Thread
 public:
     enum class State { Armed, Recording, Stopped, Error };
 
+    static constexpr bool   kAutoWav = false;             // true = όπως παλιά, κάθε λήψη αφήνει μόνη της ένα WAV στον φάκελο
     static constexpr bool   kStemsZip = false;            // true = όπως παλιά, και ένα zip με WAV / MIDI ανά block
     static constexpr int    kStems = 16;                  // ένα stem ανά block
     static constexpr int    kChannels = 2 + 2 * kStems;   // master L/R + stems L/R
@@ -58,6 +60,18 @@ public:
     juce::File getCurrentFile() const;
     int    getDroppedFrames() const noexcept { return dropped.load(); }
     bool   isZipping() const noexcept       { return zipping.load(); }
+
+    // export: ό,τι βγαίνει από το master από το exportStart ως το exportEnd. beginExport / cancelExport: message thread, τα άλλα: audio thread πριν από το process()
+    enum class ExportState { Idle, Running, Done, Failed };
+    static constexpr double kExportTailSeconds = 10.0;    // πόσο περιμένει το πολύ να σβήσει ο ήχος μετά το τέλος
+    bool beginExport();
+    void cancelExport()                     { if (getExport() == ExportState::Running) { exportCancel = true; notify(); } }
+    void clearExport()                      { if (getExport() != ExportState::Running) exportSt = (int) ExportState::Idle; }
+    ExportState getExport() const noexcept  { return (ExportState) exportSt.load(); }
+    juce::File getExportFile() const;
+    void exportStart() noexcept             { exportFrom = framesPushed.load(); }
+    void exportTailStart() noexcept         { exportTail = framesPushed.load(); }
+    void exportEnd() noexcept               { exportTo = framesPushed.load(); }
 
     static juce::File makeTakeBase (const juce::File& folder, juce::Time t);
 
@@ -119,6 +133,17 @@ private:
     int preRollLen = 0, preRollPos = 0, preRollFilled = 0;
 
     std::unique_ptr<WavWriter> writer;
+    bool taking = false;                        // γράφεται λήψη (με ή χωρίς αρχείο)
+
+    void exportChunk (const float* l, const float* r, int n);
+    void dropExport (ExportState next);
+    std::unique_ptr<WavWriter> exportWriter;
+    juce::File exportPart, exportFile;
+    std::vector<float> exportL, exportR;
+    int exportDropped = 0;
+    std::atomic<int> exportSt { (int) ExportState::Idle };
+    std::atomic<bool> exportCancel { false };
+    std::atomic<int64_t> exportFrom { -1 }, exportTail { -1 }, exportTo { -1 };
     std::unique_ptr<WavWriter> stemWriter[kStems];
     juce::File masterFile, stemFile[kStems], zipFile;
     uint32_t takeMask = 0;

@@ -4511,7 +4511,7 @@ private:
             auto folder = engine.recorder.getFolder().getFullPathName();
             const auto home = File::getSpecialLocation (File::userHomeDirectory).getFullPathName();
             if (home.isNotEmpty() && folder.startsWith (home)) folder = "~" + folder.substring (home.length());
-            r.push_back ({ "Rec Audio", folder });
+            r.push_back ({ "Export", folder });
         }
         r.push_back ({ "Key lights", keyLights.isOn() ? "on" : "off" });
         return r;
@@ -4687,6 +4687,18 @@ private:
         h.audioInLevelGet = [this] { return jlimit (0, 3, roundToInt (engine.audioInLevel.load() * 4.0f) - 1); };
         h.audioInLevelSet = [this] (int v) { engine.audioInLevel = (float) (1 + jlimit (0, 3, v)) * 0.25f; if (auto* us = properties.getUserSettings()) { us->setValue ("audioInLevel", jlimit (0, 3, v)); us->saveIfNeeded(); } };
         h.audioInInfo = [this] { return audioInInfoText(); };
+        h.exportInfo = [this]
+        {
+            SettingsScreen::Host::Export x;
+            const auto& L = engine.linear;
+            x.seconds = L.isOn() || L.length() <= 0.0 ? 0.0 : L.secondsTo (L.length());
+            if (isExporting()) x.progress = engine.exportProgress();
+            x.done = lastExport.existsAsFile() ? lastExport.getFileName() : String();
+            return x;
+        };
+        h.exportStart = [this] { startExport(); };
+        h.exportCancel = [this] { engine.cancelExport(); };
+        h.exportShow = [this] { if (lastExport.existsAsFile()) lastExport.revealToUser(); };
         h.recAutoGet = [this] { return engine.recorder.isAuto() ? 1 : 0; };
         h.recAutoSet = [this] (int v) { engine.recorder.setAuto (v != 0); saveNow(); };
         h.scanPlugins = [this] { if (scanning) return; knownPlugins.clear(); startPluginScan(); };
@@ -4882,9 +4894,41 @@ private:
         audioPanel.grabKeyboardFocus();
     }
 
+    // export του κομματιού του Linear: μόνο όταν το ζητήσεις, ποτέ μόνο του
+    bool isExporting() const { return engine.exporting() || engine.recorder.getExport() == RecorderEngine::ExportState::Running; }
+    void startExport()
+    {
+        if (isExporting()) return;
+        engine.recorder.clearExport();
+        using S = flow::Engine::ExportStart;
+        const auto s = engine.startExport();
+        flow::flowLog ("export: start -> " + String ((int) s) + " seconds=" + String (engine.linear.secondsTo (engine.linear.length()), 1));
+        exportSeen = s == S::Ok;
+        switch (s)
+        {
+            case S::Ok:           setMessage (gr ("Export: playing the piece once")); break;
+            case S::NoPiece:      setMessage (gr ("Nothing recorded in Linear yet")); break;
+            case S::Recording:    setMessage (gr ("Stop the recording first")); break;
+            case S::SoundLoading: setMessage (gr ("The audio of the Linear is not loaded")); break;
+            case S::NoAudio:      setMessage (gr ("No audio output")); break;
+            case S::NoFolder:     setMessage (gr ("Cannot write in this folder")); break;
+        }
+    }
+    void pollExport()
+    {
+        if (! exportSeen || isExporting()) return;
+        exportSeen = false;
+        const auto st = engine.recorder.getExport();
+        if (st == RecorderEngine::ExportState::Done) { lastExport = engine.recorder.getExportFile(); setMessage (gr ("Exported: ") + lastExport.getFileName()); }
+        else setMessage (st == RecorderEngine::ExportState::Failed ? gr ("Export failed, no file was written") : gr ("Export cancelled"));
+        flow::flowLog ("export: " + message);
+    }
+    bool exportSeen = false;
+    File lastExport;
+
     void chooseTapeFolder()
     {
-        chooser = std::make_unique<FileChooser> (gr ("Folder for Rec Audio"), engine.recorder.getFolder());
+        chooser = std::make_unique<FileChooser> (gr ("Folder for the export"), engine.recorder.getFolder());
 
         chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
                               [this] (const FileChooser& fc)
@@ -6018,6 +6062,7 @@ private:
         knobTick();
 
         loopsView.linear.poll (loopsView.view == LoopsView::viewLinear);
+        pollExport();
         jamLights();
         loopsView.repaintDynamic();
         keyboardView.repaint();
