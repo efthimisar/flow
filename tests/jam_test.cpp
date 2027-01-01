@@ -104,7 +104,7 @@ static void t_shift()
     auto up = [&] (int d) { p.set (J::kEncPush, true); p.turn (d); p.set (J::kEncPush, false); }; auto mv = [&] (int d) { p.set (J::kShift, true); p.turn (d); p.set (J::kShift, false); };
     up (1); mv (-1); CHECK (p.edits == 0);                                                      // έξω από το STEP δεν κάνει τίποτα
     p.r.e.setSlot (0, 1, mk (40, 32)); p.pad (1, 0); p.r.step (3); p.tap (J::kStep); p.r.e.pressPlayStop(); p.to (p.now() + 3.0); p.draw (10000);
-    CHECK (p.j.keys[27] != 0); for (int l : { 5, 6, 7, 8 }) CHECK (p.j.keys[(size_t) l] == 0);
+    CHECK (p.j.keys[27] != 0); for (int l : { 5, 6, 7, 8 }) CHECK (p.j.keys[(size_t) l] == (l == 5 || l == 8 ? 14 : 0));
     LoopNoteRef c; std::vector<LoopNoteRef> v; p.turn (1); CHECK (p.j.stepCursor (c) && c.start == 1.0); const double dur = c.dur;
     up (2); up (-1); CHECK (p.j.stepCursor (c) && c.note == 41 && c.start == 1.0);
     mv (1); p.draw (10000); CHECK (p.j.stepCursor (c) && c.start == 1.25 && c.note == 41 && std::abs (c.dur - dur) < 1.0e-6 && p.led (0, 5) == J::white && p.led (0, 4) != J::white);
@@ -159,6 +159,9 @@ static void t_linear()
     p.turn (2); CHECK (p.r.e.pieceSeek.load() == 56.0); p.turn (-1); CHECK (p.r.e.pieceSeek.load() == 52.0);
     p.tap (J::kScene1 + 7); CHECK (p.r.e.pieceSeek.load() == 52.0); p.tap (J::kScene1); p.turn (-3); CHECK (p.r.e.pieceSeek.load() == 0.0);
     p.r.step (1); p.r.e.pieceView = 1; p.tap (J::kPlay); p.r.step (4); CHECK (p.r.e.piecePlaying.load() == 1);
+    p.r.e.pieceSeek = 0.0; p.tap (J::kRight); p.tap (J::kRight); p.tap (J::kLeft); CHECK (p.r.e.pieceSeek.load() == 4.0);                        // σταυρός: μέτρο μέτρο, και block
+    p.r.e.selectedBlock = 0; p.tap (J::kDown); CHECK (p.r.e.selectedBlock.load() == 1); p.tap (J::kDown); CHECK (p.r.e.selectedBlock.load() == 1);
+    p.tap (J::kUp); p.tap (J::kUp); CHECK (p.r.e.selectedBlock.load() == 0); p.draw (10000); CHECK (p.j.keys[5] == 14 && p.j.keys[6] == 14);
     p.tap (J::kRec); CHECK (p.recs == 1 && p.r.e.loopStateOut[0].load() == loopOff);                           // εδώ REC = Rec Audio
     p.tap (J::kSong); CHECK (p.view == 0 && p.j.mode() == J::modeLoops);
     p.r.add (6, 36, 59); p.view = 2; p.tap (J::kNext); p.draw (10000); CHECK (p.led (0, 0) == 0);

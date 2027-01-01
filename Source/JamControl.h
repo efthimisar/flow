@@ -119,6 +119,8 @@ public:
         key (ledRec) = recAudio() && blink() ? full : on;
         const int v = viewNow ? viewNow() : -1;
         key (ledPerform) = v == 0 ? full : on; key (ledNotes) = v == 1 ? full : on; key (ledLock) = v == 2 ? full : on;
+        key (ledUp) = held[kUp] ? full : on; key (ledDown) = held[kDown] ? full : on;
+        if (m == modeLinear) { key (ledLeft) = held[kLeft] ? full : on; key (ledRight) = held[kRight] ? full : on; }
         key (ledIn1) = engine.audioInOn.load() != 0 ? full : on;
         key (ledCue) = engine.isLinkEnabled() ? full : on;
         key (ledBrowse) = browsing && browsing() ? full : on;
@@ -143,7 +145,7 @@ private:
     juce::uint32 now = 0;
 
     enum Led { ledSong = 0, ledStep = 1, ledAuto = 21, ledRepeat = 9, ledSelect = 36, ledCut = 2, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33,
-               ledIn1 = 12, ledCue = 14, ledBrowse = 16, ledPerform = 22, ledNotes = 23, ledLock = 24, ledMeterL = 37, ledMeterR = 45 };
+               ledUp = 5, ledLeft, ledRight, ledDown, ledIn1 = 12, ledCue = 14, ledBrowse = 16, ledPerform = 22, ledNotes = 23, ledLock = 24, ledMeterL = 37, ledMeterR = 45 };
     static constexpr uint8_t on = 14, full = 127;   // φωτάκια: έχει λειτουργία αλλά δεν χρησιμοποιείται τώρα = χαμηλά, χρησιμοποιείται = τέρμα
     uint8_t& key (Led l) { return keys[(size_t) l]; }
     uint8_t& pad (int r, int c) { return pads[(size_t) (8 + r * 8 + c)]; }
@@ -206,7 +208,11 @@ private:
                 else say ("Hold SELECT, press the first and the last pad");
                 break;
             case kAuto: if (m == modeLinear) { autoOn = ! autoOn; dropCurve(); if (autoOn) sayCurve(); } break;
-            case kLeft: case kRight: if (stripUse() == stripCurve) pickCurve (n == kRight ? 1 : -1); break;
+            case kLeft: case kRight:   // σταυρός: με AUTO η προηγούμενη / επόμενη καμπύλη, αλλιώς μέτρο μέτρο στο Linear
+                if (stripUse() == stripCurve) pickCurve (n == kRight ? 1 : -1);
+                else if (m == modeLinear && grab.row == none) seekBars (n == kRight ? 1 : -1);
+                break;
+            case kUp: case kDown: nextBlock (n == kDown ? 1 : -1); break;
             case kClear:
                 if (m == modeLinear && held[kShift])            // CLR AUTO
                 {
@@ -217,6 +223,16 @@ private:
             case kTempo: if (m == modeLoops) engine.tapFromUi(); break;
             default: break;
         }
+    }
+
+    // ▲ ▼: το προηγούμενο / επόμενο block του set, σε κάθε οθόνη
+    void nextBlock (int d)
+    {
+        const int first = curSet() * setSize, sel = engine.selectedBlock.load();
+        int b = sel >= first && sel < first + setSize ? sel + d : d > 0 ? first : first + setSize - 1;
+        while (b >= first && b < first + setSize && ! active (b)) b += d;
+        if (b < first || b >= first + setSize || ! onSelect) return;
+        onSelect (b); page = 0; cursor = -1; seenChange = -1;
     }
 
     void topDown (Mode m, int c)
