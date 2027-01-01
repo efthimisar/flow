@@ -116,7 +116,7 @@ public:
         search.setColour (TextEditor::focusedOutlineColourId, Colour (0xff4a433d));
         search.setColour (CaretComponent::caretColourId, hobby::kText);
         search.setIndents (10, 6);
-        search.onTextChange = [this] { scroll = 0; repaint(); };
+        search.onTextChange = [this] { scroll = 0; wallIdx = -1; repaint(); };
         search.onEscapeKey = [this] { if (search.isEmpty()) close(); else search.clear(); };
         addAndMakeVisible (search);
         setVisible (false);
@@ -131,7 +131,7 @@ public:
         title = t; sub = s; colour = c; items = names; fmts = formats;
         onPick = pick; onRescan = rescan; onFile = file;
         keys = pluginKeys; favs = favourites; favChanged = favChangedFn; showAll = ! anyFavForTitle();   // ανοίγει στα favorites, αν υπάρχουν· αλλιώς σε όλα
-        scroll = 0; selK = 0; selActive = false;
+        scroll = 0; wallIdx = -1; selActive = false;
         search.clear();
         setVisible (true);
         resized();
@@ -197,7 +197,7 @@ public:
             if (! q.isEmpty()) { if (items[i].containsIgnoreCase (q)) vis.push_back (i); }
             else if (! onlyFavs || (i < keys.size() && favs.contains (keys[i]))) vis.push_back (i);
         }
-        const int total = (int) vis.size();
+        const int total = (int) vis.size(), framed = selActive || alwaysShowSel ? wallItem() : -1;   // δείκτης επιλογής του encoder (S88)
         const int totalRows = (total + cols - 1) / cols;
         scroll = jlimit (0, jmax (0, totalRows - rowsVisible), scroll);
 
@@ -211,7 +211,7 @@ public:
                 const Rectangle<float> rr (x, y, colW, rowH - 6.0f);
                 g.setColour (Colour (0xff2d2926));
                 g.fillRoundedRectangle (rr, 6.0f);
-                if ((selActive || alwaysShowSel) && k == selK) { g.setColour (Colour (0xfff3f4f6)); g.drawRoundedRectangle (rr.reduced (1.0f), 6.0f, 2.0f); }   // δείκτης επιλογής του encoder (S88)
+                if (idx == framed) { g.setColour (Colour (0xfff3f4f6)); g.drawRoundedRectangle (rr.reduced (1.0f), 6.0f, 2.0f); }
                 const bool fav = idx < keys.size() && favs.contains (keys[idx]);
                 const Rectangle<float> fr (rr.getX() + 6.0f, rr.getY() + (rr.getHeight() - 22.0f) * 0.5f, 22.0f, 22.0f);
                 if (fav) { g.setColour (Colour (0xfff3f4f6).withAlpha (0.16f)); g.fillEllipse (fr); }
@@ -276,73 +276,46 @@ public:
         return false;
     }
 
-    // ---- Έλεγχος από τον encoder του S88 (4D): περιστροφή = γραμμή, κλίση πάνω/κάτω = instruments/favorites, αριστερά/δεξιά = στήλη, πάτημα = επιλογή
-    void buildVis (std::vector<int>& vis, int& cols, int& rowsVisible) const
-    {
-        cols = getWidth() >= 640 ? 2 : 1;
-        rowsVisible = jmax (1, (int) ((float) (getHeight() - 58 - 8) / 76.0f));
-        vis.clear();
-        const String q = search.getText().trim();
-        const bool onlyFavs = ! showAll && q.isEmpty();
-        for (int i = 0; i < items.size(); ++i)
-        {
-            if (! q.isEmpty()) { if (items[i].containsIgnoreCase (q)) vis.push_back (i); }
-            else if (! onlyFavs || (i < keys.size() && favs.contains (keys[i]))) vis.push_back (i);
-        }
-    }
-
-    // Για τις οθόνες του S88: πρόσβαση στην κατάσταση της λίστας
+    // ---- Ο τοίχος στις οθόνες του S88: όλα τα plugins σε σειρές των 8, τα αγαπημένα πρώτα ----
+    static constexpr int wallCols = 8;
     const StringArray& getItems() const { return items; }
-    const StringArray& getFmts() const { return fmts; }
-    bool getShowAll() const { return showAll; }
-    int getSelK() const { return selK; }
-    String getSearchText() const { return search.getText().trim(); }
-
-    void encoderStep (int delta)   // γραμμική μετακίνηση κατά delta plugins (σειρά ανάγνωσης)
+    bool isFav (int idx) const { return idx >= 0 && idx < keys.size() && favs.contains (keys[idx]); }
+    std::vector<int> wall() const   // η σειρά στον τοίχο, ως θέσεις στο items (με αναζήτηση: όσα ταιριάζουν)
     {
-        std::vector<int> vis; int cols, rows; buildVis (vis, cols, rows);
-        const int total = (int) vis.size(); if (total == 0) return;
-        selK = jlimit (0, total - 1, selK + delta);
-        keepSelVisible (cols, rows, total);
+        std::vector<int> w;
+        const String q = search.getText().trim();
+        for (const bool fav : { true, false })
+            for (int i = 0; i < items.size(); ++i)
+                if (isFav (i) == fav && (q.isEmpty() || items[i].containsIgnoreCase (q))) w.push_back (i);
+        return w;
     }
-
-    void encoderRows (int delta)
+    int wallPos (const std::vector<int>& w) const   // η θέση του επιλεγμένου (-1 = άδειος τοίχος)
     {
-        std::vector<int> vis; int cols, rows; buildVis (vis, cols, rows);
-        const int total = (int) vis.size(); if (total == 0) return;
-        selK = jlimit (0, total - 1, selK + delta * cols);
-        keepSelVisible (cols, rows, total);
+        const auto it = std::find (w.begin(), w.end(), wallIdx);
+        return w.empty() ? -1 : it == w.end() ? 0 : (int) (it - w.begin());
     }
+    int wallItem() const { const auto w = wall(); const int k = wallPos (w); return k < 0 ? -1 : w[(size_t) k]; }
 
-    void encoderCols (int delta)
+    void wallStep (int delta) { const auto w = wall(); if (! w.empty()) wallSelect (w[(size_t) jlimit (0, (int) w.size() - 1, wallPos (w) + delta)]); }
+    void wallRow (int delta)   // ίδια στήλη, άλλη σειρά· στη μισή τελευταία σειρά: το τελευταίο
     {
-        std::vector<int> vis; int cols, rows; buildVis (vis, cols, rows);
-        const int total = (int) vis.size(); if (total == 0 || cols < 2) return;
-        const int col = selK % cols;
-        if (delta < 0 && col > 0) --selK;
-        else if (delta > 0 && col < cols - 1 && selK + 1 < total) ++selK;
-        keepSelVisible (cols, rows, total);
+        const auto w = wall(); const int k = wallPos (w), last = (int) w.size() - 1, row = k / wallCols + delta;
+        if (k >= 0 && row >= 0 && row <= last / wallCols) wallSelect (w[(size_t) jmin (last, row * wallCols + k % wallCols)]);
     }
-
-    void encoderShowAll (bool all) { showAll = all; scroll = 0; selK = 0; selActive = true; repaint(); }
-
-    void encoderPush()
+    void wallFav()   // αγαπημένο ναι / όχι για το επιλεγμένο· το πλακίδιο αλλάζει θέση και η επιλογή μένει πάνω του
     {
-        std::vector<int> vis; int cols, rows; buildVis (vis, cols, rows);
-        if ((! selActive && ! alwaysShowSel) || selK < 0 || selK >= (int) vis.size()) return;
-        const int idx = vis[(size_t) selK];
+        const int idx = wallItem();
+        if (idx < 0 || idx >= keys.size()) return;
+        if (isFav (idx)) favs.removeString (keys[idx]); else favs.add (keys[idx]);
+        if (favChanged) favChanged (favs);
+        wallSelect (idx);
+    }
+    void wallPush()
+    {
+        const int idx = wallItem();
+        if (idx < 0) return;
         if (onPick) onPick (idx);
         close();
-    }
-
-    void keepSelVisible (int cols, int rows, int total)
-    {
-        selActive = true;
-        const int row = selK / cols;
-        if (row < scroll) scroll = row;
-        else if (row >= scroll + rows) scroll = row - rows + 1;
-        scroll = jlimit (0, jmax (0, (total + cols - 1) / cols - rows), scroll);
-        repaint();
     }
 
     void mouseWheelMove (const MouseEvent&, const MouseWheelDetails& wd) override
@@ -352,6 +325,19 @@ public:
     }
 
 private:
+    void wallSelect (int idx)   // η λίστα στον Mac ακολουθεί: δείχνει το ίδιο plugin
+    {
+        wallIdx = idx; selActive = true;
+        const bool searching = search.getText().trim().isNotEmpty();
+        if (! searching && ! isFav (idx)) showAll = true;
+        int row = 0;
+        for (int i = 0; i < idx; ++i) if (searching ? items[i].containsIgnoreCase (search.getText().trim()) : showAll || isFav (i)) ++row;
+        row /= getWidth() >= 640 ? 2 : 1;
+        const int rows = jmax (1, (int) ((float) (getHeight() - 58 - 8) / 76.0f));
+        scroll = jlimit (jmax (0, row - rows + 1), row, scroll);
+        repaint();
+    }
+
     Typeface::Ptr typeface;
     String title, sub;
     Colour colour { Colours::white };
@@ -361,7 +347,7 @@ private:
     std::function<void (int)> onPick;
     std::function<void()> onRescan, onFile;
     TextEditor search;
-    int scroll = 0, selK = 0;
+    int scroll = 0, wallIdx = -1;   // wallIdx = το επιλεγμένο (θέση στο items, -1 = το πρώτο του τοίχου)
     bool selActive = false;
 public:
     bool alwaysShowSel = false;   // με συνδεδεμένες οθόνες S88 το περίγραμμα επιλογής φαίνεται πάντα, ίδιο με αυτό της οθόνης του πληκτρολογίου
