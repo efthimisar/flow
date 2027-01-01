@@ -1921,6 +1921,7 @@ public:
         }
         for (auto& h : hot)
             if (h.first.contains (e.position)) { auto fn = h.second; fn(); repaint(); return; }
+        if (view == viewLinear) { linear.mouseDown (e.position, getLocalBounds(), e.mods.isShiftDown()); repaint(); return; }
         if (view != viewPerformance) return;
         // δαχτυλίδια γύρω από τον orb: πάτημα = επιλογή ring (σχέδιο με scroll, ταχύτητα με Shift+scroll)
         { const int rc = orbRingAt (e.position); if (rc >= 0) { if (onOrbRing) onOrbRing (rc); repaint (orbRect()); return; } }
@@ -1954,10 +1955,11 @@ public:
     void mouseDrag (const MouseEvent& e) override
     {
         if (orbMode) { orbDragTo (e.position); return; }
+        if (view == viewLinear) { linear.mouseDrag (e.position, e.mods.isShiftDown()); repaint(); return; }
         if (orbDrag >= 0) orbDragTo (e.position);
         if (draggingMetro) setMetroLevelFromX (e.position.x);
     }
-    void mouseUp (const MouseEvent&) override { if (orbDrag >= 0) { if (onOrbTouch) onOrbTouch (orbDrag, false); orbDrag = -1; repaint(); } if (draggingMetro) { draggingMetro = false; if (onMetroChange) onMetroChange(); } }
+    void mouseUp (const MouseEvent&) override { linear.mouseUp(); if (orbDrag >= 0) { if (onOrbTouch) onOrbTouch (orbDrag, false); orbDrag = -1; repaint(); } if (draggingMetro) { draggingMetro = false; if (onMetroChange) onMetroChange(); } }
 
 private:
     void setMetroLevelFromX (float px)

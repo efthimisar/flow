@@ -88,18 +88,7 @@ public:
             g.setColour (juce::Colours::white);
             g.fillRect (x - lw * 0.5f, y, lw, (6.0f * laneStep + 8.0f) * q.ky);
             juce::Path flag; flag.startNewSubPath (x - w, y); flag.lineTo (x + w, y); flag.lineTo (x, y + 1.4f * w); flag.closeSubPath(); g.fillPath (flag);
-            const double off = take.barOffset();
-            auto spot = [&] (double beat, double from, double to)   // from, to: όρια του πατήματος σε beats
-            {
-                const float x0 = (laneX + laneW * (float) (from / beats)) * q.kx, x1 = (laneX + laneW * (float) (to / beats)) * q.kx;
-                hot.push_back ({ { x0, (laneY - 36.0f) * q.ky, x1 - x0, (6.0f * laneStep + 32.0f) * q.ky }, [this, beat] { engine.pieceSeek = beat; } });
-            };
-            double prev = 0.0, from = 0.0;                          // το πρώτο σημείο είναι πάντα η αρχή της λήψης
-            for (double t = off > 0.0 ? off : (double) beatsPerBar; t < take.length() - 0.05; t += beatsPerBar)
-            {
-                spot (prev, from, 0.5 * (prev + t)); from = 0.5 * (prev + t); prev = t;
-            }
-            spot (prev, from, juce::jmin (beats, take.length()));
+            overlay (g, q, beats, set, light);
         }
 
         // Rec Audio (A#0): ξεκινά και σταματά μαζί με το Linear
@@ -124,6 +113,8 @@ public:
         g.drawText ("A#0", r.withTrimmedRight (14.0f * q.kx), juce::Justification::centredRight, false);
         hot.push_back ({ r.expanded (6.0f * q.kx, 8.0f * q.ky), [this] { if (onRec) onRec(); } });
 
+        if (idle) paintTools (g, q, hot); else { tool = hand; drag = Drag(); }
+
         for (int i = 0; i < numBlocks / setSize; ++i)   // 1–6 / 7–12, στην ίδια θέση με το Loop view
         {
             const auto t = q.set (i);
@@ -134,8 +125,122 @@ public:
         }
     }
 
+    //==================== ποντίκι: τα ίδια εργαλεία με το Jam ====================
+    enum Tool { hand, knife, copier, eraser, undoKey, redoKey, numTools };
+    static juce::Rectangle<float> toolRect (const LoopGrid::Geo& q, int i) { return { (444.0f + 58.0f * (float) i + (i > eraser ? 26.0f : 0.0f)) * q.kx, 20.0f * q.ky, 52.0f * q.kx, 46.0f * q.ky }; }
+    // πάνω στη γραμμή χρόνου: true = το πήρε το Linear. fine = SHIFT, πιο λεπτό βήμα
+    bool mouseDown (juce::Point<float> p, juce::Rectangle<int> area, bool fine)
+    {
+        drag = Drag();
+        auto& t = engine.linear;
+        const auto q = LoopGrid::geo (area);
+        if (t.isOn() || t.length() <= 0.0 || p.x < laneX * q.kx || p.x > (laneX + laneW + 10.0f) * q.kx || p.y < (laneY - 36.0f) * q.ky || p.y > (laneY + 6.0f * laneStep) * q.ky) return false;
+        const int row = (int) std::floor ((p.y / q.ky - laneY) / laneStep), b = juce::jlimit (0, numBlocks / setSize - 1, engine.activeSet.load()) * setSize + row;
+        const double perPx = (double) (fitBars (t.length()) * beatsPerBar) / (double) (laneW * q.kx), at = (p.x - laneX * q.kx) * perPx;
+        LinearTake::Part part {};
+        const bool on = row >= 0 && t.partAt (b, at - 4.0 * perPx, at + 4.0 * perPx, part);
+        if (tool == knife)  { if (on) t.split (b, snap (at, fine)); return true; }
+        if (tool == eraser) { if (on) t.erase (b, part.s, part.e); return true; }
+        drag.on = true; drag.x0 = p.x; drag.at = at; drag.perPx = perPx; drag.row = row; drag.block = b; drag.part = part;
+        drag.what = ! on ? Drag::none : tool == copier ? Drag::copy : part.loop && (part.e - at) < 9.0 * perPx ? Drag::edge : Drag::move;
+        return true;
+    }
+    void mouseDrag (juce::Point<float> p, bool fine)
+    {
+        if (! drag.on || drag.what == Drag::none) return;
+        if (! drag.moved && std::abs (p.x - drag.x0) < 4.0f) return;
+        auto& t = engine.linear; const auto& k = drag.part;
+        const double raw = (p.x - drag.x0) * drag.perPx, step = fine ? 0.25 : 1.0;
+        if (drag.what == Drag::edge)
+        {
+            const double to = juce::jmax (k.s + 0.25, snap (k.e + raw, fine));
+            if (std::abs (to - drag.by) < 1.0e-6) return;
+            if (drag.edited) t.undo();
+            drag.by = to; drag.edited = t.setLoopEnd (drag.block, k.s, k.e, to); drag.moved = true;
+            return;
+        }
+        drag.by = juce::jmax (-k.s, std::round (raw / step) * step);
+        if (! drag.moved && drag.what == Drag::move && ! t.beginMove (drag.block, k.s, k.e)) { drag.what = Drag::none; return; }
+        drag.moved = true;
+        if (drag.what == Drag::move) t.moveTo (drag.by);
+    }
+    void mouseUp()
+    {
+        if (! drag.on) return;
+        auto& t = engine.linear; const auto d = drag; drag = Drag();
+        if (t.isMoving()) t.endMove();
+        if (! d.moved) { if (tool == hand) seekNear (d.at); }
+        else if (d.what == Drag::copy) t.copy (d.block, d.part.s, d.part.e, d.part.s + d.by);
+    }
+
 private:
     Engine& engine;
+    int tool = hand;
+    struct Drag { enum What { none, move, copy, edge }; bool on = false, moved = false, edited = false; What what = none; float x0 = 0.0f; double at = 0.0, perPx = 1.0, by = 0.0; int row = 0, block = 0; LinearTake::Part part {}; } drag;
+
+    double snap (double beat, bool fine) const
+    {
+        const double st = fine ? 0.25 : 1.0, o = std::fmod (engine.linear.barOffset(), st);
+        return o + std::round ((beat - o) / st) * st;
+    }
+    void seekNear (double beat)   // στην πιο κοντινή αρχή μέτρου· το πρώτο σημείο είναι πάντα η αρχή της λήψης
+    {
+        const double len = engine.linear.length(), off = engine.linear.barOffset();
+        double best = 0.0;
+        for (double t = off > 0.0 ? off : (double) beatsPerBar; t < len - 0.05; t += beatsPerBar) { if (std::abs (t - beat) > std::abs (best - beat)) break; best = t; }
+        engine.pieceSeek = best;
+    }
+
+    // ό,τι κρατιέται τώρα (από ποντίκι ή Jam), και τι δείχνουν τα 8 pads του Jam όταν έχει zoom
+    void overlay (juce::Graphics& g, const LoopGrid::Geo& q, double beats, int set, juce::Colour (*light) (int))
+    {
+        const auto& t = engine.linear;
+        auto X = [&] (double beat) { return (laneX + laneW * (float) (juce::jlimit (0.0, beats, beat) / beats)) * q.kx; };
+        auto box = [&] (int b, double s, double e)
+        {
+            for (int c = 0; c < setSize; ++c)
+                if (b < 0 || b == set * setSize + c)
+                {
+                    const juce::Rectangle<float> r (X (s), (laneY + laneStep * (float) c) * q.ky, juce::jmax (4.0f, X (e) - X (s)), laneH * q.ky);
+                    g.setColour (light (set * setSize + c).withAlpha (0.22f)); g.fillRoundedRectangle (r, 9.0f * q.s);
+                    g.setColour (juce::Colours::white); g.drawRoundedRectangle (r.reduced (1.0f), 9.0f * q.s, 2.4f * juce::jmax (0.7f, q.s));
+                }
+        };
+        if (t.isMoving()) { const auto k = t.movingPart(); box (t.movingBlock(), k.s, k.e); }
+        else if (drag.on && drag.moved && drag.what == Drag::copy) box (drag.block, drag.part.s + drag.by, drag.part.e + drag.by);
+        const auto& w = engine.linearWindow;
+        if (w.second > w.first)
+        {
+            g.setColour (juce::Colour (0xfff3f4f6).withAlpha (0.07f)); g.fillRect (X (w.first), (laneY - 12.0f) * q.ky, X (w.second) - X (w.first), (6.0f * laneStep + 8.0f) * q.ky);
+            g.setColour (juce::Colour (0xfff3f4f6)); g.fillRoundedRectangle (X (w.first), (laneY - 15.0f) * q.ky, juce::jmax (3.0f, X (w.second) - X (w.first)), 3.0f * juce::jmax (0.7f, q.s), 1.5f);
+        }
+    }
+
+    void paintTools (juce::Graphics& g, const LoopGrid::Geo& q, Hot& hot)
+    {
+        g.setColour (juce::Colour (0xff3a332e));
+        g.fillRoundedRectangle (toolRect (q, hand).getUnion (toolRect (q, eraser)).expanded (4.0f * q.kx, 4.0f * q.ky), 13.0f * q.s);
+        g.fillRoundedRectangle (toolRect (q, undoKey).getUnion (toolRect (q, redoKey)).expanded (4.0f * q.kx, 4.0f * q.ky), 13.0f * q.s);
+        for (int i = 0; i < numTools; ++i)
+        {
+            const auto r = toolRect (q, i);
+            const bool on = i == tool, can = i == undoKey ? engine.linear.canUndo() : i == redoKey ? engine.linear.canRedo() : true;
+            if (on) { g.setColour (juce::Colour (0xfff3f4f6)); g.fillRoundedRectangle (r, 10.0f * q.s); }
+            g.setColour (on ? juce::Colour (0xff262220) : can ? juce::Colour (0xffd9d2ca) : juce::Colour (0xff6a615a));
+            icon (g, i, r.getCentre(), juce::jmin (r.getWidth() / 52.0f, r.getHeight() / 46.0f));
+            hot.push_back ({ r.expanded (2.0f * q.kx, 4.0f * q.ky), [this, i] { if (i == undoKey) engine.linear.undo(); else if (i == redoKey) engine.linear.redo(); else tool = i; } });
+        }
+    }
+    static void icon (juce::Graphics& g, int i, juce::Point<float> c, float k)
+    {
+        static const char* fill[numTools] { "M-7 -11L-7 8L-2 4L2 12L5.5 10.5L2 3L8.5 2.5Z", "", "M-1 -4H7A3 3 0 0 1 10 -1V7A3 3 0 0 1 7 10H-1A3 3 0 0 1 -4 7V-1A3 3 0 0 1 -1 -4Z", "M-3.5 -3L4.5 4.5L0 9H-5L-9 3Z", "", "" };
+        static const char* line[numTools] { "", "M-10 10L-2 2M-3.5 3.5L6 -10C11 -5 9 1 2.5 6.5Z", "M-7 1H-7.5A2.5 2.5 0 0 1 -10 -1.5V-7.5A2.5 2.5 0 0 1 -7.5 -10H-1.5A2.5 2.5 0 0 1 1 -7.5V-7", "M-9 3L2 -9L10 -2L0 9H-5Z",
+                                            "M-9 -3H4A6 6 0 0 1 4 9H-3M-4 -8.5L-9.5 -3L-4 2.5", "M9 -3H-4A6 6 0 0 0 -4 9H3M4 -8.5L9.5 -3L4 2.5" };
+        const auto at = juce::AffineTransform::scale (k).translated (c);
+        if (fill[i][0] != 0) { auto p = juce::Drawable::parseSVGPath (fill[i]); g.fillPath (p, at); }
+        if (line[i][0] != 0) { auto p = juce::Drawable::parseSVGPath (line[i]); g.strokePath (p, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), at); }
+    }
+
     juce::Image cache;
     juce::String seenSig;
     int seenRev = -1, pieceRev = -1, pieceTake = -1;
@@ -193,6 +298,9 @@ private:
                 gg.fillRoundedRectangle (x0, top + room * (float) (hi - n) / (float) (hi - lo), juce::jmax (2.0f, x1 - x0 - 1.0f), nh, nh * 0.5f);
             };
 
+            const auto pieces = take.parts (b);           // ελεύθερο παίξιμο: αχνό φόντο, ώστε να φαίνεται τι θα πιάσεις
+            for (const auto& p : pieces)
+                if (! p.loop) { g.setColour (col.withAlpha (0.09f)); g.fillRoundedRectangle (X (org + p.s) + 1.0f, lane.getY(), juce::jmax (2.0f, X (org + p.e) - X (org + p.s) - 2.0f), lane.getHeight(), cr); }
             for (const auto& s : l.segs)
             {
                 const double e = juce::jmin (now, s.open ? now : s.e);
@@ -228,6 +336,12 @@ private:
                 g.setColour (in ? white : col);           // παίξιμο πάνω από τη λούπα του ίδιου block, ή όσο γράφεται: λευκό
                 note (g, n.t, juce::jmax (e, n.t), n.note);
             }
+            for (size_t i = 1; i < pieces.size(); ++i)    // κοψιά ανάμεσα σε δύο κομμάτια που ακουμπούν
+                if (std::abs (pieces[i].s - pieces[i - 1].e) < 0.02)
+                {
+                    const float x = X (org + pieces[i].s), w = juce::jmax (2.0f, 3.0f * q.s);
+                    g.setColour (juce::Colour (0xff262220)); g.fillRect (x - w * 0.5f, lane.getY(), w, lane.getHeight());
+                }
         }
     }
 };
