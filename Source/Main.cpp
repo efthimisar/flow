@@ -367,8 +367,8 @@ public:
     {
         hobby::drawBody (g, getLocalBounds());
         hobby::drawBrandMark (g, getWidth());
-        hobby::drawEmbossedText (g, typeface, "Prisma Audio", (float) sideM + 8.0f);
-        hobby::drawEmbossedText (g, typeface, "Flow Studio", (float) (getWidth() - sideM) - 8.0f, true);
+        hobby::drawBrandText (g, typeface, "Prisma Audio", (float) sideM + 8.0f);
+        hobby::drawBrandText (g, typeface, "Flow Studio", (float) (getWidth() - sideM) - 8.0f, true);
 
         hobby::drawBezel (g, loopsBezel.toFloat(), loopsBezel.reduced (5).toFloat(), hobby::kScreen, 18.0f);
         hobby::drawBezel (g, keysBezel.toFloat(), keysBezel.reduced (5).toFloat(), hobby::kScreen, 18.0f);

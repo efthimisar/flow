@@ -32,49 +32,36 @@ namespace hobby
         g.fillRect (b);
     }
 
-    // ανάγλυφο: φως, σκιά και από πάνω το ίδιο το σχήμα
-    struct Emboss { float x, y; juce::Colour c; };
-    static std::array<Emboss, 3> emboss()
-    {
-        if (dark) return { { { 0.0f, 1.5f, juce::Colour (0xff1d1a18) }, { 0.0f, -0.8f, juce::Colour (0xff5e564f) }, { 0.0f, 0.0f, juce::Colour (0xffc9beb1) } } };
-        return { { { 1.0f, 1.5f, juce::Colours::white.withAlpha (0.9f) }, { -0.8f, -0.8f, juce::Colour (0xffcdc1b4) }, { 0.0f, 0.0f, juce::Colour (0xff968a7e) } } };
-    }
+    static juce::Colour brandInk() { return dark ? juce::Colour (0xffd9d1c7) : juce::Colour (0xff4a443e); }   // ένα επίπεδο χρώμα, χωρίς ανάγλυφο
 
     void drawBrandMark (juce::Graphics& g, int windowWidth)
     {
         // γεωμετρία του icon.png: κέντρο 512, ακτίνες 277 (με κενό 14° πάνω), 209, 143, 77 και τελεία
         const float k = 28.0f / 600.0f, cx = (float) windowWidth * 0.5f, cy = kBrandY + 8.0f, pi = juce::MathConstants<float>::pi;
         struct Arc { float r, w, a; }; static const Arc half[3] { { 209.0f, 28.0f, 0.9f }, { 143.0f, 28.0f, 0.7f }, { 77.0f, 28.0f, 0.5f } };
-        for (auto& e : emboss())
+        const float gap = 0.1225f; const auto ink = brandInk();
+        juce::Path ring; ring.addCentredArc (cx, cy, 277.0f * k, 277.0f * k, 0.0f, gap, 2.0f * pi - gap, true);
+        g.setColour (ink); g.strokePath (ring, juce::PathStrokeType (46.0f * k));
+        for (auto& h : half)
         {
-            const float x = cx + e.x, y = cy + e.y, gap = 0.1225f;
-            juce::Path ring; ring.addCentredArc (x, y, 277.0f * k, 277.0f * k, 0.0f, gap, 2.0f * pi - gap, true);
-            g.setColour (e.c); g.strokePath (ring, juce::PathStrokeType (46.0f * k));
-            for (auto& h : half)
-            {
-                juce::Path p; p.addCentredArc (x, y, h.r * k, h.r * k, 0.0f, 0.0f, pi, true);
-                g.setColour (e.c.withMultipliedAlpha (h.a)); g.strokePath (p, juce::PathStrokeType (h.w * k));
-            }
-            g.setColour (e.c); g.fillEllipse (x - 18.0f * k, y - 18.0f * k, 36.0f * k, 36.0f * k);
+            juce::Path p; p.addCentredArc (cx, cy, h.r * k, h.r * k, 0.0f, 0.0f, pi, true);
+            g.setColour (ink.withMultipliedAlpha (h.a)); g.strokePath (p, juce::PathStrokeType (h.w * k));
         }
+        g.setColour (ink); g.fillEllipse (cx - 18.0f * k, cy - 18.0f * k, 36.0f * k, 36.0f * k);
     }
 
-    void drawEmbossedText (juce::Graphics& g, const juce::Typeface::Ptr& typeface, const juce::String& text, float x, bool toRight)
+    void drawBrandText (juce::Graphics& g, const juce::Typeface::Ptr& typeface, const juce::String& text, float x, bool toRight)
     {
         const auto f = makeFont (typeface, 16.0f).boldened();
         g.setFont (f);
         std::vector<float> w; float total = 0.0f;   // γράμμα-γράμμα, με +1.2 px απόσταση
         for (int i = 0; i < text.length(); ++i) { w.push_back (juce::GlyphArrangement::getStringWidth (f, text.substring (i, i + 1)) + 1.2f); total += w.back(); }
         if (toRight) x -= total - 1.2f;
-        for (auto& e : emboss())
+        g.setColour (brandInk());
+        for (int i = 0; i < text.length(); ++i)
         {
-            g.setColour (e.c);
-            float cx = x + e.x;
-            for (int i = 0; i < text.length(); ++i)
-            {
-                g.drawText (text.substring (i, i + 1), juce::Rectangle<float> (cx, kBrandY + e.y, w[(size_t) i] + 4.0f, 16.0f), juce::Justification::centredLeft, false);
-                cx += w[(size_t) i];
-            }
+            g.drawText (text.substring (i, i + 1), juce::Rectangle<float> (x, kBrandY, w[(size_t) i] + 4.0f, 16.0f), juce::Justification::centredLeft, false);
+            x += w[(size_t) i];
         }
     }
 

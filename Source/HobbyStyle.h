@@ -40,9 +40,9 @@ namespace hobby
 
     // ---- ζωγραφιά ----
     void drawBody (juce::Graphics&, juce::Rectangle<int> bounds);                        // κρεμ βάση
-    void drawBrandMark (juce::Graphics&, int windowWidth);   // το σήμα του εικονιδίου (Resources/icon.png) πάνω στο κέντρο, ανάγλυφο
+    void drawBrandMark (juce::Graphics&, int windowWidth);   // το σήμα του εικονιδίου (Resources/icon.png) πάνω στο κέντρο, επίπεδο
     inline float kBrandY = 50.0f;   // ύψος των ονομάτων (ορίζεται από τη γεωμετρία του παραθύρου)
-    void drawEmbossedText (juce::Graphics&, const juce::Typeface::Ptr&, const juce::String&, float x, bool toRight = false);   // toRight: το x είναι η δεξιά άκρη
+    void drawBrandText (juce::Graphics&, const juce::Typeface::Ptr&, const juce::String&, float x, bool toRight = false);   // toRight: το x είναι η δεξιά άκρη
     void darkTitleBar (void* nativeView, bool on);   // macOS: η γραμμή τίτλου ακολουθεί το χρώμα του παραθύρου
     // ανάγλυφο πλαίσιο με βαθουλωμένη οθόνη (οθόνη: innerShadow ~18, λωρίδα: ~15)
     // σκιά με cache (το θάμπωμα DropShadow ήταν το πιο ακριβό σημείο της ζωγραφικής): ξαναϋπολογίζεται μόνο όταν αλλάζει μέγεθος/χρώμα. kind = σχήμα του path (0 πλαίσιο, 1 πλακίδιο, 2 έλλειψη)
