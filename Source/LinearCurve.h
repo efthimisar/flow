@@ -141,6 +141,27 @@ struct LinearCurve
             l[i] += (at (in, t, steps) - l[i]) * (float) (w * w * (3.0 - 2.0 * w));
         }
     }
+    // φεύγει ο χρόνος [a, a + len): ό,τι ακολουθεί έρχεται μπροστά, και μαλακώνει η ένωση μέσα σε μισό beat
+    static void close (Line& l, double a, double len, bool steps)
+    {
+        if (l.empty()) return;
+        const float gap = at (l, a, steps) - at (l, a + len, steps);
+        const size_t n = count ((double) (l.size() - 1) / rate - len); Line o (n);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double t = (double) i / rate; if (t < a - 1.0e-6) { o[i] = l[i]; continue; }
+            const double w = steps ? 1.0 : std::min (1.0, (t - a) * 2.0);
+            o[i] = std::max (0.0f, std::min (1.0f, at (l, t + len, steps) + gap * (float) (1.0 - w * w * (3.0 - 2.0 * w))));
+        }
+        l = std::move (o);
+    }
+    static void open (Line& l, double a, double len, bool steps)   // ανοίγει χρόνος στο a: η γραμμή μένει εκεί που ήταν
+    {
+        if (l.empty()) return;
+        Line o (count ((double) (l.size() - 1) / rate + len));
+        for (size_t i = 0; i < o.size(); ++i) { const double t = (double) i / rate; o[i] = at (l, t < a ? t : std::max (a, t - len), steps); }
+        l = std::move (o);
+    }
     template <typename Fn> void change (Fn&& fn)          // την ίδια διόρθωση χρόνου παίρνουν και οι δύο γραμμές
     {
         const bool same = now == played;

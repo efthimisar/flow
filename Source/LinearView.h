@@ -61,6 +61,7 @@ public:
         engine.linear.poll (engine.beatPosOut.load(), [this] (int b) { return engine.liveLoopNotes (b); });
         if (! was && engine.linear.isOn()) engine.markKnobs();
         engine.linearCapture.poll();
+        engine.pollPunch();
         if (! engine.linear.isOn()) if (auto s = engine.linearCapture.take()) { const auto spans = s->spans(); const auto name = s->name; engine.linear.attachSound (std::move (s), name, spans); }
         if (was && ! engine.linear.isOn()) ++engine.changeCount;   // τελείωσε μια λήψη: να σωθεί
         // το Play παίζει αντίγραφο της τελευταίας λήψης
@@ -69,8 +70,8 @@ public:
         {
             pieceRev = engine.linear.revision();
             auto d = have ? std::make_shared<const LinearTake::Data> (engine.linear.snapshot()) : nullptr;
-            const uint32_t changedBlocks = engine.linear.takeDirty();
-            if (have && pieceTake == engine.linear.takeId()) { engine.editPiece (std::move (d), changedBlocks); ++engine.changeCount; }   // διόρθωση: συνεχίζει να παίζει, και να σωθεί
+            const uint32_t changedBlocks = engine.linear.takeDirty(); const auto moves = engine.linear.takeMoves();
+            if (have && pieceTake == engine.linear.takeId()) { engine.editPiece (std::move (d), changedBlocks, moves); ++engine.changeCount; }   // διόρθωση: συνεχίζει να παίζει, και να σωθεί
             else engine.setPiece (std::move (d), engine.linear.barOffset());
             pieceTake = engine.linear.takeId();
         }
@@ -120,7 +121,9 @@ public:
             g.setColour (juce::Colours::white);
             g.fillRect (x - lw * 0.5f, y, lw, (6.0f * laneStep + 8.0f) * q.ky);
             juce::Path flag; flag.startNewSubPath (x - w, y); flag.lineTo (x + w, y); flag.lineTo (x, y + 1.4f * w); flag.closeSubPath(); g.fillPath (flag);
-            overlay (g, q, beats, set, light);
+            typeface = face; overlay (g, q, beats, set, light);
+            for (const double at : take.markers())         // πάτημα στο σημαιάκι: πάει εκεί
+                if (at < beats) hot.push_back ({ { (laneX + laneW * (float) (at / beats)) * q.kx - 2.0f, (laneY - 54.0f) * q.ky, 29.0f * q.kx, 18.0f * q.ky }, [this, at] { engine.pieceSeek = at; } });
         }
 
         // Rec Audio: ξεκινά και σταματά μαζί με το Linear
@@ -332,7 +335,7 @@ private:
                 g.setColour (juce::Colours::white.withAlpha (0.14f)); g.fillRect (a, top, e - a, curveH * q.ky);
             }
         }
-        if (const auto& k = engine.linearMark; k.on() && ! t.isMoving())      // διαλεγμένο μέρος
+        if (const auto& k = engine.linearMark; k.on() && ! t.isMoving() && ! engine.punch.on())      // διαλεγμένο μέρος
             for (int c = 0; c < numRowsShown(); ++c)
                 if (k.lane < 0 || k.lane == blockAt (c, set))
                 {
@@ -340,6 +343,8 @@ private:
                     g.setColour (juce::Colours::white.withAlpha (0.10f)); g.fillRoundedRectangle (X (k.s), r.y * q.ky, X (k.e) - X (k.s), r.h * q.ky, 9.0f * q.s);
                     g.setColour (juce::Colours::white.withAlpha (0.75f)); g.drawRoundedRectangle (X (k.s) + 1.0f, r.y * q.ky + 1.0f, X (k.e) - X (k.s) - 2.0f, r.h * q.ky - 2.0f, 9.0f * q.s, 1.6f * juce::jmax (0.7f, q.s));
                 }
+        marks (g, q, beats, X);
+        if (const auto& k = engine.punch; k.on()) punched (g, q, set, X, light);
         if (engine.cycleOn())                        // κύκλος: λευκή μπάρα πάνω από τα μέτρα, με το σύμβολο της επανάληψης
         {
             const float a = X (engine.pieceCycle.first), e = X (engine.pieceCycle.second), h = 22.0f * q.ky, y = (laneY - 37.0f) * q.ky;
@@ -354,6 +359,49 @@ private:
             g.setColour (juce::Colour (0xfff3f4f6).withAlpha (0.07f)); g.fillRect (X (w.first), (laneY - 12.0f) * q.ky, X (w.second) - X (w.first), (6.0f * laneStep + 8.0f) * q.ky);
             g.setColour (juce::Colour (0xfff3f4f6)); g.fillRoundedRectangle (X (w.first), (laneY - 15.0f) * q.ky, juce::jmax (3.0f, X (w.second) - X (w.first)), 3.0f * juce::jmax (0.7f, q.s), 1.5f);
         }
+    }
+
+    // σημάδια A, B, C: σημαιάκια πάνω από τα νούμερα των μέτρων
+    template <typename F> void marks (juce::Graphics& g, const LoopGrid::Geo& q, double beats, F&& X)
+    {
+        const auto& v = engine.linear.markers();
+        const float fs = juce::jmax (0.62f, q.s), w = 25.0f * q.kx, h = 17.0f * q.ky, y = (laneY - 53.0f) * q.ky, lw = juce::jmax (1.0f, 1.6f * q.s);
+        for (size_t i = 0; i < v.size(); ++i)
+        {
+            if (v[i] > beats) break;
+            const float x = X (v[i]);
+            g.setColour (juce::Colour (0xfff3f4f6).withAlpha (0.5f)); g.fillRect (x - lw * 0.5f, y, lw, (laneY + 6.0f * laneStep - 4.0f) * q.ky - y);
+            g.setColour (juce::Colour (0xfff3f4f6)); g.fillRoundedRectangle (x - lw * 0.5f, y, w, h, 3.0f * q.s);
+            g.setColour (juce::Colour (0xff262220)); g.setFont (hobby::makeFont (typeface, 15.0f * fs).boldened());
+            g.drawText (juce::String::charToString ((juce::juce_wchar) ('A' + (int) i)), juce::Rectangle<float> (x, y, w, h), juce::Justification::centred, false);
+        }
+    }
+    // ξαναγράψιμο: κόκκινο πλαίσιο, μέσα του μόνο ό,τι έχεις παίξει ως τώρα
+    template <typename F> void punched (juce::Graphics& g, const LoopGrid::Geo& q, int set, F&& X, juce::Colour (*)(int))
+    {
+        const auto& k = engine.punch; const float a = X (k.s), e = X (k.e), lw = 2.6f * juce::jmax (0.7f, q.s);
+        g.setColour (hobby::kRed); g.fillRoundedRectangle (a, (laneY - 15.0f) * q.ky, e - a, 5.0f * juce::jmax (0.7f, q.s), 2.5f);
+        const int row = k.b - set * setSize;
+        if (row < 0 || row >= setSize) return;
+        const auto w = rowAt (row, set);
+        const juce::Rectangle<float> r (a, w.y * q.ky, e - a, (w.curve ? curveY - 4.0f : w.h) * q.ky);
+        g.setColour (juce::Colour (0xff471f21)); g.fillRoundedRectangle (r, 9.0f * q.s);
+        std::vector<LinearTake::Edit::Key> keys; std::vector<LinearTake::Midi> ctl;
+        LinearTake::Edit::parse (engine.punchPlayed, juce::jlimit (k.s, k.e, engine.piecePos.load()), keys, ctl);
+        int lo = 127, hi = 0; auto fit = [&] (int n) { lo = juce::jmin (lo, n); hi = juce::jmax (hi, n); };
+        for (const auto& n : engine.linear.lane (k.b).notes) fit (n.note);
+        for (const auto& n : keys) fit (n.note);
+        if (hi < lo) lo = hi = 60;
+        if (hi - lo < 12) { lo = (lo + hi) / 2 - 6; hi = lo + 12; }
+        const float nh = juce::jmax (2.0f, 5.0f * q.ky), top = r.getY() + 11.0f * q.ky, room = r.getHeight() - 22.0f * q.ky - nh;
+        g.setColour (juce::Colours::white);
+        for (const auto& n : keys)
+        {
+            if (n.t < k.s - LinearTake::Edit::early || n.t >= k.e) continue;
+            const float x0 = juce::jmax (a + 3.0f, X (n.t)), x1 = juce::jmin (e - 3.0f, X (n.e));
+            g.fillRoundedRectangle (x0, top + room * (float) (hi - n.note) / (float) (hi - lo), juce::jmax (2.0f, x1 - x0 - 1.0f), nh, nh * 0.5f);
+        }
+        g.setColour (hobby::kRed); g.drawRoundedRectangle (r.reduced (lw * 0.5f), 9.0f * q.s, lw);
     }
 
     void paintTools (juce::Graphics& g, const LoopGrid::Geo& q, Hot& hot)
@@ -381,6 +429,7 @@ private:
         if (line[i][0] != 0) { auto p = juce::Drawable::parseSVGPath (line[i]); g.strokePath (p, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), at); }
     }
 
+    juce::Typeface::Ptr typeface;
     juce::Image cache;
     juce::String seenSig;
     int seenRev = -1, pieceRev = -1, pieceTake = -1;

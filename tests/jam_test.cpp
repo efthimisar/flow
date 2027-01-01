@@ -259,6 +259,33 @@ static void t_linear_mark()
     p.r.e.setPiece (std::make_shared<const LinearTake::Data> (d)); CHECK (! K.on());
 }
 
+static void t_linear_time()
+{
+    std::printf ("Linear: SOLO βγάζει χρόνο, MUTE βάζει, H σημάδια, MACRO ξαναγράφει\n");
+    Pad p; for (int b = 0; b < 2; ++b) p.r.add (b, 0, 127);
+    LinearTake::Data d; d.length = 64.0;
+    for (int b = 0; b < 2; ++b) for (int i = 0; i < 16; ++i) { auto& l = d.lanes[(size_t) b]; l.notes.push_back ({ i * 4.0, i * 4.0 + 1, 40 + i, false }); l.midi.push_back ({ i * 4.0, 0x90, (uint8_t) (40 + i), 99 }); l.midi.push_back ({ i * 4.0 + 1, 0x80, (uint8_t) (40 + i), 0 }); }
+    auto& L = p.r.e.linear; L.restore (d); p.r.e.setPiece (std::make_shared<const LinearTake::Data> (d)); p.view = 2; p.send(); auto& K = p.r.e.linearMark;
+    auto at = [&] (int b, int n) { for (const auto& x : L.lane (b).notes) if (x.note == n) return x.t; return -1.0; };
+    auto undo = [&] { p.set (J::kShift, true); p.pad (0, 0); p.set (J::kShift, false); };
+    auto pick = [&] (int row, int a, int b) { p.set (J::kSelect, true); p.pad (row, a); if (b != a) p.pad (row, b); p.set (J::kSelect, false); };
+    for (int k : { (int) J::kSolo, (int) J::kMute, (int) J::kMacro }) { p.msg = {}; p.tap (k); CHECK (p.msg.startsWith ("Hold SELECT") && ! L.canUndo() && ! p.r.e.punch.on()); }
+    pick (0, 1, 2); p.tap (J::kSolo); CHECK (L.length() == 48 && at (1, 46) == 8 && at (1, 42) < 0 && ! K.on()); undo(); CHECK (L.length() == 64 && at (1, 46) == 24);
+    pick (0, 1, 2); p.tap (J::kMute); CHECK (L.length() == 80 && at (1, 42) == 24 && K.on() && K.s == 8 && K.e == 24); undo(); CHECK (L.length() == 64); p.tap (J::kSelect);
+    // σημάδια
+    p.r.e.pieceSeek = 17.0; p.tap (J::kMarker); CHECK (L.markers() == std::vector<double> { 16.0 } && p.msg == "Marker"); p.r.e.pieceSeek = 40.0; p.tap (J::kMarker); p.r.e.pieceSeek = 0.0; p.tap (J::kMarker); CHECK (L.markers().size() == 3);
+    p.draw (10000); CHECK (p.j.pads[79] == J::white);
+    p.set (J::kMarker, true); p.draw (10000); CHECK (p.j.pads[0] == J::white && p.j.pads[2] == J::white && p.j.pads[5] == J::white && p.j.pads[1] == 0);
+    p.tap (J::kRight); CHECK (p.r.e.pieceSeek.load() == 16.0 && p.msg == "Marker B"); p.tap (J::kRight); p.tap (J::kRight); CHECK (p.r.e.pieceSeek.load() == 40.0 && p.msg == "Last marker"); p.tap (J::kLeft); CHECK (p.r.e.pieceSeek.load() == 16.0);
+    p.set (J::kMarker, false); CHECK (L.markers().size() == 3); p.tap (J::kRight); CHECK (p.r.e.pieceSeek.load() == 20.0); p.draw (10000); CHECK (p.j.pads[79] == J::whiteDim);
+    p.r.e.pieceSeek = 16.0; p.tap (J::kMarker); CHECK (L.markers().size() == 2 && p.msg == "Marker removed"); undo(); CHECK (L.markers().size() == 3);
+    // ξαναγράψιμο: στο block που διάλεξες, με κόκκινο
+    p.r.e.selectedBlock = 0; pick (1, 2, 2); p.tap (J::kMacro); CHECK (p.r.e.punch.on() && p.r.e.punch.b == 1 && p.r.e.punch.s == 16 && p.r.e.punch.e == 24 && p.r.e.selectedBlock.load() == 1); p.r.step (1); CHECK (p.r.e.piecePos.load() < 12.1);
+    p.draw (10000); CHECK (p.led (1, 2) == J::red && p.led (0, 2) != J::red && p.j.keys[17] == 127); p.draw (10250); CHECK (p.led (1, 2) == J::redDim && p.j.keys[17] == 0);
+    p.r.e.pieceView = 1; p.tap (J::kMacro); p.r.step (2); CHECK (! p.r.e.punch.on() && p.r.e.piecePlaying.load() == 0);
+    p.view = 1; p.send(); p.tap (J::kMacro); p.tap (J::kSolo); p.tap (J::kMarker); CHECK (! p.r.e.punch.on() && L.length() == 64 && L.markers().size() == 3);   // μόνο στο Linear
+}
+
 static void t_linear_curves()
 {
     std::printf ("Linear: AUTO, τα strips κουνούν την καμπύλη του επιλεγμένου block\n");
@@ -307,7 +334,7 @@ static void t_reports()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_loops(); t_rec(); t_clear_copy(); t_step(); t_shift(); t_keys(); t_linear(); t_linear_edit(); t_linear_mark(); t_linear_curves(); t_reports();
+    t_loops(); t_rec(); t_clear_copy(); t_step(); t_shift(); t_keys(); t_linear(); t_linear_edit(); t_linear_mark(); t_linear_time(); t_linear_curves(); t_reports();
     std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }

@@ -46,7 +46,7 @@ public:
     static uint8_t colour (int h, int level) { return (uint8_t) (4 + 4 * juce::jlimit (0, 15, h) + juce::jlimit (0, 3, level)); }
 
     enum Key { kSong = 0, kScene1 = 1, kStep = 9, kPadMode, kClear, kDuplicate, kUp, kLeft, kRight, kDown, kNoteRepeat, kPad1 = 18, kGroupA = 82,
-               kIn1 = 92, kCue, kBrowse, kPerform = 100, kNotes, kLock, kAuto = 99, kShift = 105, kPlay, kRec, kPrev, kNext, kTempo, kGrid, kSolo, kMute, kSelect, kEncTouch, kEncPush, numKeys = 120 };
+               kIn1 = 92, kCue, kBrowse, kPerform = 100, kNotes, kLock, kMarker = 89, kMacro = 95, kAuto = 99, kShift = 105, kPlay, kRec, kPrev, kNext, kTempo, kGrid, kSolo, kMute, kSelect, kEncTouch, kEncPush, numKeys = 120 };
 
     Mode mode() const
     {
@@ -144,7 +144,7 @@ private:
     int encLast = -1;
     juce::uint32 now = 0;
 
-    enum Led { ledSong = 0, ledStep = 1, ledAuto = 21, ledRepeat = 9, ledSelect = 36, ledCut = 2, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33,
+    enum Led { ledSong = 0, ledStep = 1, ledAuto = 21, ledMacro = 17, ledSolo = 34, ledMute = 35, ledRepeat = 9, ledSelect = 36, ledCut = 2, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33,
                ledUp = 5, ledLeft, ledRight, ledDown, ledIn1 = 12, ledCue = 14, ledBrowse = 16, ledPerform = 22, ledNotes = 23, ledLock = 24, ledMeterL = 37, ledMeterR = 45 };
     static constexpr uint8_t on = 14, full = 127;   // φωτάκια: έχει λειτουργία αλλά δεν χρησιμοποιείται τώρα = χαμηλά, χρησιμοποιείται = τέρμα
     uint8_t& key (Led l) { return keys[(size_t) l]; }
@@ -169,6 +169,7 @@ private:
             else if (m == modeLinear && ! markUsed) engine.linearMark = {};
             return;
         }
+        if (n == kMarker) { markerKey (down, m); return; }
         if (n == kDuplicate) { dupBlock = -1; src = Src(); return; }
         if (! down) { if (n == kPad1 + srcKey) src.open = false; if (grab.row != none) linearUp (n, m == modeLinear); return; }   // και αν άλλαξε οθόνη όσο κρατιόταν
 
@@ -207,9 +208,12 @@ private:
                 else if (const auto& k = engine.linearMark; k.on()) { engine.setPieceCycle (k.s, k.e); say ("Cycle on"); }
                 else say ("Hold SELECT, press the first and the last pad");
                 break;
+            case kMacro: if (m == modeLinear) punchKey(); break;
+            case kSolo: case kMute: if (m == modeLinear) timeKey (n == kMute); break;
             case kAuto: if (m == modeLinear) { autoOn = ! autoOn; dropCurve(); if (autoOn) sayCurve(); } break;
             case kLeft: case kRight:   // σταυρός: με AUTO η προηγούμενη / επόμενη καμπύλη, αλλιώς μέτρο μέτρο στο Linear
-                if (stripUse() == stripCurve) pickCurve (n == kRight ? 1 : -1);
+                if (m == modeLinear && held[kMarker]) markerStep (n == kRight ? 1 : -1);
+                else if (stripUse() == stripCurve) pickCurve (n == kRight ? 1 : -1);
                 else if (m == modeLinear && grab.row == none) seekBars (n == kRight ? 1 : -1);
                 break;
             case kUp: case kDown: nextBlock (n == kDown ? 1 : -1); break;
@@ -223,6 +227,51 @@ private:
             case kTempo: if (m == modeLoops) engine.tapFromUi(); break;
             default: break;
         }
+    }
+
+    //---- Linear: ξαναγράψιμο (MACRO), χρόνος (SOLO βγάζει, MUTE βάζει), σημάδια (H)
+    static constexpr const char* pickFirst = "Hold SELECT, press the first and the last pad";
+    void punchKey()
+    {
+        if (engine.punch.on()) { engine.stopPunch(); if (engine.piecePlaying.load() != 0) engine.pressPlayStop(); return; }
+        const auto& k = engine.linearMark;
+        if (! k.on()) { say (pickFirst); return; }
+        const int b = k.lane == LinearTake::all ? engine.selectedBlock.load() : k.lane;
+        if (! active (b)) { say (k.lane == LinearTake::audio ? "Audio In cannot be replayed" : "This block is empty"); return; }
+        if (onSelect && b != engine.selectedBlock.load()) onSelect (b);
+        letGo(); dropCurve();
+        if (engine.startPunch (b, k.s, k.e)) say ("Play it again");
+    }
+    void timeKey (bool insert)
+    {
+        auto& k = engine.linearMark;
+        if (! k.on()) { say (pickFirst); return; }
+        engine.stopPunch(); letGo(); dropCurve();
+        const double len = k.e - k.s;
+        if (insert) { say (engine.linear.insertTime (k.s, len) ? "Time added" : "No room here"); return; }   // διαλεγμένα μένουν τα άδεια μέτρα
+        if (! engine.linear.removeTime (k.s, k.e)) { say ("Nothing would be left"); return; }
+        k = {}; engine.setPieceCycle (-1.0, -1.0); say ("Time removed");
+    }
+    bool markerUsed = false; double markerPos = 0.0;
+    void markerKey (bool down, Mode m)
+    {
+        if (down) { markerUsed = m != modeLinear; markerPos = seekPos(); return; }   // όσο παίζει μετρά πού το πάτησες, όχι πού το άφησες
+        if (markerUsed || m != modeLinear) return;
+        scan (curSet());
+        const double len = engine.linear.length(), bar = zoom == 2 ? 1.0 : (double) beatsPerBar, off = std::fmod (linOff, bar);
+        double at = markerPos < 0.5 * off ? 0.0 : off + std::round ((markerPos - off) / bar) * bar;      // στην πιο κοντινή αρχή μέτρου, με zoom στους χτύπους στον χτύπο
+        while (at > len - 0.05) at -= bar;
+        const int did = engine.linear.toggleMarker (juce::jmax (0.0, at));
+        say (did > 0 ? "Marker" : did < 0 ? "Marker removed" : "No more markers");
+    }
+    void markerStep (int d)
+    {
+        markerUsed = true;
+        const auto& v = engine.linear.markers(); const double pos = seekPos(); int to = -1;
+        for (int i = 0; i < (int) v.size(); ++i) { if (d > 0 && v[(size_t) i] > pos + 0.05) { to = i; break; } if (d < 0 && v[(size_t) i] < pos - (engine.piecePlaying.load() != 0 ? 1.0 : 0.05)) to = i; }   // όσο παίζει, ◄ ξανά πάει στο πιο πριν
+        if (to < 0) { say (v.empty() ? "No markers" : d > 0 ? "Last marker" : "First marker"); return; }
+        engine.pieceSeek = v[(size_t) to];
+        if (onMessage) onMessage ("Marker " + juce::String::charToString ((juce::juce_wchar) ('A' + to)));
     }
 
     // ▲ ▼: το προηγούμενο / επόμενο block του set, σε κάθε οθόνη
@@ -708,6 +757,18 @@ private:
         key (ledDup) = held[kDuplicate] ? full : on;
         key (ledShift) = held[kShift] ? full : on;
         key (ledAuto) = autoOn ? full : on;
+        const bool picked = engine.linearMark.on();
+        key (ledMacro) = engine.punch.on() ? (blink() ? full : 0) : on;
+        key (ledSolo) = held[kSolo] && picked ? full : on; key (ledMute) = held[kMute] && picked ? full : on;
+        {   // H: πάνω σε σημάδι λευκό. Τα κουμπιά 1-8 δείχνουν πού υπάρχουν όσο το κρατάς
+            bool here = false; for (const double q : engine.linear.markers()) here |= std::abs (q - pos) < 0.05;
+            pads[72 + 7] = held[kMarker] || here ? white : whiteDim;
+            if (held[kMarker]) for (int p = 0; p < 8; ++p) { bool any = false; for (const double q : engine.linear.markers()) any |= inPiece (p) && q >= partStart (p) - 0.02 && q < partEnd (p) - 0.02; pads[(size_t) p] = any ? white : off; }
+        }
+        if (engine.punch.on())                                   // κόκκινο: το μέρος που ξαναγράφεται
+            for (int p = 0; p < 8; ++p)
+                if (const int row = engine.punch.b - set * setSize; row >= 0 && row < setSize && inPiece (p) && engine.punch.s < partEnd (p) - 0.02 && engine.punch.e > partStart (p) + 0.02)
+                    pad (row, p) = p == cur ? white : pos < engine.punch.s - 0.01 && ! blink() ? redDim : red;
         if (autoOn) renderCurve (set);
         if (held[kShift]) { pad (0, 0) = engine.linear.canUndo() ? white : off; pad (0, 1) = engine.linear.canRedo() ? white : off; }
     }

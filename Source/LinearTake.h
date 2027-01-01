@@ -44,7 +44,7 @@ public:
     // μια λήψη έξω από το ρολόι: χρόνοι από το 0, τίποτα ανοιχτό (αποθήκευση στο set)
     // clock = το beat του ρολογιού στην αρχή της λήψης: ένα sequencer μετράει τη θέση του από εκεί
     // bar = πού πέφτει η πρώτη γραμμή μέτρου, κρατημένη από την πρώτη διόρθωση (-1 = την ορίζουν οι λούπες)
-    struct Data { double length = 0.0, clock = 0.0, bar = -1.0; std::vector<Tempo> tempo; std::vector<Run> runs; std::array<Lane, kLanes> lanes; std::shared_ptr<const LinearSound> sound; std::string soundName; };
+    struct Data { double length = 0.0, clock = 0.0, bar = -1.0; std::vector<Tempo> tempo; std::vector<Run> runs; std::array<Lane, kLanes> lanes; std::shared_ptr<const LinearSound> sound; std::string soundName; std::vector<double> marks; };
     // κατάσταση της λούπας ενός block στο τέλος κάθε buffer. kind: 0 δεν ακούγεται, 1 γράφεται, 2 παίζει
     struct State { int kind = 0; double a = 0.0, L = 0.0; int key = 0; };
 
@@ -150,7 +150,7 @@ public:
     // αντίγραφο της λήψης ως τώρα, ακόμη και στη μέση της εγγραφής
     Data snapshot() const
     {
-        Data d; d.length = std::max (0.0, end - origin); d.lanes = lanes; d.sound = sound; d.soundName = soundName;
+        Data d; d.length = std::max (0.0, end - origin); d.lanes = lanes; d.sound = sound; d.soundName = soundName; d.marks = marks;
         for (const auto& q : tempo) d.tempo.push_back ({ std::max (0.0, q.t - origin), q.bpm });
         d.bar = bar; d.clock = clockAtStart(); for (const auto& q : runs) d.runs.push_back ({ std::max (0.0, q.t - origin), q.on });
         for (auto& l : d.lanes)
@@ -166,7 +166,7 @@ public:
     bool restore (Data d)
     {
         if (on) return false;
-        sound = std::move (d.sound); soundName = std::move (d.soundName);
+        sound = std::move (d.sound); soundName = std::move (d.soundName); marks = std::move (d.marks);
         lanes = std::move (d.lanes); tempo = std::move (d.tempo); runs = std::move (d.runs); clock0 = d.clock; bar = d.bar; origin = 0.0; end = std::max (0.0, d.length); ++rev; fresh();
         return true;
     }
@@ -369,6 +369,63 @@ public:
         return setLine (b, (size_t) j, std::move (l), 1.0f);
     }
 
+    //==================== χρόνος, σημάδια, ξαναγράψιμο ====================
+    // τα μέτρα [from, to) φεύγουν από όλο το κομμάτι και το υπόλοιπο έρχεται μπροστά
+    bool removeTime (double from, double to)
+    {
+        from = std::max (0.0, from); to = std::min (length(), to);
+        if (on || to - from < 0.05 || length() - (to - from) < 0.25) return false;
+        endMove(); endCurve(); settleOrigin();
+        const double len = to - from, was = length();
+        Map m = map();
+        Edit::closeMap (m.tempo, from, to, [] (const Tempo& x, const Tempo& y) { return std::abs (x.bpm - y.bpm) < 1.0e-6; });
+        Edit::closeMap (m.runs, from, to, [] (const Run& x, const Run& y) { return x.on == y.on; });
+        m.marks.clear(); for (const double q : marks) if (q < from - 0.01) m.marks.push_back (q); else if (q >= to - 0.01) m.marks.push_back (q - len);
+        if (from <= bar + 0.01) m.bar = phase (bar - len);      // έφυγε η αρχή: τα μέτρα μετρούν από ό,τι έμεινε
+        return retime (std::move (m), was - len, { from, -len }, [&] (Lane& l) { Edit::close (l, from, to, was); });
+    }
+    // ανοίγουν len beats κενά στο at, όλα από εκεί και μετά πάνε πιο πέρα
+    bool insertTime (double at, double len)
+    {
+        at = std::max (0.0, at);
+        if (on || length() <= 0.0 || len < 0.05 || at > length() - 0.01 || length() + len > kMaxBeats) return false;
+        endMove(); endCurve(); settleOrigin();
+        const double was = length();
+        Map m = map();
+        Edit::openMap (m.tempo, at, len); Edit::openMap (m.runs, at, len);
+        for (double& q : m.marks) if (q >= at - 0.01) q += len;
+        if (at < bar - 0.01) m.bar = phase (bar + len);
+        return retime (std::move (m), was + len, { at, len }, [&] (Lane& l) { Edit::open (l, at, len, was); });
+    }
+    static constexpr size_t kMaxMarks = 26;                    // A ως Z
+    const std::vector<double>& markers() const { return marks; }
+    // σημάδι στο at, ή βγαίνει αν υπάρχει ήδη εκεί. 1 μπήκε, -1 βγήκε, 0 τίποτα
+    int toggleMarker (double at)
+    {
+        if (on || length() <= 0.0 || at < 0.0 || at > length()) return 0;
+        endMove(); endCurve(); settleOrigin();
+        Map m = map(); int did = 1;
+        for (size_t i = 0; i < m.marks.size() && did > 0; ++i) if (std::abs (m.marks[i] - at) < 0.05) { m.marks.erase (m.marks.begin() + (std::ptrdiff_t) i); did = -1; }
+        if (did > 0) { if (m.marks.size() >= kMaxMarks) return 0; m.marks.insert (std::upper_bound (m.marks.begin(), m.marks.end(), at), at); }
+        Step st; st.end = end; st.map = std::make_shared<Map> (std::move (m)); swapMap (st); keep (std::move (st));
+        return did;
+    }
+    // ό,τι παίχτηκε από πάνω παίρνει τη θέση των παλιών νοτών του b στο [from, to). Χωρίς καμία νότα μένει το παλιό
+    bool rewrite (int b, double from, double to, const std::vector<Midi>& played, double playedEnd)
+    {
+        from = std::max (0.0, from); to = std::min (length(), to);
+        if (on || b < 0 || b >= kBlocks || to - from < 0.05) return false;
+        endMove(); endCurve();
+        Lane in; in.midi = played;
+        std::vector<typename Edit::Key> keys; std::vector<Midi> ctl; Edit::parse (played, std::max (to, playedEnd), keys, ctl);
+        for (const auto& k : keys) in.notes.push_back ({ k.t, k.e, k.note, false });
+        const auto c = Edit::cut (in, from, to, std::max (to, playedEnd));
+        if (c.keys.empty()) return false;
+        return edit (b, [&] (Lane& l, int) { Edit::put (l, from, to, &c, length()); return true; });
+    }
+    struct Move { double at = 0.0, len = 0.0; };                // μπήκαν len beats στο at, ή έφυγαν (len < 0)
+    std::vector<Move> takeMoves() { return std::exchange (moves, {}); }
+
     bool canUndo() const { return ! on && ! past.empty(); }
     bool canRedo() const { return ! on && ! next.empty(); }
     bool undo() { endMove(); endCurve(); return undo (true); }
@@ -380,7 +437,24 @@ public:
 private:
     static constexpr double kMaxBeats = 20000.0;
     static constexpr size_t kMaxUndo = 64;
-    struct Step { std::vector<std::pair<int, Lane>> lanes; double end = 0.0; };
+    struct Map { std::vector<Tempo> tempo; std::vector<Run> runs; std::vector<double> marks; double bar = -1.0; };   // ό,τι αφορά όλο το κομμάτι
+    struct Step { std::vector<std::pair<int, Lane>> lanes; double end = 0.0; std::shared_ptr<Map> map; Move move; };
+    std::vector<double> marks; std::vector<Move> moves;
+    Map map() const { return { tempo, runs, marks, bar }; }
+    static double phase (double x) { x = std::fmod (x, 4.0); if (x < 0.0) x += 4.0; return x > 3.98 || x < 0.02 ? 0.0 : x; }
+    void swapMap (Step& s)
+    {
+        if (s.map == nullptr) return;
+        std::swap (tempo, s.map->tempo); std::swap (runs, s.map->runs); std::swap (marks, s.map->marks); std::swap (bar, s.map->bar);
+    }
+    void keep (Step st) { past.push_back (std::move (st)); if (past.size() > kMaxUndo) past.erase (past.begin()); next.clear(); ++rev; }
+    template <typename Fn> bool retime (Map m, double newEnd, Move mv, Fn&& fn)
+    {
+        Step st; st.end = end; st.map = std::make_shared<Map> (std::move (m)); st.move = { mv.at, -mv.len };
+        for (int i = 0; i < kLanes; ++i) { st.lanes.push_back ({ i, lanes[(size_t) i] }); fn (lanes[(size_t) i]); dirty |= 1u << i; }
+        swapMap (st); end = newEnd; moves.push_back (mv); keep (std::move (st));
+        return true;
+    }
     std::vector<Step> past, next;
     bool moving = false, moved = false; int mvB = 0; double mvFrom = 0.0, mvTo = 0.0, mvBy = 0.0;
     std::vector<LinearCurve::Bump> cvBumps;
@@ -400,7 +474,7 @@ private:
         });
     }
     int id = 0; uint32_t dirty = 0;
-    void fresh() { past.clear(); next.clear(); moving = moved = false; endCurve(); dirty = 0; ++id; }
+    void fresh() { past.clear(); next.clear(); moving = moved = false; endCurve(); moves.clear(); dirty = 0; ++id; }
     void settleOrigin()   // μετά την εγγραφή οι χρόνοι είναι του ρολογιού: από την πρώτη διόρθωση μετρούν από το 0
     {
         if (bar >= 0.0 && origin == 0.0) return;
@@ -421,8 +495,7 @@ private:
         if (st.lanes.empty()) return false;
         for (auto& x : st.lanes) { std::swap (lanes[(size_t) x.first], x.second); dirty |= 1u << x.first; }
         if (newEnd > end) end = newEnd;
-        past.push_back (std::move (st)); if (past.size() > kMaxUndo) past.erase (past.begin());
-        next.clear(); ++rev;
+        keep (std::move (st));
         return true;
     }
     bool undo (bool keep)
@@ -435,7 +508,8 @@ private:
     {
         Step s = std::move (from.back()); from.pop_back();
         for (auto& x : s.lanes) { std::swap (lanes[(size_t) x.first], x.second); dirty |= 1u << x.first; }
-        std::swap (end, s.end); to.push_back (std::move (s)); ++rev;
+        if (s.move.len != 0.0) { moves.push_back (s.move); s.move.len = -s.move.len; }
+        swapMap (s); std::swap (end, s.end); to.push_back (std::move (s)); ++rev;
         return true;
     }
 
@@ -516,7 +590,7 @@ private:
                 origin = e.beat - e.x; end = e.beat; on = true;
                 for (auto& x : lanes) { x.segs.clear(); x.notes.clear(); x.midi.clear(); }
                 for (auto& x : lanes) { x.cuts.clear(); x.curves.clear(); x.clips.clear(); }
-                sound.reset(); soundName.clear();
+                sound.reset(); soundName.clear(); marks.clear();
                 for (auto& x : raw) x.clear();
                 tempo.clear(); runs.clear(); clock0 = 0.0; bar = -1.0; fresh();
                 if (e.x > 0.0)   // αυτόματο Rec Audio: η νότα που το ξεκίνησε παίχτηκε λίγο πριν

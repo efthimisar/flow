@@ -522,10 +522,93 @@ static void t_export()
     d.deleteRecursively();
 }
 
+// ---- χρόνος που φεύγει ή μπαίνει, σημάδια, ξαναγράψιμο
+static LinearTake::Data piece16()
+{
+    LinearTake::Data d; d.length = 64; d.tempo = { { 0, 120 }, { 32, 90 } }; d.runs = { { 0, true } }; d.bar = 0;
+    for (int b = 0; b < 2; ++b) for (int i = 0; i < 16; ++i) { auto& l = d.lanes[(size_t) b]; const double t = i * 4.0; const int n = 40 + i; l.notes.push_back ({ t, t + 1, n, false }); l.midi.push_back ({ t, 0x90, (uint8_t) n, 99 }); l.midi.push_back ({ t + 1, 0x80, (uint8_t) n, 0 }); }
+    LinearTake::Seg s; s.s = 0; s.e = 64; s.a = 0; s.L = 4; s.open = false; s.notes = { { 0, 1, 50 } }; d.lanes[2].segs = { s };
+    d.lanes[2].midi = { { 2, 0xb0, 64, 127 }, { 3, 0x90, 70, 90 }, { 30, 0x80, 70, 0 }, { 50, 0xb0, 64, 0 } };
+    LinearCurve c; c.name = "Volume"; auto line = std::make_shared<LinearCurve::Line> (LinearCurve::count (64)); for (size_t i = 0; i < line->size(); ++i) (*line)[i] = (float) i / (64.0f * 24.0f); c.now = c.played = line; d.lanes[0].curves = { c };
+    d.lanes[LinearTake::audio].clips = { { 4, 20, 4, 0 }, { 40, 60, 40, 0 } };
+    return d;
+}
+static void t_time()
+{
+    std::printf ("Χρόνος: τα μέτρα φεύγουν ή ανοίγουν σε όλο το κομμάτι, μαζί tempo, ήχος, καμπύλες, σημάδια. Αναίρεση\n");
+    LinearTake t; t.restore (piece16()); const auto was = t.snapshot();
+    auto at = [&] (int b, int n) { for (const auto& x : t.lane (b).notes) if (x.note == n) return x.t; return -1.0; };
+    auto same = [&] { const auto d = t.snapshot(); bool ok = d.length == was.length && d.tempo.size() == 2 && d.tempo[1].t == 32 && d.bar == 0; for (size_t i = 0; i < d.lanes.size(); ++i) ok = ok && d.lanes[i].midi.size() == was.lanes[i].midi.size() && d.lanes[i].notes.size() == was.lanes[i].notes.size() && d.lanes[i].segs.size() == was.lanes[i].segs.size() && d.lanes[i].clips.size() == was.lanes[i].clips.size() && d.lanes[i].cuts.empty(); return ok; };
+    CHECK (t.toggleMarker (48) == 1 && t.toggleMarker (8) == 1 && t.toggleMarker (16) == 1 && t.markers() == (std::vector<double> { 8, 16, 48 }));
+    CHECK (t.toggleMarker (16) == -1 && t.markers().size() == 2 && t.undo() && t.markers().size() == 3 && t.redo() && t.undo());
+    t.takeMoves(); t.takeDirty();
+    // φεύγει το [16, 32): το tempo 90 έρχεται στο 16
+    CHECK (t.removeTime (16, 32) && t.length() == 48 && at (0, 43) == 12 && at (0, 44) < 0 && at (0, 48) == 16 && at (1, 55) == 44);
+    CHECK (t.tempoMap().size() == 2 && t.tempoMap()[1].t == 16 && t.tempoMap()[1].bpm == 90 && t.markers() == (std::vector<double> { 8, 32 }));
+    { const auto& l = t.lane (2); CHECK (l.segs.size() == 2 && l.segs[0].e == 16 && l.segs[1].s == 16 && l.segs[1].e == 48); double off = -1, up = -1; for (auto& m : l.midi) { if ((m.b0 & 0xf0) == 0x80) off = m.t; if (m.b0 == 0xb0 && m.b2 == 0) up = m.t; } CHECK (off == 16 && up == 34); }
+    { const auto& c = t.lane (LinearTake::audio).clips; CHECK (c.size() == 2 && c[0].s == 4 && c[0].e == 16 && c[1].s == 24 && c[1].e == 44 && c[1].from == 40); }
+    { const auto& c = t.lane (0).curves[0]; CHECK (c.now->size() == LinearCurve::count (48) && std::abs (c.at (15) - 15 / 64.f) < 0.01f && std::abs (c.at (16.02) - 0.25f) < 0.01f && std::abs (c.at (20) - 36 / 64.f) < 0.01f); }
+    { const auto m = t.takeMoves(); CHECK (m.size() == 1 && m[0].at == 16 && m[0].len == -16 && t.takeDirty() == 0x1fffu); }
+    CHECK (t.undo() && same() && t.markers().size() == 3); { const auto m = t.takeMoves(); CHECK (m.size() == 1 && m[0].len == 16); }
+    CHECK (t.redo() && t.length() == 48 && t.undo() && same()); t.takeMoves();
+    // ανοίγει κενό 8 στο 16: η κρατημένη νότα κόβεται, ξαναπιάνει μετά, και κανένα πετάλι δεν μένει κάτω στο κενό
+    CHECK (t.insertTime (16, 8) && t.length() == 72 && at (0, 43) == 12 && at (0, 44) == 24 && t.tempoMap()[1].t == 40 && t.markers() == (std::vector<double> { 8, 24, 56 }));
+    { bool quiet = true; for (int b = 0; b < 3; ++b) for (auto& m : t.lane (b).midi) if (m.t >= 16.01 && m.t < 23.99) quiet = false; CHECK (quiet && ! t.hasContent (LinearTake::all, 16.1, 23.9)); }
+    { std::vector<double> on; int pedal = -1; for (auto& m : t.lane (2).midi) { if ((m.b0 & 0xf0) == 0x90) on.push_back (m.t); if (m.b0 == 0xb0 && m.t < 23) pedal = m.b2; } CHECK (on == (std::vector<double> { 3, 24 }) && pedal == 0); }
+    { const auto& c = t.lane (LinearTake::audio).clips; CHECK (c.size() == 3 && c[0].e == 16 && c[1].s == 24 && c[1].e == 28 && c[1].from == 16 && c[2].s == 48); }
+    CHECK (t.undo() && same());
+    // στην αρχή: τα μέτρα μετρούν από ό,τι έμεινε. Όλο το κομμάτι δεν φεύγει
+    CHECK (! t.removeTime (0, 64) && ! t.insertTime (64, 4) && t.removeTime (0, 2) && std::abs (t.barOffset() - 2) < 1e-9 && at (0, 41) == 2 && t.undo() && t.barOffset() == 0);
+    CHECK (t.insertTime (0, 4) && at (0, 40) == 4 && t.tempoMap()[0].t == 0 && t.undo() && same());
+    // μαζί με το set
+    juce::XmlElement root ("Set"); linearToXml (t, root); LinearTake u; linearFromXml (u, root, [] (int b) { return b; }); CHECK (u.markers() == t.markers() && u.length() == 64);
+    // η θέση του Play πηγαίνει μαζί
+    LinearPlayer P; P.score = std::make_shared<LinearTake::Data> (t.snapshot()); P.pos = 40; P.start(); P.replaced (7, { { 16, -16 } }); CHECK (P.pos == 24); P.replaced (7, { { 16, 16 } }); CHECK (P.pos == 40); P.pos = 20; P.replaced (7, { { 16, -16 } }); CHECK (P.pos == 16);
+}
+struct Ear : public Fake   // τι άκουσε το όργανο, και πότε
+{
+    Engine* e = nullptr; struct H { double t; int n; bool on; }; std::vector<H> got;
+    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer& m) override { b.clear(); for (const auto x : m) { const auto q = x.getMessage(); if (q.isNoteOnOrOff()) got.push_back ({ e->piece.from(), q.getNoteNumber(), q.isNoteOn() }); } m.clear(); }
+    int ons (double a, double b, int lo, int hi) const { int k = 0; for (auto& h : got) if (h.on && h.t >= a && h.t < b && h.n >= lo && h.n < hi) ++k; return k; }
+};
+static void t_punch()
+{
+    std::printf ("Ξαναγράψιμο: ένα μέτρο πριν, το block σιωπά στο κόκκινο, μένει ό,τι έπαιξες\n");
+    Rig r; for (int b = 0; b < 2; ++b) r.add (b, b == 0 ? 0 : 100, b == 0 ? 99 : 127);
+    Ear* ear[2]; for (int b = 0; b < 2; ++b) { auto q = std::make_unique<Ear>(); q->e = &r.e; ear[b] = q.get(); r.e.swapPlugin (b, std::move (q), false); }
+    LinearView v (r.e); auto& L = r.e.linear; L.restore (piece16()); v.poll (true); r.step (1);
+    auto at = [&] (int b, int n) { for (const auto& x : L.lane (b).notes) if (x.note == n) return x.t; return -1.0; };
+    auto to = [&] (double beat) { for (int i = 0; i < 20000 && r.e.piecePlaying.load() != 0 && r.e.piecePos.load() < beat; ++i) { r.step (1); if (i % 4 == 0) v.poll (true); } };
+    auto reset = [&] { for (auto* q : ear) q->got.clear(); };
+    CHECK (r.e.startPunch (0, 16, 24)); r.step (1); CHECK (r.e.piecePos.load() < 12.1 && r.e.piecePos.load() >= 12.0 && r.e.piecePlaying.load() != 0);
+    to (15.95); r.on (80); to (17); r.off (80); to (20); r.on (81); to (24.2); r.off (81); to (25); CHECK (! r.e.punch.on() && r.e.piecePlaying.load() != 0);
+    CHECK (ear[0]->ons (12, 15.8, 43, 44) == 1 && ear[0]->ons (15.8, 23.5, 40, 60) == 0 && ear[1]->ons (15.8, 23.5, 40, 60) == 2);
+    CHECK (at (0, 44) < 0 && at (0, 45) < 0 && at (0, 43) == 12 && at (0, 46) == 24 && std::abs (at (0, 80) - 15.95) < 0.05 && std::abs (at (0, 81) - 20) < 0.05 && at (1, 44) == 16 && L.lane (0).notes.size() == 16);
+    to (29); CHECK (ear[0]->ons (27.5, 29, 47, 48) == 1); r.e.pressPlayStop(); r.step (2); v.poll (true);
+    // ξαναπαίζει αυτό που γράφτηκε
+    reset(); r.e.pieceSeek = 14; r.e.pressPlayStop(); r.step (1); to (22); CHECK (ear[0]->ons (15.5, 17, 80, 81) == 1 && ear[0]->ons (19, 21, 81, 82) == 1 && ear[0]->ons (15, 22, 40, 60) == 0); r.e.pressPlayStop(); r.step (2);
+    CHECK (L.undo() && ! L.canUndo() && at (0, 44) == 16 && at (0, 80) < 0); v.poll (true);
+    // δεν έπαιξες τίποτα: μένει το παλιό
+    CHECK (r.e.startPunch (0, 16, 24)); r.step (1); to (26); CHECK (! r.e.punch.on() && ! L.canUndo() && at (0, 44) == 16);
+    // Stop στη μέση: γράφεται ως εκεί
+    CHECK (r.e.startPunch (0, 16, 24)); r.step (1); to (17); r.on (82); to (18); r.off (82); to (19); r.e.pressPlayStop(); r.step (2); v.poll (true); CHECK (! r.e.punch.on() && at (0, 44) < 0 && at (0, 45) == 20 && at (0, 82) > 16.9); L.undo(); v.poll (true);
+    // άλμα αλλού: τελειώνει. Άλλο κομμάτι: τελειώνει χωρίς να γράψει
+    CHECK (r.e.startPunch (0, 16, 24)); r.step (1); to (17); r.e.pieceSeek = 40; r.step (2); v.poll (true); CHECK (! r.e.punch.on() && r.e.piece.punchBlock() < 0 && ! L.canUndo());
+    CHECK (r.e.startPunch (0, 16, 24)); L.restore (piece16()); v.poll (true); CHECK (! r.e.punch.on() && r.e.piece.punchBlock() < 0); r.step (1);
+    // κύκλος: κάθε γύρος με νότες ένα βήμα, η νότα λίγο πριν το γύρισμα είναι η πρώτη του επόμενου
+    r.e.setPieceCycle (16, 24); CHECK (r.e.startPunch (0, 16, 24)); r.step (1); CHECK (r.e.piecePos.load() < 12.1);
+    to (18); r.on (83); to (19); r.off (83); to (23.93); r.on (84); for (int i = 0; i < 40; ++i) { r.step (1); v.poll (true); } r.off (84); CHECK (r.e.punch.on() && r.e.piecePos.load() < 18 && at (0, 83) > 17.9 && at (0, 84) < 0);
+    to (23.5); for (int i = 0; i < 120; ++i) { r.step (1); v.poll (true); } CHECK (at (0, 83) < 0 && std::abs (at (0, 84) - 15.95) < 0.06 && r.e.punch.on());
+    to (23.5); for (int i = 0; i < 120; ++i) { r.step (1); v.poll (true); } CHECK (at (0, 84) > 0);   // άδειος γύρος: μένει το τελευταίο
+    r.e.stopPunch(); r.e.pressPlayStop(); r.step (2); v.poll (true); CHECK (! r.e.punch.on() && r.e.piecePlaying.load() == 0 && L.undo() && at (0, 83) > 17.9 && L.undo() && at (0, 44) == 16); v.poll (true); r.e.setPieceCycle (-1, -1);
+    // από την αρχή: ένα μέτρο μετρά πριν από το 0
+    CHECK (r.e.startPunch (0, 0, 4)); r.step (1); CHECK (r.e.piecePos.load() < -3.9); to (1); r.on (85); to (2); r.off (85); to (6); CHECK (! r.e.punch.on() && at (0, 40) < 0 && std::abs (at (0, 85) - 1) < 0.05); r.e.pressPlayStop(); r.step (2);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play(); t_curves(); t_sound(); t_cycle(); t_export();
+    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play(); t_curves(); t_sound(); t_cycle(); t_time(); t_punch(); t_export();
     dir().deleteRecursively();
     std::printf ("%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     std::fflush (stdout); _exit (fails ? 1 : 0);

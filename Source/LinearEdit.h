@@ -58,7 +58,10 @@ template <typename Lane> struct LinearEdit
         struct E { Midi m; int cls; };
         std::vector<E> ev; ev.reserve (keys.size() * 2 + ctl.size());
         for (const auto& m : ctl) ev.push_back ({ m, 1 });
-        for (const auto& k : keys)
+        auto sorted = keys; std::stable_sort (sorted.begin(), sorted.end(), [] (const Key& x, const Key& y) { return x.t < y.t; });
+        std::map<int, Key*> before;             // η ουρά μιας νότας δεν κόβει την ίδια νότα που ξαναπαίζεται αμέσως μετά
+        for (auto& k : sorted) { auto& p = before[k.ch << 7 | k.note]; if (p != nullptr && p->e > k.t && k.t > p->t) p->e = k.t; p = &k; }
+        for (const auto& k : sorted)
         {
             ev.push_back ({ { k.t, (uint8_t) (0x90 | k.ch), k.note, k.vel }, 2 });
             ev.push_back ({ { std::max (k.e, k.t + 1.0e-3), (uint8_t) (0x80 | k.ch), k.note, k.rel }, 0 });
@@ -218,6 +221,106 @@ template <typename Lane> struct LinearEdit
             });
         }
     }
+
+    //==================== χρόνος που φεύγει ή μπαίνει, για όλο το κομμάτι ====================
+    template <typename N> static void closeNotes (std::vector<N>& v, double a, double b)
+    {
+        std::vector<N> out; out.reserve (v.size());
+        for (auto n : v)
+        {
+            if (n.t >= b - early) { n.t = std::max (0.0, n.t - (b - a)); n.e -= b - a; }
+            else if (n.t < a - early) { if (n.e > b) n.e -= b - a; else if (n.e > a + ring) n.e = a; }   // κρατιόταν από πριν ως μετά: συνεχίζει
+            else if (n.e > b + ring) { n.t = a; n.e -= b - a; }
+            else continue;
+            out.push_back (n);
+        }
+        std::stable_sort (out.begin(), out.end(), [] (const N& x, const N& y) { return x.t < y.t; });
+        v = std::move (out);
+    }
+    template <typename N> static void openNotes (std::vector<N>& v, double a, double len)
+    {
+        std::vector<N> out; out.reserve (v.size() + 8);
+        for (auto n : v)
+        {
+            if (n.t >= a - early) { n.t += len; n.e += len; }
+            else if (n.e > a + ring) { out.push_back (n); out.back().e = a; n.t = a + len; n.e += len; }   // κόβεται, και ξαναπιάνει μετά το κενό
+            out.push_back (n);
+        }
+        std::stable_sort (out.begin(), out.end(), [] (const N& x, const N& y) { return x.t < y.t; });
+        v = std::move (out);
+    }
+    static bool bare (const Lane& l) { return l.midi.empty() && l.notes.empty() && l.segs.empty() && l.clips.empty(); }
+    static void close (Lane& l, double a, double b, double end)
+    {
+        const double len = b - a; const bool none = bare (l);
+        std::vector<Key> keys; std::vector<Midi> ctl; parse (l.midi, end, keys, ctl);
+        const State after = stateAt (ctl, b);
+        closeNotes (keys, a, b); closeNotes (l.notes, a, b);
+        std::vector<Midi> rest;
+        for (auto m : ctl) { if (m.t >= b - 1.0e-9) m.t -= len; else if (m.t >= a - 1.0e-9) continue; rest.push_back (m); }
+        // η κατάσταση μετά την ένωση είναι αυτή που ίσχυε στο b: μπαίνει πριν από ό,τι γράφτηκε ακριβώς εκεί
+        settle (rest, a, after); l.midi = join (keys, rest);
+        std::vector<Seg> segs;
+        for (auto s : l.segs)
+        {
+            if (s.e <= a + 1.0e-9) { segs.push_back (s); continue; }
+            if (s.s < a - 0.05) { segs.push_back (s); segs.back().e = a; }
+            if (s.e - b >= 0.05) { s.s = std::max (s.s, b) - len; s.e -= len; s.a -= len; segs.push_back (std::move (s)); }
+        }
+        l.segs = std::move (segs);
+        std::vector<Sound> clips;
+        for (auto k : l.clips)
+        {
+            if (k.e <= a + 1.0e-9) { clips.push_back (k); continue; }
+            if (k.s < a - 0.01) { clips.push_back (k); clips.back().e = a; }
+            if (k.e > b + 0.01) { if (k.s < b - 1.0e-9) { k.from += b - k.s; k.s = b; k.in = 0.0; } k.s -= len; k.e -= len; clips.push_back (k); }
+        }
+        l.clips = std::move (clips);
+        std::vector<double> cuts;
+        for (const double q : l.cuts) if (q < a - 0.01) cuts.push_back (q); else if (q > b + 0.01) cuts.push_back (q - len);
+        if (! none) { cuts.push_back (a); std::sort (cuts.begin(), cuts.end()); }
+        l.cuts = std::move (cuts);
+        for (auto& k : l.curves) k.change ([&] (LinearCurve::Line& line, bool) { LinearCurve::close (line, a, len, k.stepped); });
+    }
+    static void open (Lane& l, double a, double len, double end)
+    {
+        const double b = a + len; const bool none = bare (l);
+        std::vector<Key> keys; std::vector<Midi> ctl; parse (l.midi, end, keys, ctl);
+        const State after = stateAt (ctl, a); State gap = after;
+        openNotes (keys, a, len); openNotes (l.notes, a, len);
+        for (auto& m : ctl) if (m.t >= a - 1.0e-9) m.t += len;
+        for (auto& [k, m] : gap) { if (k < 2048 && (k & 127) == 64) m.b2 = 0; if (k >= 2048 && k < 2064) { m.b1 = 0; m.b2 = 64; } }   // στο κενό κανένα πετάλι δεν κρατά
+        settle (ctl, a, gap); settle (ctl, b, after); l.midi = join (keys, ctl);
+        std::vector<Seg> segs;
+        for (auto s : l.segs)
+        {
+            if (s.e <= a + 0.02) { segs.push_back (s); continue; }
+            if (s.s < a - 0.02) { segs.push_back (s); segs.back().e = a; s.s = a; }
+            s.s += len; s.e += len; s.a += len; segs.push_back (std::move (s));
+        }
+        l.segs = std::move (segs);
+        std::vector<Sound> clips;
+        for (auto k : l.clips)
+        {
+            if (k.e <= a + 0.01) { clips.push_back (k); continue; }
+            if (k.s < a - 0.01) { clips.push_back (k); clips.back().e = a; k.from += a - k.s; k.s = a; k.in = 0.0; }
+            k.s += len; k.e += len; clips.push_back (k);
+        }
+        l.clips = std::move (clips);
+        for (double& q : l.cuts) if (q >= a - 0.01) q += len;
+        if (! none) { l.cuts.push_back (a); l.cuts.push_back (b); std::sort (l.cuts.begin(), l.cuts.end()); }
+        for (auto& k : l.curves) k.change ([&] (LinearCurve::Line& line, bool) { LinearCurve::open (line, a, len, k.stepped); });
+    }
+    // ό,τι ισχύει από ένα σημείο και μετά (tempo, Play/Stop των plugins)
+    template <typename M, typename Same> static void closeMap (std::vector<M>& v, double a, double b, Same&& same)
+    {
+        if (v.empty()) return;
+        M now = v.front(); std::vector<M> out, rest;
+        for (auto q : v) { if (q.t < a - 1.0e-6) out.push_back (q); if (q.t <= b + 1.0e-6) now = q; else { q.t -= b - a; rest.push_back (q); } }
+        now.t = a; if (out.empty() || ! same (out.back(), now)) out.push_back (now);
+        out.insert (out.end(), rest.begin(), rest.end()); v = std::move (out);
+    }
+    template <typename M> static void openMap (std::vector<M>& v, double a, double len) { for (size_t i = 1; i < v.size(); ++i) if (v[i].t >= a - 1.0e-6) v[i].t += len; }
 
     //==================== τα κομμάτια μιας σειράς, όπως τα βλέπει το μάτι ====================
     struct Part { double s, e; bool loop; };

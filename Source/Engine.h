@@ -1559,18 +1559,19 @@ namespace flow
             if (exporting()) exportDrop();
             releaseKnobs(); std::swap (pieceBinds, binds);
             piece.setCycle (-1.0, -1.0); pieceCycle = { -1.0, -1.0 }; linearMark = {};   // άλλο κομμάτι
-            piece.stop(); piece.pos = 0.0; piecePos = 0.0; pieceSeek = -1.0; piecePlaying = 0;
+            piece.stop(); piece.pos = 0.0; piecePos = 0.0; pieceSeek = -1.0; piecePlaying = 0; dropPunch();
             pieceBarOff = barOffset;
             std::swap (piece.score, d);              // το παλιό σβήνεται έξω από το thread ήχου, μαζί με το d
         }
         std::pair<double, double> linearWindow { 0.0, 0.0 };          // message thread: τι δείχνουν τα 8 pads του Jam, ίδια = όλο το κομμάτι
-        void editPiece (std::shared_ptr<const LinearTake::Data> d, uint32_t blocksChanged)    // message thread: διόρθωση, η θέση και το Play μένουν
+        void editPiece (std::shared_ptr<const LinearTake::Data> d, uint32_t blocksChanged, const std::vector<LinearTake::Move>& moves = {})    // message thread: διόρθωση, η θέση και το Play μένουν
         {
             auto binds = bindPiece (d.get());
             const juce::ScopedLock sl (lock);
             keepKnobs (binds);
             std::swap (piece.score, d);
-            piece.replaced (blocksChanged); piecePos = piece.pos;
+            piece.replaced (blocksChanged, moves); piecePos = piece.pos;
+            if (! moves.empty()) { dropPunch(); pieceBarOff = linear.barOffset(); }
         }
         LinearCapture linearCapture;                 // Audio In όσο γράφει το Rec Audio
         LinearVoice pieceVoice;
@@ -1650,6 +1651,78 @@ namespace flow
         std::pair<double, double> pieceCycle { -1.0, -1.0 };
         bool cycleOn() const { return pieceCycle.second > pieceCycle.first; }
         void setPieceCycle (double from, double to) { pieceCycle = { from, to }; const juce::ScopedLock sl (lock); if (! exporting()) piece.setCycle (from, to); }
+        //---- ξαναγράψιμο (MACRO): το κομμάτι παίζει από ένα μέτρο πριν, το block σιωπά στο [s, e) και ό,τι παίζεις σε αυτό μπαίνει στη θέση του.
+        // Με κύκλο (NOTE REPEAT) ξαναγράφεται σε κάθε γύρο: κάθε γύρος με νότες είναι ένα βήμα αναίρεσης
+        struct Punch { int b = -1; double s = 0.0, e = 0.0; bool on() const { return b >= 0; } } punch;     // message thread
+        std::vector<LinearTake::Midi> punchPlayed;                                                           // message thread: ο γύρος που παίζεται
+        bool startPunch (int b, double from, double to)
+        {
+            if (exporting() || linear.isOn() || recorder.getState() == RecorderEngine::State::Recording || b < 0 || b >= numBlocks || ! piece.ready() || to - from < 0.25) return false;
+            stopPunch();
+            if (cycleOn() && (std::abs (pieceCycle.first - from) > 0.01 || std::abs (pieceCycle.second - to) > 0.01)) setPieceCycle (-1.0, -1.0);   // κύκλος αλλού: θα την έκλεινε έξω
+            const juce::ScopedLock sl (lock);
+            punch = { b, from, to }; punchPlayed.clear(); punchRd.store (punchWr.load()); pieceSeek = -1.0;
+            piece.setPunch (b, from, to);
+            piece.cue (from - (double) beatsPerBar); punchAt = -1.0;       // ένα μέτρο πριν, ακόμη και όταν αρχίζει στο 0
+            piecePlaying = 1; piecePos = piece.pos;
+            return true;
+        }
+        void stopPunch()                                 // ό,τι πρόλαβε να παιχτεί μένει γραμμένο
+        {
+            if (! punch.on()) return;
+            { const juce::ScopedLock sl (lock); if (piece.punchBlock() >= 0) endPunch (punchAt); }
+            pollPunch();
+        }
+        bool pollPunch()                                 // message thread. true = γράφτηκε ένας γύρος
+        {
+            bool wrote = false;
+            while (punch.on())
+            {
+                const auto r = punchRd.load(); if (r == punchWr.load (std::memory_order_acquire)) break;
+                const PunchEv v = punchRing[r & (punchRing.size() - 1)]; punchRd.store (r + 1, std::memory_order_release);
+                if (v.kind == 0) { if (punchPlayed.size() < LinearTake::kMaxMidi) punchPlayed.push_back (v.m); continue; }
+                wrote |= linear.rewrite (punch.b, punch.s, juce::jmin (punch.e, v.m.t), punchPlayed, v.m.t);
+                std::vector<LinearTake::Midi> next;      // νότα λίγο πριν γυρίσει ο κύκλος: είναι η πρώτη του επόμενου γύρου
+                if (v.kind == 1) for (auto m : punchPlayed) if (m.t >= v.m.t - LinearTake::Edit::early) { m.t -= v.m.t - pieceCycle.first; next.push_back (m); }
+                punchPlayed = std::move (next);
+                if (v.kind == 2) { punch = {}; punchPlayed.clear(); }
+            }
+            return wrote;
+        }
+        struct PunchEv { int kind = 0; LinearTake::Midi m {}; };    // 0 νότα ή χειριστήριο · 1 γύρισε ο κύκλος · 2 τέλος
+        std::array<PunchEv, 8192> punchRing;
+        std::atomic<uint32_t> punchWr { 0 }, punchRd { 0 };
+        double punchAt = -1.0;                           // κάτω από το lock: ως πού έφτασε
+        void pushPunch (const PunchEv& v) noexcept
+        {
+            const auto w = punchWr.load (std::memory_order_relaxed);
+            if (w - punchRd.load (std::memory_order_acquire) >= punchRing.size() - (v.kind == 0 ? 8u : 0u)) return;
+            punchRing[w & (punchRing.size() - 1)] = v; punchWr.store (w + 1, std::memory_order_release);
+        }
+        void endPunch (double at) noexcept { PunchEv v; v.kind = 2; v.m.t = juce::jmax (0.0, at); pushPunch (v); piece.setPunch (-1, 0.0, 0.0); punchAt = -1.0; }
+        void dropPunch() { piece.setPunch (-1, 0.0, 0.0); punch = {}; punchPlayed.clear(); punchRd.store (punchWr.load()); punchAt = -1.0; }   // message thread, κάτω από το lock
+        void punchProcess() noexcept                     // audio thread, μετά το piece.begin: σταμάτησε, πήδηξε, γύρισε ή πέρασε το τέλος;
+        {
+            if (piece.punchBlock() < 0) return;
+            if (! piece.playing) { endPunch (punchAt); return; }
+            const double from = piece.from();
+            if (punchAt >= 0.0 && std::abs (from - punchAt) > 0.01) { endPunch (punchAt); return; }
+            if (from >= piece.punchEnd() + 0.5) { endPunch (from); return; }
+            punchAt = piece.to();
+        }
+        void punchTurn() noexcept { PunchEv v; v.kind = 1; v.m.t = piece.cycleEnd(); pushPunch (v); }
+        void punchMidi (const juce::MidiBuffer& played) noexcept   // audio thread: ό,τι πήρε το όργανο από εσένα σε αυτό το buffer
+        {
+            bool turned = ! piece.wrapped();
+            for (const auto mm : played)
+            {
+                const auto* d = mm.data; const int st = d[0] & 0xf0;
+                if (mm.numBytes < 2 || mm.numBytes > 3 || st == 0xf0 || st == 0xc0 || (st == 0xb0 && d[1] >= 120)) continue;
+                if (! turned && mm.samplePosition >= piece.wrapAt()) { punchTurn(); turned = true; }
+                PunchEv v; v.m = { piece.beatAt (mm.samplePosition), d[0], d[1], mm.numBytes > 2 ? d[2] : (juce::uint8) 0 }; pushPunch (v);
+            }
+            if (! turned) punchTurn();
+        }
         int linearCurve = 0;                         // message thread: ποια καμπύλη του επιλεγμένου block έχουν η οθόνη και τα strips του Jam
         int curveOf (int b) const { return juce::jlimit (0, juce::jmax (0, linear.numCurves (b) - 1), linearCurve); }
         // message thread, πριν από το linear.poll: οι κινήσεις των knobs πάνε στη λήψη, ή παίρνουν τον έλεγχο από την καμπύλη
@@ -1707,6 +1780,7 @@ namespace flow
                 if (ended) { recorder.exportTailStart(); exportQuiet = exportCount = 0; exportPhase = expTail; }
                 else exportDrop();                   // σταμάτησε στη μέση: μισό αρχείο δεν μένει
             }
+            punchProcess();
             const auto now = juce::Time::getMillisecondCounter();
             if (piece.playing)
             {
@@ -1738,7 +1812,7 @@ namespace flow
             if (numOutChannels.load() <= 0) return ExportStart::NoAudio;
             if (! recorder.beginExport (format)) return ExportStart::NoFolder;
             const juce::ScopedLock sl (lock);
-            piece.stop(); piece.setCycle (-1.0, -1.0);
+            piece.stop(); piece.setCycle (-1.0, -1.0); dropPunch();
             seenTape = tapeCmd.load(); tapeTaps = 0;
             exportPanic = ++panicCount;              // κλείνει ό,τι κρατιέται ή ηχεί
             exportQuiet = exportCount = 0; exportPhase = expWait;
@@ -2068,6 +2142,7 @@ namespace flow
                     if (mm.numBytes < 2 || mm.numBytes > 3 || st == 0xf0 || st == 0xc0 || (st == 0xb0 && d[1] >= 120)) continue;
                     linear.midi (b, blkBeat0 + (double) mm.samplePosition * blkBps, d[0], d[1], mm.numBytes > 2 ? d[2] : (juce::uint8) 0);
                 }
+                if (piece.punchBlock() == b && piece.playing) punchMidi (B.out);
                 piece.render (b, [&B] (int at, uint8_t b0, uint8_t b1, uint8_t b2)   // το κομμάτι του Linear, μαζί με ό,τι παίζεις από πάνω
                 {
                     const uint8_t d[3] = { b0, b1, b2 };
@@ -2170,7 +2245,7 @@ namespace flow
 
             // ---- metronome: μονοφωνικός, σε ξεχωριστή έξοδο, δεν περνά από master FX ούτε από την ηχογράφηση
             const double beat1 = blkBeat0 + (double) numSamples * blkBps;
-            if (metroOn.load())
+            if (metroOn.load() || (piece.playing && piece.punchBlock() >= 0 && piece.from() < 0.0))   // μέτρημα πριν από την αρχή του κομματιού: πάντα ακούγεται
             {
                 if (piece.playing) renderMetronome (numSamples, piece.from() - pieceBarOff, piece.from() + numSamples * piece.beatsPerSample() - pieceBarOff, true);   // Linear: χτυπά με τα μέτρα και το tempo του κομματιού
                 else renderMetronome (numSamples, blkBeat0, beat1);
@@ -2680,11 +2755,11 @@ namespace flow
             int starts = 0;
             for (double k = std::ceil (beat0 - 1.0e-9); k < beat1 - 1.0e-9 && starts < 8; k += 1.0)
             {
-                if (k < 0.0) continue;
+                if (k < 0.0 && ! bars) continue;
                 double pc = std::fmod (k - cycAnc, cyc);
                 if (pc < 0.0) pc += cyc;
                 const bool strong = pc < 1.0e-6 || pc > cyc - 1.0e-6;
-                const bool weak = ! strong && std::abs (pc - (cyc - 1.0)) < 1.0e-6;
+                const bool weak = ! strong && (std::abs (pc - (cyc - 1.0)) < 1.0e-6 || (bars && k + pieceBarOff < 0.0));
                 if (! strong && ! weak) continue;
                 startPos[(size_t) starts] = juce::jlimit (0, n - 1, (int) ((k - beat0) / perSample));
                 startAccent[(size_t) starts] = strong;

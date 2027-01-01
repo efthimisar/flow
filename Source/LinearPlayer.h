@@ -24,9 +24,11 @@ public:
     }
     void stop() { if (playing) release.set(); playing = false; }
     // μια διόρθωση: παίζει συνέχεια, ξαναπιάνουν μόνο τα blocks που άλλαξαν
-    void replaced (uint32_t blocks)
+    // moves: χρόνος που μπήκε ή έφυγε, η θέση πηγαίνει μαζί με το κομμάτι
+    void replaced (uint32_t blocks, const std::vector<LinearTake::Move>& moves = {})
     {
         if (! ready()) { stop(); return; }
+        for (const auto& m : moves) pos = m.len > 0.0 ? (pos >= m.at - 1.0e-6 ? pos + m.len : pos) : pos > m.at ? std::max (m.at, pos + m.len) : pos;
         pos = std::min (pos, score->length);
         if (playing) for (size_t b = 0; b < LinearTake::kBlocks; ++b) if ((blocks >> b) & 1u) { release.set (b); chase.set (b); }
     }
@@ -38,6 +40,20 @@ public:
     }
     double cycleEnd() const { return std::min (cyc1, score->length); }
     bool cycling() const { return ready() && cyc0 >= 0.0 && cycleEnd() - cyc0 >= 0.25; }
+    // ξαναγράψιμο: οι παλιές νότες του block b σιωπούν στο [from, to)· b < 0: σβηστό
+    void setPunch (int b, double from, double to)
+    {
+        if (pb >= 0 && hush) chase.set ((size_t) pb);
+        pb = b; p0m = from; p1m = to; hush = false;
+    }
+    int punchBlock() const { return pb; }
+    double punchEnd() const { return p1m; }
+    bool wrapped() const { return looped; }          // γύρισε ο κύκλος σε αυτό το buffer, έστω στο τελευταίο του δείγμα
+    void cue (double p)   // παίζει από το p, και πριν από την αρχή: όσο είναι αρνητικό μετρά μόνο
+    {
+        if (! ready()) return;
+        pos = std::min (p, score->length); playing = true; turned = false; release.set(); locate();
+    }
     void seek (double p)
     {
         if (! ready()) return;
@@ -55,12 +71,12 @@ public:
         for (const auto& q : score->tempo) { if (q.t > at) break; bpm = q.bpm; }
         run = score->runs.empty() || score->runs.front().on;
         for (const auto& q : score->runs) { if (q.t > at) break; run = q.on; }
-        bps = bpm / (60.0 * sr); p0 = pos; pos += (double) numSamples * bps; samples = numSamples; wrap = numSamples;
+        bps = bpm / (60.0 * sr); p0 = pos; pos += (double) numSamples * bps; samples = numSamples; wrap = numSamples; looped = false;
         if (cycling() && p0 < cycleEnd() && pos >= cycleEnd() - 1.0e-9)   // γυρίζει στην αρχή του κύκλου, στο ακριβές δείγμα
         {
             wrap = std::max (0, std::min (numSamples, (int) std::ceil ((cycleEnd() - p0) / bps - 1.0e-6)));
             pos = cyc0 + (double) (numSamples - wrap) * bps;
-            turned = wrap == numSamples;             // ακριβώς στο τέλος του buffer: πιάνει στο επόμενο
+            looped = true; turned = wrap == numSamples;             // ακριβώς στο τέλος του buffer: πιάνει στο επόμενο
         }
         return true;
     }
@@ -85,6 +101,14 @@ private:
     {
         const auto ub = (size_t) b;
         auto& h = held[ub];
+        bool quiet = false;
+        if (b == pb && playing)
+        {
+            quiet = p0 >= p0m - LinearTake::Edit::early && p0 < p1m - LinearTake::Edit::early;
+            if (quiet && pos > p0m && (h.any() || pedal[ub] != 0 || bent[ub] != 0)) release.set (ub);
+            if (hush && ! quiet) chase.set (ub);
+            hush = quiet;
+        }
         if (release[ub])
         {
             release.reset (ub);
@@ -97,7 +121,7 @@ private:
             }
             pedal[ub] = bent[ub] = 0;
         }
-        if (! playing) return;
+        if (! playing || quiet) return;
         const auto& m = score->lanes[ub].midi;
         auto send = [&] (int at, const LinearTake::Midi& e)
         {
@@ -131,8 +155,9 @@ private:
     void locate() { chase.set(); }
     double bpm = 120.0, bps = 0.0, p0 = 0.0;
     double cyc0 = -1.0, cyc1 = -1.0;
+    int pb = -1; double p0m = 0.0, p1m = 0.0; bool hush = false;
     int samples = 0, wrap = 0;
-    bool run = true, turned = false;
+    bool run = true, turned = false, looped = false;
     std::array<size_t, LinearTake::kBlocks> next {};
     std::array<std::bitset<2048>, LinearTake::kBlocks> held {};   // κανάλι * 128 + νότα: ό,τι κρατάει τώρα το κομμάτι
     std::array<uint16_t, LinearTake::kBlocks> pedal {}, bent {};

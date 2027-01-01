@@ -72,6 +72,8 @@ inline void linearToXml (const LinearTake& take, juce::XmlElement& root, LinearX
     if (d.bar >= 0.0) x->setAttribute ("bar", d.bar);
     tm.clear(); for (const auto& q : d.runs) tm.add (juce::String (q.t, 4) + ":" + (q.on ? "1" : "0"));
     x->setAttribute ("run", tm.joinIntoString (" "));
+    tm.clear(); for (const double q : d.marks) tm.add (juce::String (q, 4));
+    if (! tm.isEmpty()) x->setAttribute ("marks", tm.joinIntoString (" "));
     if (! d.soundName.empty()) x->setAttribute ("audio", juce::String::fromUTF8 (d.soundName.c_str()));   // ο ήχος είναι σε δικό του αρχείο
     for (int b = 0; b < LinearTake::kLanes; ++b)
     {
@@ -138,6 +140,9 @@ inline void linearFromXml (LinearTake& take, const juce::XmlElement& root, MapFn
         d.bar = x->getDoubleAttribute ("bar", -1.0); if (! (d.bar < 4.0)) d.bar = -1.0;
         tm.clear(); tm.addTokens (x->getStringAttribute ("run"), " ", ""); tm.removeEmptyStrings();
         for (const auto& q : tm) d.runs.push_back ({ q.upToFirstOccurrenceOf (":", false, false).getDoubleValue(), q.fromFirstOccurrenceOf (":", false, false).getIntValue() != 0 });
+        tm.clear(); tm.addTokens (x->getStringAttribute ("marks"), " ", ""); tm.removeEmptyStrings();
+        for (const auto& q : tm) if (const double v = q.getDoubleValue(); v >= 0.0 && v <= d.length && d.marks.size() < LinearTake::kMaxMarks) d.marks.push_back (v);
+        std::sort (d.marks.begin(), d.marks.end());
         for (auto* lx : x->getChildWithTagNameIterator ("Lane"))
         {
             const int was = lx->getIntAttribute ("b", -1), b = was == LinearTake::audio ? was : mapSlot (was);
