@@ -26,6 +26,7 @@ struct JamDevice::Impl
     IOHIDManagerRef manager = nullptr;
     std::mutex devLock;                 // η συσκευή δεν φεύγει στη μέση μιας εγγραφής
     IOHIDDeviceRef dev = nullptr;
+    bool exclusive = false;
     uint8_t buf[512] = {};
 
     IOReturn write (uint8_t id, const uint8_t* data, int n)
@@ -123,11 +124,28 @@ bool JamDevice::start()
         {
             const std::lock_guard<std::mutex> l (x.devLock);
             if (x.dev != nullptr) return;
+            // αποκλειστικά για το Flow: το λογισμικό της Maschine δεν διαβάζει πλήκτρα και δεν γράφει φωτάκια όσο το κρατάμε. Αν δεν γίνεται, μαζί με τους άλλους
+            IOReturn o = IOHIDDeviceOpen (d, kIOHIDOptionsTypeSeizeDevice);
+            x.exclusive = o == kIOReturnSuccess;
+            if (! x.exclusive)
+            {
+                const auto why = juce::String::toHexString ((int) o);
+                IOHIDDeviceClose (d, kIOHIDOptionsTypeNone);
+                o = IOHIDDeviceOpen (d, kIOHIDOptionsTypeNone);
+                if (me->logger) me->logger ("Jam: exclusive open refused (0x" + why + ")");
+            }
+            if (o != kIOReturnSuccess)
+            {
+                IOHIDDeviceClose (d, kIOHIDOptionsTypeNone);
+                me->status = "cannot open the Maschine Jam: 0x" + juce::String::toHexString ((int) o);
+                if (me->logger) me->logger ("Jam: " + me->status);
+                return;
+            }
             x.dev = d; CFRetain (d);
         }
         IOHIDDeviceRegisterInputReportCallback (d, x.buf, (CFIndex) sizeof (x.buf), jamInput, me);
         x.connected = true; x.force();
-        if (me->logger) me->logger ("Jam: connected");
+        if (me->logger) me->logger (x.exclusive ? "Jam: connected, only for Flow" : "Jam: connected, shared with other software");
         if (me->onConnection) me->onConnection (true);
     }, this);
     IOHIDManagerRegisterDeviceRemovalCallback (impl->manager, [] (void* ctx, IOReturn, void*, IOHIDDeviceRef d)
@@ -142,9 +160,7 @@ bool JamDevice::start()
         if (me->onConnection) me->onConnection (false);
     }, this);
     IOHIDManagerScheduleWithRunLoop (impl->manager, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
-    const IOReturn r = IOHIDManagerOpen (impl->manager, kIOHIDOptionsTypeNone);
-    status = r == kIOReturnSuccess ? juce::String ("waiting for the Maschine Jam") : "IOHIDManagerOpen failed: 0x" + juce::String::toHexString ((int) r);
-    if (r != kIOReturnSuccess) { stop(); return false; }
+    status = "waiting for the Maschine Jam";   // ο manager δεν ανοίγει τίποτα μόνος του: κάθε συσκευή ανοίγει στο callback πιο πάνω
     return true;
 #else
     status = "macOS only";
@@ -167,10 +183,10 @@ void JamDevice::stop()
         if (impl->dev != nullptr)
         {
             IOHIDDeviceRegisterInputReportCallback (impl->dev, impl->buf, (CFIndex) sizeof (impl->buf), nullptr, nullptr);
+            IOHIDDeviceClose (impl->dev, kIOHIDOptionsTypeNone);   // από εδώ και πέρα το ξαναβρίσκουν τα άλλα προγράμματα
             CFRelease (impl->dev); impl->dev = nullptr;
         }
         IOHIDManagerUnscheduleFromRunLoop (impl->manager, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
-        IOHIDManagerClose (impl->manager, kIOHIDOptionsTypeNone);
         CFRelease (impl->manager); impl->manager = nullptr;
     }
 #endif
