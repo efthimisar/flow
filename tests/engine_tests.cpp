@@ -255,7 +255,7 @@ static void t_all_keys()
     std::printf("όλα τα πλήκτρα παίζουν, και τα A0, A#0, B0, C8 που ήταν δεσμευμένα\n");
     Rig r;
     r.add (0, 21, 108);
-    const double tempo = r.e.tempo.load(); const int follow = r.e.followOn.load();
+    const double tempo = r.e.tempo.load();
     for (int n : { 21, 22, 23, 108 })
     {
         r.on (n); r.step (2);
@@ -265,7 +265,7 @@ static void t_all_keys()
         CHECK (((r.e.pressBits[(size_t) (n >> 6)].load() >> (n & 63)) & 1) == 0);
     }
     for (int k = 0; k < 4; ++k) { r.on (21); r.step (40); r.off (21); r.step (40); }   // επαναλήψεις στο A0: δεν είναι tap
-    CHECK (r.e.tempo.load() == tempo && r.e.followOn.load() == follow);
+    CHECK (r.e.tempo.load() == tempo);
     CHECK (r.e.recorder.getState() != RecorderEngine::State::Recording);
 }
 
@@ -442,11 +442,10 @@ static void t_play_stop_all()
 struct FollowRig : Rig
 {
     static constexpr int M = 3;
-    FollowRig (bool on = true)
+    FollowRig (bool master = true)
     {
         add (0, 21, 47); add (M, 48, 84);
-        e.mfBlock = M;
-        if (on) e.setFollow (1);
+        if (master) e.mfBlock = M;
     }
     using Notes = std::vector<std::array<double, 3>>;   // αρχή, διάρκεια, νότα
     static std::vector<LoopEvent> events (const Notes& ns, double L, int src = -1)
@@ -513,7 +512,7 @@ static void t_follow_loop_leads()
         PLAYS (r.played (0, 3.9), { 38, 41, 45, 38 }); }
     {   FollowRig r; r.loop (3, 4, chord (0, 3.7, { 50, 53, 57 }, 0.08)); r.loop (0, 4, bassA);    // στρωτή, όχι ακριβώς μαζί
         PLAYS (r.played (0, 3.9), { 38, 41, 45, 38 }); }
-    {   FollowRig r (false); r.loop (3, 8, twoChords); r.loop (0, 4, bassA);                        // Follow σβηστό
+    {   FollowRig r (false); r.loop (3, 8, twoChords); r.loop (0, 4, bassA);                        // χωρίς Master
         PLAYS (r.played (0, 7.9), { 33, 36, 40, 33, 33, 36, 40, 33 }); }
     {   FollowRig r; r.e.followBlock[0] = 0; r.loop (3, 8, twoChords); r.loop (0, 4, bassA);
         PLAYS (r.played (0, 7.9), { 33, 36, 40, 33, 33, 36, 40, 33 }); }
@@ -566,7 +565,7 @@ static void t_follow_recorded()
 {
     std::printf ("Follow: μπάσο γραμμένο πάνω στις συγχορδίες δεν μετακινείται δεύτερη φορά\n");
     const auto twoChords = chord (0, 3.9, { 57, 60, 64 }) + chord (4, 3.9, { 55, 59, 62 });
-    FollowRig r (false); r.e.snapQ = 2; r.e.clickOn = 0;
+    FollowRig r; r.e.snapQ = 2; r.e.clickOn = 0;
     r.loop (3, 8, twoChords);
     r.e.metroOn = false;
     r.upTo (5); r.e.pressRec (0); r.upTo (8.0);             // Rec MIDI loop, από το επόμενο μέτρο
@@ -576,7 +575,7 @@ static void t_follow_recorded()
     CHECK (B.loopState == loopPlay && B.loopBeats == 8.0);
     int a = -2, g = -2; for (auto& e : B.layerEv[0]) if (e.on) { if (e.note == 33) a = e.src; if (e.note == 31) g = e.src; }
     CHECK (a == (9 | 16) && g == 7);
-    r.e.setFollow (1); r.upTo (23.9);
+    r.upTo (23.9);
     PLAYS (r.played (0, 31.9), { 33, 31 });                 // ίδιες συγχορδίες: ίδιο μπάσο
     r.loop (3, 8, chord (0, 7.9, { 53, 57, 60 }));
     PLAYS (r.played (0, 39.9), { 29, 29 });                 // όλο F: όλα πάνε στη F
@@ -589,26 +588,37 @@ static void t_follow_recorded()
 
 static void t_follow_live_play()
 {
-    std::printf ("Follow: ό,τι παίζεις στο μπάσο ακούγεται και γράφεται το ίδιο\n");
-    FollowRig r (false); r.e.snapQ = 2; r.e.clickOn = 0;
-    r.loop (3, 4, chord (0, 3.9, { 57, 60, 64 }));
-    r.upTo (1); r.e.setFollow (1);
-    r.loop (3, 8, chord (0, 3.9, { 57, 60, 64 }) + chord (4, 3.9, { 55, 59, 62 }));
-    r.fk[0]->ev.clear();
-    r.upTo (2); r.e.pressRec (0); r.upTo (4.02); r.on (33); r.upTo (5); r.off (33); r.upTo (7); r.e.pressRec (0); r.upTo (8.0 - 0.02);
-    CHECK (r.fk[0]->ons (31) == 1 && r.fk[0]->offs (31) == 1 && r.fk[0]->ons (33) == 0);   // πάνω στη G ακούς G
-    PLAYS (r.played (0, 11.9), { 33 });
-    PLAYS (r.played (0, 15.9), { 31 });
+    std::printf ("Follow: ό,τι παίζεις ακούγεται όπως το παίζεις, και γράφεται το ίδιο\n");
+    const auto twoChords = chord (0, 3.9, { 57, 60, 64 }) + chord (4, 3.9, { 55, 59, 62 });        // Am, G
+    {   FollowRig r; r.e.snapQ = 2; r.e.clickOn = 0;
+        r.loop (3, 8, twoChords); r.upTo (1); r.fk[0]->ev.clear();
+        r.upTo (2); r.e.pressRec (0); r.upTo (4.02); r.on (31); r.upTo (5); r.off (31); r.upTo (7); r.e.pressRec (0); r.upTo (8.0 - 0.02);
+        CHECK (r.fk[0]->ons (31) == 1 && r.fk[0]->offs (31) == 1 && r.fk[0]->ev.size() == 2);      // πάνω στη G πατάς G και ακούς G
+        PLAYS (r.played (0, 11.9), { 33 });
+        PLAYS (r.played (0, 15.9), { 31 }); }
+    {   FollowRig r; r.loop (3, 8, twoChords); r.e.holdMode[0] = 1;                                 // Hold: η νότα που μένει αλλάζει με τη συγχορδία
+        r.upTo (1); r.on (33); r.off (33); r.upTo (3.9); CHECK (r.fk[0]->ons (33) == 1 && r.fk[0]->offs (33) == 0);
+        PLAYS (r.played (0, 4.1), { 31 }); PLAYS (r.played (0, 7.9), {}); PLAYS (r.played (0, 8.1), { 33 }); }
+    {   FollowRig r; r.e.holdMode[0] = 1; r.on (48); r.on (52); r.on (55); r.off (48); r.off (52); r.off (55);   // C, και μετά Am: μπάσο και συγχορδία μαζί
+        r.fk[0]->ev.clear(); r.on (33); r.on (57); r.on (60); r.on (64); r.step (40);
+        CHECK (r.fk[0]->ons (33) == 1 && r.fk[0]->ev.size() == 1);                                   // η νότα δεν μετακινείται
+        r.off (33); r.off (57); r.off (60); r.off (64); r.on (53); r.on (57); r.on (60);
+        CHECK (r.fk[0]->ons (29) == 1 && r.fk[0]->offs (33) == 1); }
+    {   FollowRig r; r.e.holdMode[0] = 1; r.on (33); r.off (33); r.step (60);                        // κρατιέται πριν παίξει το Master: πάει στην πρώτη συγχορδία
+        r.on (53); r.on (57); r.on (60); CHECK (r.fk[0]->ons (29) == 1);
+        r.e.mfBlock = -1; r.step (3); CHECK (r.fk[0]->ons (33) == 2 && r.fk[0]->offs (29) == 1); }   // έφυγε το Master: όπως πατήθηκε
 }
 
 static void t_follow_no_master()
 {
-    std::printf ("Follow χωρίς Master: όπως πριν, οδηγούν μόνο τα πλήκτρα\n");
-    FollowRig r (false); r.e.mfBlock = -1; r.e.followAuto = 0; r.e.followSetScale (9, 1); r.e.setFollow (1);
-    r.loop (3, 4, chord (0, 3.9, { 50, 53, 57 })); r.e.followBlock[3] = 0; r.loop (0, 1, { { 0, .5, 33 } });
+    std::printf ("Follow χωρίς Master: δεν ακολουθεί κανένα block\n");
+    FollowRig r (false); r.loop (0, 1, { { 0, .5, 33 } });
     PLAYS (r.played (0, 1.6), { 33, 33 });
     r.on (53); r.on (57); r.on (60);
-    PLAYS (r.played (0, 3.6), { 29, 29 });
+    PLAYS (r.played (0, 3.6), { 33, 33 });
+    r.e.mfBlock = 3; r.on (55); r.off (55); r.off (57); r.off (53); r.off (60);
+    r.on (55); r.on (59); r.on (62);                        // μόλις υπάρξει Master, δουλεύει χωρίς άλλο κουμπί
+    PLAYS (r.played (0, 5.6), { 31, 31 });
 }
 
 int main()

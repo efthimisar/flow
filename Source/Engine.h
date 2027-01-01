@@ -260,16 +260,11 @@ namespace flow
         juce::AudioBuffer<float> audioInBuf;   // η είσοδος ήχου περνά από την αλυσίδα FX inputFx (b = -2) και μετά μπαίνει στο master   // είσοδος ήχου της κάρτας: μπαίνει στο master (πριν τα master FX)
         std::atomic<float> audioInLevel { 0.75f }, audioInPk { 0.0f };
         std::atomic<int> limiterOn { 0 }, masterCc { 0 }, masterLearn { 0 }, masterLearned { 0 };
-        // Follow: οι λούπες των block που το έχουν ανάψει ακολουθούν τη συγχορδία που παίζεις (μεταφορά με κλίμακα)
-        std::atomic<int> followOn { 0 };                                  // γενικός διακόπτης (πλήκτρο B7 / οθόνη Follow)
-        std::atomic<int> followRoot { 9 }, followType { 1 };             // κλίμακα των λουπών που ηχογράφησες: ρίζα 0..11, τύπος 0..5
-        std::atomic<int> followTRoot { 9 }, followTType { 1 };
+        // Follow: όταν ένα block είναι Master, τα block με On ή Poly ακολουθούν τις συγχορδίες του. Χωρίς γενικό διακόπτη: χωρίς Master δεν ακολουθεί κανένα
+        std::atomic<int> followRoot { 9 }, followType { 1 };             // η κλίμακα (SCALE): ρίζα 0..11, 0 major / 1 minor
         // Πολυφωνική μετάθεση: κάθε νότα που κρατάς (έως 3, οι χαμηλότερες) παίζει τη λούπα μεταφερμένη στη δική της ρίζα, με μειωμένη ένταση (1/√n)
         static constexpr int maxPolyVoices = 3;
-        std::atomic<int> followVoiceN { 0 };
-        std::array<std::atomic<int>, maxPolyVoices> followVoiceRoot {};
-        std::atomic<int> followHomeRoot { 9 }, followHomeType { 1 }, followHomeSet { 0 };   // τελευταία συγχορδία με σβηστό Follow (τονικότητα πηγής)           // κλίμακα-στόχος (από τη συγχορδία)
-        // Αυτόματη εύρεση κλίμακας από ό,τι παίζεις ζωντανά (με σβηστό Follow): ιστόγραμμα 12 νοτών με εκθετική απομείωση,
+        // Αυτόματη εύρεση κλίμακας από ό,τι παίζεις ζωντανά: ιστόγραμμα 12 νοτών με εκθετική απομείωση,
         // σύγκριση (συσχέτιση Pearson) με τα 24 προφίλ Krumhansl–Kessler (Krumhansl–Schmuckler) και υστέρηση. Μόνο major / minor.
         // [ΧΡΕΙΑΖΕΤΑΙ ΠΗΓΗ] Οι τιμές των προφίλ είναι από δευτερογενή σελίδα· να ελεγχθούν με Krumhansl (1990).
         std::atomic<int> followAuto { 1 };                               // 1 = η κλίμακα βρίσκεται αυτόματα, 0 = χειροκίνητη
@@ -311,7 +306,7 @@ namespace flow
             const uint64_t lo = pressBits[0].load(), hi = pressBits[1].load();
             const uint64_t nlo = lo & ~prevPressLo, nhi = hi & ~prevPressHi;
             prevPressLo = lo; prevPressHi = hi;
-            if (followOn.load() != 0 || followAuto.load() == 0) return;     // μαθαίνει μόνο με σβηστό Follow και αυτόματη κλίμακα
+            if (followAuto.load() == 0) return;     // χειροκίνητη κλίμακα
             if (nlo == 0 && nhi == 0) return;
             const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
             if (keyHistT > 0.0)
@@ -367,23 +362,11 @@ namespace flow
         }
         void setAsPct (int b, int pct) { if (b >= 0 && b < numBlocks) asPct[(size_t) b] = juce::jlimit (0, 100, pct); }
         bool anyFollowPoly() const { for (int i = 0; i < numBlocks; ++i) if (followBlock[(size_t) i].load() != 0 && followPolyBlock[(size_t) i].load() != 0) return true; return false; }
-        // Follow on/off (QUANTIZE του S88 ή οθόνη): όταν ανάβει, η τελευταία συγχορδία που κράτησες με σβηστό Follow γίνεται η τονικότητα πηγής
-        void toggleFollow() { setFollow (followOn.load() != 0 ? 0 : 1); }
-        // Το κράτημα (Hold) μένει ενεργό: οι κρατημένες νότες μεταφέρονται στη νέα κλίμακα όταν αλλάζει η συγχορδία (βλ. followRetune)
-        void setFollow (int nowOn)
-        {
-            if (nowOn == (followOn.load() != 0 ? 1 : 0)) return;
-            if (nowOn != 0 && followHomeSet.load() != 0 && ! (followAuto.load() != 0 && followAutoFound.load() != 0))
-                followSetScale (followHomeRoot.load(), followHomeType.load());
-            followOn = nowOn;
-            ++changeCount;
-        }
         // μόνο Major (0) και Minor (1): οι παλιές κλίμακες γίνονται η πιο κοντινή (Dorian, Phrygian → Minor, Mixolydian, Lydian → Major)
         static int followTypeNorm (int t) { return juce::jlimit (0, 1, t); }   // 0 Major, 1 Minor (παλιά αποθηκευμένη Harmonic minor γίνεται Minor)
         void followSetScale (int root, int type)
         {
             followRoot = juce::jlimit (0, 11, root); followType = followTypeNorm (type);
-            followTRoot = followRoot.load(); followTType = followType.load();
         }
         // Smart master: μέτρηση ανά block (3 ζώνες + πλάτος stereo) και διόρθωση με βάση τον τύπο ήχου
         std::atomic<int> smartContext { 1 };                       // Smart: η διόρθωση εξαρτάται από τα άλλα blocks (SmartCore.h). Η ένταση του εφέ = «accept» (0..100%)
@@ -2462,6 +2445,9 @@ namespace flow
             std::vector<PluginPtr> fx;
             juce::AudioBuffer<float> scratch, mfxScratch;
             juce::MidiBuffer out, cut;
+            std::array<int, 128> noteSrc {};      // Follow: πάνω σε ποια συγχορδία πατήθηκε κάθε νότα (FollowChord::pack)
+            std::array<double, 128> noteAt {};    // και πότε (beats)
+            std::bitset<128> srcSet;
             int followKey = -1;   // κατάσταση Follow που ισχύει για τις νότες που ηχούν (αλλάζει → οι κρατημένες νότες ξαναπαίζονται)
             std::bitset<128> pressed, latched, sounding, loopSounding, recOpen;
             std::bitset<128> liveOutHeld, loopOutHeld;   // ποια νότες εξόδου κρατά το live και ποιες η λούπα: το noteOff της μίας πηγής δεν κόβει τη νότα της άλλης
@@ -2515,7 +2501,7 @@ namespace flow
 
             void resetState()
             {
-                pressed.reset(); latched.reset(); sounding.reset(); loopSounding.reset(); recOpen.reset(); liveOutHeld.reset(); loopOutHeld.reset();
+                pressed.reset(); latched.reset(); srcSet.reset(); sounding.reset(); loopSounding.reset(); recOpen.reset(); liveOutHeld.reset(); loopOutHeld.reset();
                 lpGroup.reset(); lpSingle.reset(); lpOpen = false; lpEnd = 0;
                 for (auto& c : alChord) c.reset();
                 alSwitch.reset(); alGroup.reset(); alPending.reset(); alMute.reset(); alOpen = false; alHavePending = false; alEnd = 0;
@@ -2560,21 +2546,41 @@ namespace flow
             return t[juce::jlimit (0, 2, type)];
         }
 
-        bool follows (int b) const { return followOn.load() != 0 && followBlock[(size_t) b].load() != 0 && b != mfBlock.load(); }   // το MF block είναι η πηγή: δεν ακολουθεί
+        bool follows (int b) const { return mfBlock.load() >= 0 && b != mfBlock.load() && followBlock[(size_t) b].load() != 0; }   // το Master είναι η πηγή: δεν ακολουθεί
 
-        // η νότα που παίζεις μεταφέρεται από την κλίμακα που ηχογράφησες στην κλίμακα της συγχορδίας, βαθμίδα προς βαθμίδα
-        int followMapNote (int b, int note) const
+        // από τη συγχορδία src (FollowChord::pack) στην (tR, tT), βαθμίδα προς βαθμίδα. Χωρίς τρίτη σε μία από τις δύο, μετρά ο τύπος της άλλης
+        static int followMap (int note, int src, int tR, int tT)
         {
-            if (! follows (b)) return note;
-            return followMapNoteTo (note, followRoot.load(), followType.load(), followTRoot.load(), followTType.load());
+            const int sT = FollowChord::typeOf (src), s = sT < 0 ? (tT < 0 ? 0 : tT) : sT;
+            return followMapNoteTo (note, FollowChord::rootOf (src), s, tR, tT < 0 ? s : tT);
         }
-        // το ίδιο τη στιγμή x (beats): όταν οδηγεί η λούπα του Master, μετρά η συγχορδία εκείνης της στιγμής
-        int followMapNoteAt (int b, int note, double x) const
+
+        // ποια συγχορδία οδηγεί τη στιγμή x
+        const FollowChord* leadAt (double x) const
         {
-            if (! follows (b)) return note;
-            const auto* c = loopLeads ? masterChordAt (x + followEarly) : nullptr;
-            if (c == nullptr) return followMapNote (b, note);
-            return followMapNoteTo (note, followRoot.load(), followType.load(), c->root, c->type < 0 ? followType.load() : c->type);
+            if (const auto* c = loopLeads ? masterChordAt (x + followEarly) : nullptr) return c;
+            return lastLead.ok() ? &lastLead : nullptr;
+        }
+
+        // Ό,τι παίζεις ακούγεται όπως το παίζεις. Όσο μια νότα μένει (Hold, arpeggiator) και η συγχορδία αλλάζει, μεταφέρεται από τη συγχορδία που άκουγες όταν την πάτησες
+        int followLive (Block& B, int b, int note, double x)
+        {
+            const auto n = (size_t) note;
+            const auto* c = leadAt (x);
+            if (! B.srcSet[n])
+            {
+                B.srcSet.set (n); B.noteAt[n] = x;
+                if (c != nullptr) B.noteSrc[n] = c->pack();
+                else                                   // το Master δεν έπαιξε ακόμη: πηγή είναι ό,τι κρατιέται στο ίδιο το block
+                {
+                    std::array<bool, 128> on {}; int low = note;
+                    for (int k = 127; k >= 0; --k) if (B.pressed[(size_t) k] || B.latched[(size_t) k]) { on[(size_t) k] = true; low = k; }
+                    auto own = ChordTrack::make (on);
+                    if (! own.ok()) own.root = low % 12;
+                    B.noteSrc[n] = own.pack();
+                }
+            }
+            return follows (b) && c != nullptr ? followMap (note, B.noteSrc[n], c->root, c->type) : note;
         }
 
         // ---- Η λούπα του Master οδηγεί: τα πλήκτρα που κρατάς στο Master υπερισχύουν· όταν τα αφήσεις, συνεχίζει η λούπα
@@ -2657,15 +2663,15 @@ namespace flow
             }
         }
 
-        // από ποια συγχορδία ξεκινά μια νότα που γράφεται τώρα: αυτή που ακούς από το Master, ή η κλίμακα πηγής αν η νότα μεταφέρεται ήδη όσο παίζεις
-        int recordSource (int b, double x) const
+        // από ποια συγχορδία ξεκινά μια νότα που γράφεται τώρα, ώστε η λούπα να παίζει ό,τι άκουσες
+        int recordSource (int b, int note, double x) const
         {
             if (mfBlock.load() < 0 || b == mfBlock.load()) return -1;
             const auto& B = blocks[(size_t) b];
-            if (follows (b) && ! (B.loopState == loopPlay && B.nLayers > 0)) return followRoot.load() | (followType.load() << 4);
-            if (liveLeads) return lastLead.pack();
-            if (const auto* c = loopLeads ? masterChordAt (x + followEarly) : nullptr) return c->pack();
-            return -1;
+            const auto* c = leadAt (x);
+            if (c == nullptr || (! liveLeads && ! loopLeads && ! follows (b))) return -1;
+            const bool looped = B.loopState == loopPlay && B.nLayers > 0;
+            return follows (b) && ! looped && B.srcSet[(size_t) note] ? B.noteSrc[(size_t) note] : c->pack();
         }
 
         // λούπα χωρίς γραμμένη συγχορδία (παλιό set, ή χωρίς Master τότε): η κλίμακά της από τις δικές της νότες. Η πρώτη νότα του κύκλου βαραίνει περισσότερο
@@ -2695,29 +2701,13 @@ namespace flow
         {
             out[0] = note;
             if (! follows (b)) return 0;
-            const bool poly = followPolyBlock[(size_t) b].load() != 0;
-            int sR = followRoot.load(), sT = followType.load();
-            if (mfBlock.load() >= 0)                   // με Master κάθε νότα ξέρει τη δική της πηγή. Με χειροκίνητη κλίμακα μετρά αυτή, όπου δεν είναι γραμμένη άλλη
-            {
-                if (src < 0 && followAuto.load() != 0) src = loopSource (B);
-                if (src >= 0) { sR = FollowChord::rootOf (src); sT = FollowChord::typeOf (src); }
-            }
-            auto map = [&] (int tR, int tT) { const int s = sT < 0 ? (tT < 0 ? 0 : tT) : sT; return followMapNoteTo (note, sR, s, tR, tT < 0 ? s : tT); };
-            if (const auto* c = loopLeads ? masterChordAt (x + followEarly) : nullptr)
-            {
-                if (! poly) { out[0] = map (c->root, c->type); return 0; }
-                for (int v = 0; v < c->n; ++v) out[(size_t) v] = map (c->voice[(size_t) v], sT);
-                return c->n;
-            }
-            if (poly && followVoiceN.load() > 0)
-            {
-                const int nv = juce::jlimit (1, maxPolyVoices, followVoiceN.load());
-                for (int v = 0; v < nv; ++v) out[(size_t) v] = map (followVoiceRoot[(size_t) v].load(), sT);
-                return nv;
-            }
-            if (mfBlock.load() >= 0 && ! lastLead.ok()) return 0;   // το Master δεν έχει παίξει ακόμη συγχορδία: η λούπα μένει όπως γράφτηκε
-            out[0] = map (followTRoot.load(), followTType.load());
-            return 0;
+            const auto* c = leadAt (x);
+            if (c == nullptr) return 0;                // το Master δεν έχει παίξει ακόμη συγχορδία: η λούπα μένει όπως γράφτηκε
+            if (src < 0) src = followAuto.load() != 0 ? loopSource (B) : followRoot.load() | (followType.load() << 4);   // με χειροκίνητη κλίμακα μετρά αυτή
+            if (src < 0) return 0;
+            if (followPolyBlock[(size_t) b].load() == 0 || c->n == 0) { out[0] = followMap (note, src, c->root, c->type); return 0; }
+            for (int v = 0; v < c->n; ++v) out[(size_t) v] = followMap (note, src, c->voice[(size_t) v], FollowChord::typeOf (src));
+            return c->n;
         }
 
         static int followMapNoteTo (int note, int sR, int sT, int tR, int tT)
@@ -2759,62 +2749,28 @@ namespace flow
                 if (p && (mfBlock.load() < 0 || noteBelongsToMf (n))) { mask |= 1 << (n % 12); if (lowest < 0) lowest = n; }   // με MF: μόνο οι νότες του MF block
             }
             const int pcs = (int) std::bitset<12> ((unsigned) mask).count();
-            if (anyFollowPoly() && followOn.load() != 0)
+            FollowChord c;
+            for (int n = 0, seen = 0; n < 128 && c.n < maxPolyVoices; ++n)   // οι (έως 3) χαμηλότερες διαφορετικές νότες: οι φωνές του Poly
+                if (((n < 64 ? lo >> n : hi >> (n - 64)) & 1u) != 0 && (mf < 0 || noteBelongsToMf (n)) && ((seen >> (n % 12)) & 1) == 0)
+                    { seen |= 1 << (n % 12); c.voice[(size_t) c.n++] = n % 12; }
+            if (pcs < 3)
             {
-                // πολυφωνικά (λούπες): οι (έως 3) χαμηλότερες διαφορετικές νότες που κρατάς γίνονται οι φωνές. Όταν τις αφήσεις, μένουν οι τελευταίες.
-                int cnt = 0, seen = 0;
-                for (int n = 0; n < 128 && cnt < maxPolyVoices; ++n)
-                {
-                    const bool p = n < 64 ? ((lo >> n) & 1u) != 0 : ((hi >> (n - 64)) & 1u) != 0;
-                    if (! p || (mfBlock.load() >= 0 && ! noteBelongsToMf (n)) || ((seen >> (n % 12)) & 1) != 0) continue;
-                    seen |= 1 << (n % 12);
-                    followVoiceRoot[(size_t) cnt++] = n % 12;
-                }
-                if (cnt > 0)
-                {
-                    followVoiceN = cnt;
-                    if (pcs < 3)
-                    {
-                        followTRoot = followVoiceRoot[0].load(); followTType = followType.load();
-                        if (mf >= 0) { liveLeads = true; lastLead = {}; lastLead.root = followTRoot.load(); }
-                    }
-                }
-                // με 3+ νότες συνεχίζει παρακάτω: ρίζα και τύπος της συγχορδίας για τα live (latched) blocks
-            }
-            if (pcs < 3) return;
-            int root = 0, third = -1;
-            identifyChord (mask, lowest, root, third);
-            const int type = third < 0 ? followType.load() : third;
-            if (mf >= 0) { liveLeads = true; lastLead = {}; lastLead.root = root; lastLead.type = third; }
-            if (root * 2 + type != lastChordKey) { lastChordKey = root * 2 + type; ++chordGen; }   // αλλαγή συγχορδίας: ξαναπαίζουν τα hold-at-end
-            if (followOn.load() == 0)    // με σβηστό Follow: μαθαίνει την τονικότητα πηγής από την τελευταία συγχορδία
-            {
-                followHomeRoot = root; followHomeType = type; followHomeSet = 1;
+                if (mf >= 0 && c.n > 0 && anyFollowPoly()) { c.root = c.voice[0]; liveLeads = true; lastLead = c; }   // με Poly αρκεί και μία νότα
                 return;
             }
-            followTRoot = root;
-            followTType = type;
+            identifyChord (mask, lowest, c.root, c.type);
+            if (mf >= 0) { liveLeads = true; lastLead = c; }
+            const int key = c.root * 2 + (c.type < 0 ? followType.load() : c.type);
+            if (key != lastChordKey) { lastChordKey = key; ++chordGen; }   // αλλαγή συγχορδίας: ξαναπαίζουν τα hold-at-end
         }
 
-        // μετά το rowsProcess και το followUpdateTarget: τι λέει η λούπα του Master σε αυτόν τον buffer. Ο γενικός στόχος (κρατημένες νότες, arpeggiator) ακολουθεί κι αυτός
+        // μετά το rowsProcess και το followUpdateTarget: τι λέει η λούπα του Master σε αυτόν τον buffer. Το lastLead είναι ο στόχος για ό,τι κρατιέται
         void followMasterLoop (double beat0, double beat1)
         {
             readMasterLoops (beat0);
             loopLeads = ! liveLeads && (mLoop.on || mNext.on);
             if (! loopLeads) return;
-            if (followOn.load() == 0)                  // με σβηστό Follow: η πρώτη συγχορδία της λούπας είναι η τονικότητα πηγής
-            {
-                const auto& c = (mNext.on ? mNext : mLoop).track.list.front().c;
-                followHomeRoot = c.root; followHomeType = c.type < 0 ? followType.load() : c.type; followHomeSet = 1;
-                return;
-            }
-            if (const auto* c = masterChordAt (beat1 - 1.0e-6))
-            {
-                lastLead = *c;
-                followTRoot = c->root; followTType = c->type < 0 ? followType.load() : c->type;
-                for (int v = 0; v < c->n; ++v) followVoiceRoot[(size_t) v] = c->voice[(size_t) v];
-                followVoiceN = c->n;
-            }
+            if (const auto* c = masterChordAt (beat1 - 1.0e-6)) lastLead = *c;
             if (const auto* c = masterChordAt (beat0 + followEarly))   // λίγο νωρίτερα, ώστε τα hold-at-end να προλαβαίνουν το μέτρο
             {
                 const int k = c->root * 2 + (c->type < 0 ? followType.load() : c->type);
@@ -3354,11 +3310,9 @@ private:
             }
         }
 
-        void noteLive (int b, int n)   // ίδια μετατροπή με το emitNote (Follow, transpose)
+        void noteLive (int b, int n)   // ό,τι πατάς ακούγεται όπως το πατάς, με το transpose
         {
-            const auto& B = blocks[(size_t) b];
-            const int fn = B.loopState == loopPlay && B.nLayers > 0 ? n : followMapNote (b, n);
-            liveNote[(size_t) b] = 1 + juce::jlimit (0, 127, fn + transpose[(size_t) b].load());
+            liveNote[(size_t) b] = 1 + juce::jlimit (0, 127, n + transpose[(size_t) b].load());
         }
 
         void dispatchIncoming (int numSamples, int64_t gs, double sr)
@@ -3904,7 +3858,7 @@ private:
             {
                 // Follow: ένα block χωρίς λούπα που παίζει (π.χ. με arpeggiator) ακολουθεί κι αυτό τη συγχορδία
                 const bool looped = B.loopState == loopPlay && B.nLayers > 0;
-                const int fn = looped ? note : followMapNoteAt (b, note, blkBeat0 + (double) pos * blkBps);
+                const int fn = looped ? note : followLive (B, b, note, blkBeat0 + (double) pos * blkBps);
                 B.outNote[(size_t) note] = (uint8_t) juce::jlimit (0, 127, fn + transpose[(size_t) b].load());
                 const size_t o = (size_t) B.outNote[(size_t) note];
                 if (! B.loopOutHeld[o]) B.out.addEvent (juce::MidiMessage::noteOn (1, B.outNote[(size_t) note], (juce::uint8) vel), pos);   // η λούπα την κρατά ήδη: δεν ξαναχτυπά
@@ -3922,13 +3876,13 @@ private:
             if (B.loopState == loopRec)
             {
                 const double bt = blkBeat0 + (double) pos * blkBps;
-                B.rec.push_back ({ bt, on, note, vel, false, 0, on ? recordSource (b, bt) : -1 });
+                B.rec.push_back ({ bt, on, note, vel, false, 0, on ? recordSource (b, note, bt) : -1 });
                 B.recOpen.set ((size_t) note, on);
             }
             else if (B.loopState == loopOff || B.loopState == loopPlay)
             {
                 const double bt = blkBeat0 + (double) pos * blkBps;
-                B.preRec.push_back ({ bt, on, note, vel, false, 0, on ? recordSource (b, bt) : -1 });
+                B.preRec.push_back ({ bt, on, note, vel, false, 0, on ? recordSource (b, note, bt) : -1 });
                 size_t cut = 0;
                 while (cut < B.preRec.size() && B.preRec[cut].phase < bt - 4.0 * beatsPerBar) ++cut;   // κρατάμε μέχρι 4 μέτρα πίσω
                 if (cut > 0) B.preRec.erase (B.preRec.begin(), B.preRec.begin() + (long) cut);
@@ -3944,18 +3898,24 @@ private:
                     emitNote (B, b, pos, false, n, 0);
         }
 
-        // Follow + Hold: όταν αλλάζει η κλίμακα-στόχος (ή ανάβει/σβήνει το Follow), οι κρατημένες νότες χωρίς arpeggiator ξαναπαίζονται στη νέα κλίμακα
+        // Follow + Hold: όταν αλλάζει η κλίμακα-στόχος (ή μπαίνει / φεύγει το Master), οι κρατημένες νότες χωρίς arpeggiator ξαναπαίζονται στη νέα κλίμακα
         void followRetune (Block& B, int b, int hold, int arp)
         {
-            const bool fol = followOn.load() != 0 && followBlock[(size_t) b].load() != 0 && ! (B.loopState == loopPlay && B.nLayers > 0);
-            const int key = fol ? (followTRoot.load() | (followTType.load() << 4) | (followRoot.load() << 8) | (followType.load() << 12)) : -2;
+            B.srcSet &= B.pressed | B.latched;         // ό,τι άφησες ξεχνά τη συγχορδία του
+            const bool fol = follows (b) && ! (B.loopState == loopPlay && B.nLayers > 0);
+            const int key = fol ? lastLead.pack() : -2;
             if (key == B.followKey) return;
             B.followKey = key;
+            if (fol && lastLead.ok())                  // μπάσο και συγχορδία μαζί, με τα δύο χέρια: η νότα ανήκει στη νέα συγχορδία και δεν μετακινείται
+            {
+                const double near = 0.15 * sampleRate.load() * blkBps;
+                for (size_t n = 0; n < 128; ++n) if (B.srcSet[n] && B.pressed[n] && blkBeat0 - B.noteAt[n] < near) B.noteSrc[n] = lastLead.pack();
+            }
             if (hold == 0 || arp != 0) return;      // με arpeggiator κάθε βήμα περνά ήδη από τη μεταφορά
             for (int n = 0; n < 128; ++n)
             {
                 if (! B.sounding[(size_t) n] || ! B.latched[(size_t) n]) continue;
-                const int want = juce::jlimit (0, 127, followMapNote (b, n) + transpose[(size_t) b].load());
+                const int want = juce::jlimit (0, 127, (fol && lastLead.ok() && B.srcSet[(size_t) n] ? followMap (n, B.noteSrc[(size_t) n], lastLead.root, lastLead.type) : n) + transpose[(size_t) b].load());
                 if (want == B.outNote[(size_t) n]) continue;
                 const int vel = B.vel[(size_t) n] > 0 ? (int) B.vel[(size_t) n] : 100;
                 emitNote (B, b, 0, false, n, 0);
@@ -4705,6 +4665,7 @@ private:
                         if (a.on)
                         {
                             B.pressed.set ((size_t) a.note);
+                            B.srcSet.reset ((size_t) a.note);
                             B.vel[(size_t) a.note] = (uint8_t) a.vel;
 
                             if (hold == 2)   // LP: οι νότες που πατιούνται μέσα σε 30 ms γίνονται μία συγχορδία (2+ νότες), η παλιά μένει ώσπου να είναι έτοιμη η νέα
@@ -4739,6 +4700,7 @@ private:
                                 }
                                 else
                                 {
+                                    B.srcSet &= ~chord;
                                     B.latched = chord;
                                     B.lastLatched = highestSet (chord);
                                     for (int n = 0; n < 128; ++n)

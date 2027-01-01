@@ -397,8 +397,8 @@ int main (int argc, char** argv)
     m.restoreLastSession(); pump (800);
     OK (std::abs (e.linear.length() - beats) < 1e-6 && ! e.linear.lane (1).midi.empty());
     OK (sameAudio (2)); OK (e.slotFull[0][3] != 0);
-    {   // QUANTIZE του S88 = Follow· τα παλιά sets απλώνουν τη ζώνη τους στα πλήκτρα που ήταν δεσμευμένα
-        const int f = e.followOn.load(); m.handleS88Control (16, 1); m.handleS88Control (16, 0); OK (e.followOn.load() != f); m.handleS88Control (16, 1); OK (e.followOn.load() == f);
+    {   // QUANTIZE του S88: δεν κάνει τίποτα· τα παλιά sets απλώνουν τη ζώνη τους στα πλήκτρα που ήταν δεσμευμένα
+{ const int v = m.loopsView.view, mf = e.mfBlock.load(); const auto before = e.changeCount.load(); m.handleS88Control (16, 1); m.handleS88Control (16, 0); OK (m.loopsView.view == v && e.mfBlock.load() == mf && e.changeCount.load() == before); }
         XmlElement z ("Zone"); z.setAttribute ("lo", 24); z.setAttribute ("hi", 107);
         OK (MainComponent::zoneLow (z, false) == 21 && MainComponent::zoneHigh (z, false) == 108);
         OK (MainComponent::zoneLow (z, true) == 24 && MainComponent::zoneHigh (z, true) == 107);

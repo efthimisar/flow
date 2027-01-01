@@ -180,7 +180,6 @@ public:
             engine.smartResetApp (b); rememberSmartType (b, engine.smartType[(size_t) b].load());
             saveNow(); loopsView.repaint();
         };
-        loopsView.onFollowToggle = [this] { engine.toggleFollow(); saveNow(); refreshSmartTile(); loopsView.repaint(); };
         loopsView.getTempoBox().onChange = [this] { dirty = true; };
         keyboardView.onSelect = [this] (int b) { selectBlock (b); };
         keyboardView.onRedoZone = [this] (int b) { selectBlock (b); engine.startZone (b); refreshAll(); };   // ⟲ στη σειρά του block: ξαναορίζει τη ζώνη
@@ -1263,7 +1262,6 @@ private:
         const bool layer = s88LayerOn.load();
         if (! layer) led[7] = led[8] = 0;                                                     // το 6ο και το 7ο (40, 41) δεν κάνουν τίποτα έξω από τις οθόνες plugin
         for (int i : { 10, 11, 12, 13, 15, 20, 36, 37, 39 }) led[(size_t) i] = low;   // encoder, SCALE, AUTO, PLUG-IN, MIXER (37: κατά σειρά, να φανεί στο S88), MIDI
-        led[19] = engine.followOn.load() != 0 ? high : low;   // QUANTIZE (16): Follow, έντονο όταν δουλεύει
         if (layer) led[32] = led[33] = low;   // βέλη 28/29: μόνο στις οθόνες plugin
         if (layer)
         {
@@ -1380,14 +1378,6 @@ private:
             flow::flowLog (String ("scale assist: ") + (on ? "on" : "off") + ", scale " + String (engine.followRoot.load()) + (engine.followType.load() == 0 ? " major" : " minor") + (known ? "" : " (not found yet)"));
             lastLights.fill (0xff);   // να ξαναστείλει τα φώτα
             updateLights (true);
-            return;
-        }
-        if (ctl == 16 && ! listOpen)   // κουμπί QUANTIZE του S88 (16): Follow on/off
-        {
-            loopsView.onFollowToggle();
-            const bool on = engine.followOn.load() != 0;
-            setMessage (on ? gr ("Follow: on") : gr ("Follow: off"));
-            flow::flowLog (String ("follow: ") + (on ? "on" : "off") + " (S88 button 16)");
             return;
         }
         if (ctl == 8)   // κουμπί MIXER του S88 (8, δεξιά από το PLUG-IN): επόμενη προβολή (Performance → Loop view → …)

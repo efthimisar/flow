@@ -1253,7 +1253,7 @@ public:
         return { gm.cx + sx[c & 3] * k, gm.cy + sy[c & 3] * k };
     }
 
-    std::function<void()> onSmartCycle, onFollowToggle;     // Smart Off ↔ On, Follow on/off
+    std::function<void()> onSmartCycle;     // Smart Off ↔ On
     std::function<void (int)> onSmartType;                  // block
     float orbSpin = 0.0f, orbSpinV = 0.0f;
     double lastSpinMs = 0.0;
