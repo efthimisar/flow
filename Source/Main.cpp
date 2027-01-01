@@ -2172,8 +2172,8 @@ private:
             case bkFollow:   // Off, On, Poly, Master: το block που ορίζει τις συγχορδίες δεν ακολουθεί ποτέ το ίδιο
             {
                 const bool master = engine.mfBlock.load() == b;
-                if (master) { if (dir < 0) engine.mfBlock = -1; }
-                else if (dir > 0 && engine.followBlock[i].load() != 0 && engine.followPolyBlock[i].load() != 0) engine.mfBlock = b;
+                if (master) { if (dir < 0) { engine.mfBlock = -1; engine.followBlock[i] = engine.followPolyBlock[i] = 1; } }
+                else if (dir > 0 && engine.followBlock[i].load() != 0 && engine.followPolyBlock[i].load() != 0) { engine.mfBlock = b; engine.followPolyBlock[i] = 0; }   // όταν άλλο block γίνει Master, αυτό μένει On: το Poly ήταν μόνο στάση του knob
                 else { s88StepFollow (b, dir); return; }
                 break;
             }

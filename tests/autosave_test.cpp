@@ -119,6 +119,8 @@ int main (int argc, char** argv)
         tap5(); OK (m.s88Row == 1 && sig() != before);
         go (205, 20); OK (e.followPolyBlock[0].load() == 0);                                                    // ένα μικρό σκούντημα δεν αλλάζει τίποτα
         knob (5, 1); OK (e.mfBlock.load() == 0 && m.s88BlockValue (MainComponent::bkFollow, 0) == "Master"); knob (5, -1); OK (e.mfBlock.load() == -1 && e.followBlock[0].load() == 1); knob (5, -1); OK (e.followBlock[0].load() == 0);
+        e.followBlock[0] = e.followPolyBlock[0] = 1; m.s88BlockStep (MainComponent::bkFollow, 1); OK (e.mfBlock.load() == 0); e.mfBlock = 1; OK (m.s88BlockValue (MainComponent::bkFollow, 0) == "On");   // το Master πέρασε σε άλλο block: το παλιό δεν μένει Poly
+        e.mfBlock = 0; m.s88BlockStep (MainComponent::bkFollow, -1); OK (m.s88BlockValue (MainComponent::bkFollow, 0) == "Poly"); e.followBlock[0] = e.followPolyBlock[0] = 0;
         knob (6, 1); OK (e.liveSilent[0].load() == 0); knob (6, -1); OK (e.liveSilent[0].load() == 1);
         knob (7, 1); OK (e.repeatMode[0].load() == 2); knob (7, -1); OK (e.repeatMode[0].load() == 0);
         tap5(); OK (m.s88Row == 2);
