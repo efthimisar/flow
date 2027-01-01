@@ -11,6 +11,7 @@
 #include "LinearPlayer.h"
 #include "LinearKnobs.h"
 #include "LinearSound.h"
+#include "LinearTakes.h"
 #include "LinkBridge.h"
 #include "AudioLoop.h"
 #include <algorithm>
@@ -1420,7 +1421,8 @@ namespace flow
         // Linear, τέλος κάθε buffer: τι ακούγεται από τη λούπα κάθε block. Μια σιωπηλή (mute, στοπ, block off) δεν γράφεται στη γραμμή
         void linearSample (double beat1)
         {
-            linear.clock (beat1, beatPos);
+            linear.clock (beat1, beatPos); heard.clock (beat1, beatPos);
+            unsigned sounds = audioLoop.getState() == AudioLoop::Play || audioLoop.getState() == AudioLoop::Over || audioLoop.getState() == AudioLoop::Rec ? 1u << numBlocks : 0u;
             for (int b = 0; b < numBlocks; ++b)
             {
                 const auto& B = blocks[(size_t) b];
@@ -1442,8 +1444,10 @@ namespace flow
                         }
                     }
                 }
-                linear.sample (b, beatPos, st, B.sounding);
+                linear.sample (b, beatPos, st, B.sounding); heard.sample (b, beatPos, st, B.sounding);
+                if (st.kind != 0) sounds |= 1u << b;
             }
+            hearLoops = sounds;
         }
 
         // οι νότες της λούπας που παίζει τώρα, σε έναν ολόκληρο κύκλο (οι πιο κοντές στρώσεις ξεδιπλώνονται)
@@ -1552,7 +1556,7 @@ namespace flow
         std::atomic<int> pieceView { 0 };            // η οθόνη δείχνει Linear με έτοιμο κομμάτι: το Play/Stop αφορά αυτό
         std::atomic<int> piecePlaying { 0 };
         std::atomic<double> piecePos { 0.0 }, pieceSeek { -1.0 };   // beats από την αρχή του
-        juce::uint32 pieceLastMs = 0; int blkSamples = 0, piecePanic = 0; bool pieceRan = false; double pieceBarOff = 0.0;
+        int blkSamples = 0, piecePanic = 0; double pieceBarOff = 0.0;
         void setPiece (std::shared_ptr<const LinearTake::Data> d, double barOffset = 0.0)    // message thread
         {
             auto binds = bindPiece (d.get());
@@ -1574,6 +1578,86 @@ namespace flow
             piece.replaced (blocksChanged, moves); piecePos = piece.pos;
             if (! moves.empty()) { dropPunch(); pieceBarOff = linear.barOffset(); }
         }
+        //---- Capture: το Flow ακούει πάντα. Ό,τι παίζεις χωρίς Rec Audio γράφεται στην άκρη (heard), με τον ίδιο τρόπο, και το LEVEL του Jam το φέρνει στο Linear.
+        // Ξεκινά με νότα, sustain, λούπα που μπαίνει ή ήχο στην είσοδο. Ένα λεπτό ησυχίας ή 12 λεπτά το κλείνουν. Όσο γράφει το Rec Audio ή παίζει το κομμάτι δεν ακούει
+        static constexpr double hearQuietSeconds = 60.0;
+        LinearTake heard;
+        LinearCapture heardCapture;
+        LinearTakes takes;                           // message thread
+        std::atomic<int> hearCut { 0 }, hearEnded { 0 }, hearTaken { 0 };
+        std::function<void (bool)> onCaptured;       // message thread: το LEVEL έφερε κάτι (true) ή δεν υπήρχε τίποτα
+        bool hearOn = false, hearKey = false, hearLoud = false, hearAgain = false; int seenHearCut = 0; unsigned hearLoops = 0, hearWas = 0; double hearQuiet = 0.0, hearLong = 0.0, hearSince = 0.0;   // audio thread
+        void hearProcess (int n, double sr) noexcept  // audio thread, αρχή κάθε buffer
+        {
+            const bool may = recorder.getState() != RecorderEngine::State::Recording && ! piece.playing && ! exporting();
+            const bool live = hearKey || hearLoud || (hearLoops & ~hearWas) != 0; hearWas = hearLoops; hearKey = hearLoud = false;
+            const double sec = (double) n / sr;
+            hearQuiet = live || hearLoops != 0 ? 0.0 : hearQuiet + sec;
+            hearSince = may && ! hearOn ? hearSince + sec : 0.0;   // λίγο πριν από την πρώτη νότα, ποτέ μέσα στο προηγούμενο κομμάτι
+            const bool cut = seenHearCut != hearCut.load(); seenHearCut = hearCut.load();
+            if (hearOn)
+            {
+                hearLong += sec; const bool full = hearLong >= RecorderEngine::kMaxTakeSeconds;
+                if (! may || cut || full || hearQuiet >= hearQuietSeconds) { hearOn = false; hearAgain = full; ++hearEnded; }
+            }
+            else if (! may) hearAgain = false;
+            else if ((live || hearAgain) && hearEnded.load() == hearTaken.load()) { hearOn = true; hearAgain = false; hearLong = hearQuiet = 0.0; }   // το προηγούμενο το έχει πάρει το message thread
+            else if (live) hearAgain = true;         // λίγα ms: ξεκινά μόλις το πάρει
+            const double hearBack = juce::jmin (0.3, hearSince);
+            heardCapture.begin (hearOn, true, (juce::int64) (hearBack * sr), sr);
+            heard.begin (blkBeat0, hearOn, hearBack * sr * blkBps, true, blkBps * sr * 60.0);
+        }
+        bool wantHeard = false, dropHeard = false; int heardSeen = 0;      // message thread
+        void pollHeard()
+        {
+            const bool was = heard.isOn();
+            heard.poll (beatPosOut.load(), [this] (int b) { return liveLoopNotes (b); });
+            if (! was && heard.isOn()) markKnobs();
+            heardCapture.poll();
+            if (heard.isOn() || hearEnded.load() == hearTaken.load()) return;
+            if (auto s = heardCapture.take()) { const auto spans = s->spans(); const auto name = s->name; heard.attachSound (std::move (s), name, spans); }
+            const bool want = std::exchange (wantHeard, false), drop = std::exchange (dropHeard, false);
+            auto d = std::make_shared<LinearTake::Data> (heard.snapshot());
+            heard.clear(); hearTaken = hearEnded.load();
+            if (! drop && LinearTakes::any (*d) && (want || LinearTakes::worth (*d))) takes.add (settleHeard (std::move (d), metroOn.load() != 0), false);
+            if (want) { const bool ok = takes.fresh() && openTake (0); if (onCaptured) onCaptured (ok); }
+        }
+        // πού πέφτουν τα μέτρα: στις λούπες· αλλιώς στον μετρονόμο αν ακουγόταν· αλλιώς η πρώτη νότα είναι η αρχή
+        static LinearTakes::Ptr settleHeard (std::shared_ptr<LinearTake::Data> d, bool click)
+        {
+            for (const auto& l : d->lanes) if (! l.segs.empty()) return d;
+            if (click) { const double p = std::fmod (d->clock, (double) beatsPerBar); d->bar = p < 0.02 || p > beatsPerBar - 0.02 ? 0.0 : p < 0.0 ? -p : beatsPerBar - p; return d; }
+            double first = d->length;
+            for (const auto& l : d->lanes) { for (const auto& q : l.notes) first = juce::jmin (first, q.t); for (const auto& k : l.clips) first = juce::jmin (first, k.s); }
+            if (first < 0.01 || first > 4.0) return d;
+            LinearTake t; t.restore (*d); d->bar = 0.0;
+            if (! t.removeTime (0.0, first)) return d;
+            auto out = std::make_shared<LinearTake::Data> (t.snapshot()); out->bar = 0.0; for (auto& l : out->lanes) l.cuts.clear();
+            return out;
+        }
+        bool openTake (int i)                        // message thread: το κομμάτι i στο Linear. Οι διορθώσεις αυτού που φαινόταν μένουν σε αυτό
+        {
+            if (linear.isOn() || recorder.getState() == RecorderEngine::State::Recording || exporting() || takes.at (i) == nullptr) return false;
+            stopPunch(); takes.edited (linear.length() > 0.0 ? std::make_shared<const LinearTake::Data> (linear.snapshot()) : nullptr);
+            const auto d = takes.open (i);
+            linear.restore (*d); takeOpened = linear.takeId();
+            return true;
+        }
+        int takeOpened = -1;
+        enum class Capture { Opened, Opening, Nothing, Busy };
+        Capture capture()                            // message thread: το LEVEL
+        {
+            if (linear.isOn() || recorder.getState() == RecorderEngine::State::Recording || exporting()) return Capture::Busy;
+            if (heard.isOn()) { wantHeard = true; ++hearCut; return Capture::Opening; }
+            return takes.fresh() && openTake (0) ? Capture::Opened : Capture::Nothing;
+        }
+        bool captureReady() const                    // έπαιξες κάτι που δεν έχεις φέρει
+        {
+            if (takes.fresh()) return true;
+            if (heard.isOn()) for (int b = 0; b < LinearTake::kBlocks; ++b) if (! heard.lane (b).notes.empty() || ! heard.lane (b).segs.empty()) return true;
+            return heard.isOn() && heardCapture.heard();
+        }
+        void leaveSet (const std::string& name) { takes.leave (name); if (heard.isOn()) { dropHeard = true; ++hearCut; } }
         LinearCapture linearCapture;                 // Audio In όσο γράφει το Rec Audio
         LinearVoice pieceVoice;
         //---- καμπύλες: η ένταση και τα knobs όσο παίζει το κομμάτι. Ό,τι πιάσεις με το χέρι σε ακολουθεί ως το Stop· στο Stop τα knobs γυρίζουν εκεί που ήταν
@@ -1736,7 +1820,7 @@ namespace flow
         void pollKnobs()
         {
             linearKnobs.beat = &beatPosOut;
-            linearKnobs.listen = linear.isOn() || recorder.getState() == RecorderEngine::State::Recording || piecePlaying.load() != 0;
+            linearKnobs.listen = linear.isOn() || heard.isOn() || recorder.getState() == RecorderEngine::State::Recording || piecePlaying.load() != 0;
             linearKnobs.drain ([this] (const LinearKnobs::Ev& e, bool byHand)
             {
                 for (int b = 0; b < numBlocks; ++b)
@@ -1746,10 +1830,11 @@ namespace flow
                         auto* p = o->getParameters()[e.index];
                         if (! p->isAutomatable()) return;      // ενδείξεις του plugin, όχι knob
                         auto& from = knobStart[o];
-                        if (linear.isOn())
+                        if (linear.isOn() || (heard.isOn() && piecePlaying.load() == 0))
                         {
+                            auto& to = linear.isOn() ? linear : heard;
                             const float first = (size_t) e.index < from.size() ? from[(size_t) e.index] : e.v;
-                            if (byHand) linear.knob (b, s, e.index, e.beat, e.v, first, LinearKnobs::idOf (p).toStdString(), p->getName (24).toStdString(), LinearKnobs::stepped (*p), o->getName().toStdString());
+                            if (byHand) to.knob (b, s, e.index, e.beat, e.v, first, LinearKnobs::idOf (p).toStdString(), p->getName (24).toStdString(), LinearKnobs::stepped (*p), o->getName().toStdString());
                             else if ((size_t) e.index < from.size()) from[(size_t) e.index] = e.v;
                         }
                         else if (piecePlaying.load() != 0)
@@ -1782,16 +1867,12 @@ namespace flow
                 else exportDrop();                   // σταμάτησε στη μέση: μισό αρχείο δεν μένει
             }
             punchProcess();
-            const auto now = juce::Time::getMillisecondCounter();
             if (piece.playing)
             {
                 for (auto* h : { &head, &headAlways }) { h->bpm = piece.tempo(); h->ppq = piece.clock(); }
                 head.playing = piece.pluginsRun();
-                pieceLastMs = now; pieceRan = true;
-            }
-            else if (exportPhase.load() == expTail) { for (auto* h : { &head, &headAlways }) h->bpm = piece.tempo(); pieceLastMs = now; }   // οι επαναλήψεις σβήνουν στο tempo του κομματιού
-            if (pieceRan && ! piece.playing && now - pieceLastMs > 8000) pieceRan = false;
-            recorder.holdAuto (piece.playing || exporting() ? 2 : pieceRan ? 1 : 0);
+                }
+            else if (exportPhase.load() == expTail) { for (auto* h : { &head, &headAlways }) h->bpm = piece.tempo(); }   // οι επαναλήψεις σβήνουν στο tempo του κομματιού
             piecePlaying = piece.playing ? 1 : 0; piecePos = piece.pos;
         }
 
@@ -1855,7 +1936,7 @@ namespace flow
         {
             const int run = pluginsRun.load();
             head.playing = run != 0;
-            linear.transport (blkBeat0, head.playing);
+            linear.transport (blkBeat0, head.playing); heard.transport (blkBeat0, head.playing);
             if (run != seenRun)
             {
                 seenRun = run;
@@ -2034,8 +2115,9 @@ namespace flow
             }
             blkBps = bpm / (60.0 * sr);
             blkBeat0 = beatPos; blkSamples = numSamples;
-            linearCapture.begin (recorder.getState() == RecorderEngine::State::Recording, recorder.isAuto(), recorder.isAuto() ? (juce::int64) (0.3 * sr) : 0, sr);
-            linear.begin (blkBeat0, recorder.getState() == RecorderEngine::State::Recording, recorder.isAuto() ? 0.3 * sr * blkBps : 0.0, recorder.isAuto(), blkBps * sr * 60.0);
+            linearCapture.begin (recorder.getState() == RecorderEngine::State::Recording, false, 0, sr);
+            linear.begin (blkBeat0, recorder.getState() == RecorderEngine::State::Recording, 0.0, false, blkBps * sr * 60.0);
+            hearProcess (numSamples, sr);
             for (auto* h : { &head, &headAlways }) { h->bpm = bpm; h->ppq = beatPos; h->samples = gs; }
 
             // ---- tap από το κουμπί
@@ -2086,7 +2168,8 @@ namespace flow
                 inReady = true;
             }
             if (inReady) audioLoop.process (audioInBuf.getWritePointer (0), audioInBuf.getWritePointer (1), numSamples, blkBeat0, blkBps, beatsPerBar);
-            linearCapture.write (inReady ? audioInBuf.getReadPointer (0) : nullptr, inReady ? audioInBuf.getReadPointer (1) : nullptr, numSamples);
+            for (auto* c : { &linearCapture, &heardCapture }) c->write (inReady ? audioInBuf.getReadPointer (0) : nullptr, inReady ? audioInBuf.getReadPointer (1) : nullptr, numSamples);
+            if (inReady) hearLoud = juce::jmax (audioInBuf.getMagnitude (0, 0, numSamples), audioInBuf.getMagnitude (1, 0, numSamples)) > 0.01f;   // -40 dB: ο θόρυβος της εισόδου δεν είναι παίξιμο
             if (inReady && exporting()) audioInBuf.clear();      // export: μόνο ο ήχος του κομματιού, όχι ό,τι έρχεται τώρα
             if (pieceVoice.wants (piece) && audioInBuf.getNumSamples() >= numSamples)   // Linear: ο ήχος του κομματιού, μαζί με ό,τι παίζεις από πάνω, από τα ίδια εφέ
             {
@@ -2141,7 +2224,7 @@ namespace flow
                 {
                     const auto* d = mm.data; const int st = d[0] & 0xf0;
                     if (mm.numBytes < 2 || mm.numBytes > 3 || st == 0xf0 || st == 0xc0 || (st == 0xb0 && d[1] >= 120)) continue;
-                    linear.midi (b, blkBeat0 + (double) mm.samplePosition * blkBps, d[0], d[1], mm.numBytes > 2 ? d[2] : (juce::uint8) 0);
+                    for (auto* t : { &linear, &heard }) t->midi (b, blkBeat0 + (double) mm.samplePosition * blkBps, d[0], d[1], mm.numBytes > 2 ? d[2] : (juce::uint8) 0);
                 }
                 if (piece.punchBlock() == b && piece.playing) punchMidi (B.out);
                 piece.render (b, [&B] (int at, uint8_t b0, uint8_t b1, uint8_t b2)   // το κομμάτι του Linear, μαζί με ό,τι παίζεις από πάνω
@@ -2169,7 +2252,7 @@ namespace flow
                 if (smartOn.load() != 0) smartProcess (B, b, numSamples, sr);
                 else if (smartBand[(size_t) b][1].load() != 0.0f) for (int k = 0; k < smartBands; ++k) smartBand[(size_t) b][(size_t) k] = 0.0f;
 
-                linear.level (b, blkBeat0, blockOff[(size_t) b].load() != 0 ? 0.0f : volPos[(size_t) b].load());
+                for (auto* t : { &linear, &heard }) t->level (b, blkBeat0, blockOff[(size_t) b].load() != 0 ? 0.0f : volPos[(size_t) b].load());
                 const float shown = curveGain (curveMode[(size_t) b].load(), pieceLevel (b, volPos[(size_t) b].load()));
                 gainOut[(size_t) b] = shown;
                 const float gain = blockOff[(size_t) b].load() != 0 ? 0.0f : shown;
@@ -3022,7 +3105,7 @@ private:
                 if (exporting() && exportBlocks (msg)) continue;
                 const int pos = juce::jlimit (0, numSamples - 1, metadata.samplePosition);
                 if (! msg.isMidiClock() && ! msg.isActiveSense()) ++midiCount;
-                if (msg.isNoteOnOrOff() || (msg.isController() && msg.getControllerNumber() == 64)) recorder.humanActivity();   // αυτόματο Rec Audio: παίζεις
+                if (msg.isNoteOnOrOff() || (msg.isController() && msg.getControllerNumber() == 64)) hearKey = true;   // Capture: παίζεις
                 if (! msg.isMidiClock() && ! msg.isActiveSense() && ! msg.isNoteOnOrOff() && msg.getRawDataSize() >= 1)
                 {
                     const auto* d = msg.getRawData();
@@ -3561,7 +3644,7 @@ private:
                 if (! B.loopOutHeld[o]) B.out.addEvent (juce::MidiMessage::noteOff (1, B.outNote[(size_t) note]), pos);   // την κρατά ακόμα η λούπα: δεν την κόβουμε
             }
             B.sounding.set ((size_t) note, on);
-            if (on) linear.noteOn (b, blkBeat0 + (double) pos * blkBps, note);
+            if (on) { linear.noteOn (b, blkBeat0 + (double) pos * blkBps, note); heard.noteOn (b, blkBeat0 + (double) pos * blkBps, note); }
 
             if (B.loopState == loopRec)
             {

@@ -57,27 +57,36 @@ public:
     void poll (bool visible)
     {
         const bool was = engine.linear.isOn();
+        syncPiece();                         // ό,τι διορθώθηκε, πριν το πάρει μια νέα λήψη
         engine.pollKnobs();
+        engine.pollHeard();
         engine.linear.poll (engine.beatPosOut.load(), [this] (int b) { return engine.liveLoopNotes (b); });
         if (! was && engine.linear.isOn()) engine.markKnobs();
         engine.linearCapture.poll();
         engine.pollPunch();
         if (! engine.linear.isOn()) if (auto s = engine.linearCapture.take()) { const auto spans = s->spans(); const auto name = s->name; engine.linear.attachSound (std::move (s), name, spans); }
         if (was && ! engine.linear.isOn()) ++engine.changeCount;   // τελείωσε μια λήψη: να σωθεί
-        // το Play παίζει αντίγραφο της τελευταίας λήψης
+        syncPiece();
+        engine.pieceView = visible && ! engine.linear.isOn() && engine.linear.length() > 0.0 ? 1 : 0;
+        const auto st = engine.recorder.getState();
+        if (st == RecorderEngine::State::Recording) seconds = engine.recorder.getElapsedSeconds();
+    }
+    // το Play παίζει αντίγραφο της τελευταίας λήψης, και το ίδιο αντίγραφο μένει στα τελευταία κομμάτια
+    void syncPiece()
+    {
         const bool have = ! engine.linear.isOn() && engine.linear.length() > 0.0;
         if (! engine.linear.isOn() && pieceRev != engine.linear.revision())
         {
             pieceRev = engine.linear.revision();
             auto d = have ? std::make_shared<const LinearTake::Data> (engine.linear.snapshot()) : nullptr;
             const uint32_t changedBlocks = engine.linear.takeDirty(); const auto moves = engine.linear.takeMoves();
+            if (have && pieceTake == engine.linear.takeId()) engine.takes.edited (d);
+            else if (! have) engine.takes.none();
+            else if (engine.linear.takeId() != engine.takeOpened) engine.takes.add (d, true);
             if (have && pieceTake == engine.linear.takeId()) { engine.editPiece (std::move (d), changedBlocks, moves); ++engine.changeCount; }   // διόρθωση: συνεχίζει να παίζει, και να σωθεί
-            else engine.setPiece (std::move (d), engine.linear.barOffset());
+            else { if (engine.linear.takeId() == engine.takeOpened) ++engine.changeCount; engine.setPiece (std::move (d), engine.linear.barOffset()); }
             pieceTake = engine.linear.takeId();
         }
-        engine.pieceView = visible && have ? 1 : 0;
-        const auto st = engine.recorder.getState();
-        if (st == RecorderEngine::State::Recording) seconds = engine.recorder.getElapsedSeconds();
     }
 
     void paint (juce::Graphics& g, juce::Rectangle<int> area, juce::Typeface::Ptr face, juce::Colour (*light) (int), Hot& hot)
@@ -152,6 +161,7 @@ public:
                 const auto w = rowAt (c, set);
                 hot.push_back ({ { 34.0f * q.kx, w.y * q.ky, (laneX - 44.0f) * q.kx, (w.curve ? chipY - 2.0f : w.h) * q.ky }, [this, b] { if (onSelect) onSelect (b); } });
             }
+        if (! take.isOn()) paintTakes (g, q, fs, face, hot);
         if (idle) paintTools (g, q, hot); else { tool = hand; drag = Drag(); }
 
         for (int i = 0; i < numBlocks / setSize; ++i)   // 1–6 / 7–12, στην ίδια θέση με το Loop view
@@ -402,6 +412,29 @@ private:
             g.fillRoundedRectangle (x0, top + room * (float) (hi - n.note) / (float) (hi - lo), juce::jmax (2.0f, x1 - x0 - 1.0f), nh, nh * 0.5f);
         }
         g.setColour (hobby::kRed); g.drawRoundedRectangle (r.reduced (lw * 0.5f), 9.0f * q.s, lw);
+    }
+
+    // τα τελευταία κομμάτια: ‹ 1 / 5 ›, 1 = το πιο καινούριο, ‹ = προηγούμενο
+    static juce::Rectangle<float> takesRect (const LoopGrid::Geo& q) { return { 252.0f * q.kx, 22.0f * q.ky, 138.0f * q.kx, 42.0f * q.ky }; }
+    void paintTakes (juce::Graphics& g, const LoopGrid::Geo& q, float fs, juce::Typeface::Ptr face, Hot& hot)
+    {
+        const int n = engine.takes.size(), now = engine.takes.current();
+        if (n < 2) return;
+        const auto r = takesRect (q); const float a = 5.5f * fs;
+        g.setColour (juce::Colour (0xff3a332e)); g.fillRoundedRectangle (r, 11.0f * q.s);
+        for (int side = 0; side < 2; ++side)
+        {
+            const int to = now < 0 ? 0 : now + (side == 0 ? 1 : -1); const bool can = to >= 0 && to < n && to != now;
+            const float x = side == 0 ? r.getX() + 20.0f * q.kx : r.getRight() - 20.0f * q.kx, d = side == 0 ? -a * 0.5f : a * 0.5f, y = r.getCentreY();
+            juce::Path p; p.startNewSubPath (x - d, y - a); p.lineTo (x + d, y); p.lineTo (x - d, y + a);
+            g.setColour (can ? juce::Colour (0xffd9d2ca) : juce::Colour (0xff6a615a)); g.strokePath (p, juce::PathStrokeType (2.4f * juce::jmax (0.7f, q.s), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            if (can) hot.push_back ({ r.withWidth (r.getWidth() * 0.5f).translated (side == 0 ? 0.0f : r.getWidth() * 0.5f, 0.0f).expanded (0.0f, 8.0f * q.ky), [this, to] { engine.openTake (to); } });
+        }
+        const auto mid = r.reduced (34.0f * q.kx, 0.0f);
+        g.setFont (hobby::makeFont (face, 20.0f * fs).boldened()); g.setColour (juce::Colour (0xfff3f4f6));
+        g.drawText (now < 0 ? juce::String::fromUTF8 ("\xe2\x80\x93") : juce::String (now + 1), mid.withTrimmedRight (mid.getWidth() * 0.62f), juce::Justification::centredRight, false);
+        g.setColour (juce::Colour (0xff968e86)); g.setFont (hobby::makeFont (face, 18.0f * fs));
+        g.drawText ("/ " + juce::String (n), mid.withTrimmedLeft (mid.getWidth() * 0.46f), juce::Justification::centredLeft, false);
     }
 
     void paintTools (juce::Graphics& g, const LoopGrid::Geo& q, Hot& hot)

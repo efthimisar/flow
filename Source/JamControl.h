@@ -46,7 +46,7 @@ public:
     static uint8_t colour (int h, int level) { return (uint8_t) (4 + 4 * juce::jlimit (0, 15, h) + juce::jlimit (0, 3, level)); }
 
     enum Key { kSong = 0, kScene1 = 1, kStep = 9, kPadMode, kClear, kDuplicate, kUp, kLeft, kRight, kDown, kNoteRepeat, kPad1 = 18, kGroupA = 82,
-               kIn1 = 92, kCue, kBrowse, kPerform = 100, kNotes, kLock, kMarker = 89, kMacro = 95, kAuto = 99, kShift = 105, kPlay, kRec, kPrev, kNext, kTempo, kGrid, kSolo, kMute, kSelect, kEncTouch, kEncPush, numKeys = 120 };
+               kIn1 = 92, kCue, kBrowse, kPerform = 100, kNotes, kLock, kMarker = 89, kMacro = 95, kLevel = 96, kAuto = 99, kShift = 105, kPlay, kRec, kPrev, kNext, kTempo, kGrid, kSolo, kMute, kSelect, kEncTouch, kEncPush, numKeys = 120 };
 
     Mode mode() const
     {
@@ -116,6 +116,7 @@ public:
         if (m == modeStep) renderStep();
         else if (m == modeLoops) renderLoops (set);
 
+        key (ledLevel) = held[kLevel] || engine.captureReady() ? full : on;
         key (ledRec) = recAudio() && blink() ? full : on;
         const int v = viewNow ? viewNow() : -1;
         key (ledPerform) = v == 0 ? full : on; key (ledNotes) = v == 1 ? full : on; key (ledLock) = v == 2 ? full : on;
@@ -134,6 +135,12 @@ public:
         return k0 != keys || p0 != pads || s0 != strips;
     }
 
+    // τελείωσε το φέρσιμο του LEVEL
+    void captured (bool ok)
+    {
+        if (! ok) { say (engine.takes.size() == 0 ? "Nothing played yet" : "Nothing new"); return; }
+        showLinear(); say ("Captured");
+    }
     int stepPage() const { return page; }
     bool stepCursor (LoopNoteRef& r) const { if (cursor < 0 || cursor >= (int) notes.size()) return false; r = notes[(size_t) cursor]; return true; }
 
@@ -144,7 +151,7 @@ private:
     int encLast = -1;
     juce::uint32 now = 0;
 
-    enum Led { ledSong = 0, ledStep = 1, ledAuto = 21, ledMacro = 17, ledSolo = 34, ledMute = 35, ledRepeat = 9, ledSelect = 36, ledCut = 2, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33,
+    enum Led { ledSong = 0, ledStep = 1, ledAuto = 21, ledMacro = 17, ledLevel = 18, ledSolo = 34, ledMute = 35, ledRepeat = 9, ledSelect = 36, ledCut = 2, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33,
                ledUp = 5, ledLeft, ledRight, ledDown, ledIn1 = 12, ledCue = 14, ledBrowse = 16, ledPerform = 22, ledNotes = 23, ledLock = 24, ledMeterL = 37, ledMeterR = 45 };
     static constexpr uint8_t on = 14, full = 127;   // φωτάκια: έχει λειτουργία αλλά δεν χρησιμοποιείται τώρα = χαμηλά, χρησιμοποιείται = τέρμα
     uint8_t& key (Led l) { return keys[(size_t) l]; }
@@ -169,6 +176,7 @@ private:
             else if (m == modeLinear && ! markUsed) engine.linearMark = {};
             return;
         }
+        if (n == kLevel) { levelKey (down); return; }
         if (n == kMarker) { markerKey (down, m); return; }
         if (n == kDuplicate) { dupBlock = -1; src = Src(); return; }
         if (! down) { if (n == kPad1 + srcKey) src.open = false; if (grab.row != none) linearUp (n, m == modeLinear); return; }   // και αν άλλαξε οθόνη όσο κρατιόταν
@@ -212,7 +220,8 @@ private:
             case kSolo: case kMute: if (m == modeLinear) timeKey (n == kMute); break;
             case kAuto: if (m == modeLinear) { autoOn = ! autoOn; dropCurve(); if (autoOn) sayCurve(); } break;
             case kLeft: case kRight:   // σταυρός: με AUTO η προηγούμενη / επόμενη καμπύλη, αλλιώς μέτρο μέτρο στο Linear
-                if (m == modeLinear && held[kMarker]) markerStep (n == kRight ? 1 : -1);
+                if (held[kLevel]) takeStep (n == kRight ? -1 : 1);
+                else if (m == modeLinear && held[kMarker]) markerStep (n == kRight ? 1 : -1);
                 else if (stripUse() == stripCurve) pickCurve (n == kRight ? 1 : -1);
                 else if (m == modeLinear && grab.row == none) seekBars (n == kRight ? 1 : -1);
                 break;
@@ -227,6 +236,32 @@ private:
             case kTempo: if (m == modeLoops) engine.tapFromUi(); break;
             default: break;
         }
+    }
+
+    //---- Capture (LEVEL), σε κάθε οθόνη: φέρνει στο Linear ό,τι μόλις έπαιξες. LEVEL + ◄ ► = προηγούμενο, επόμενο κομμάτι
+    bool levelUsed = false;
+    void levelKey (bool down)
+    {
+        if (down) { levelUsed = false; return; }
+        if (levelUsed) return;
+        letGo(); dropCurve();
+        switch (engine.capture())
+        {
+            case Engine::Capture::Opened: captured (true); break;
+            case Engine::Capture::Nothing: captured (false); break;
+            case Engine::Capture::Busy: say ("Not while recording or exporting"); break;
+            case Engine::Capture::Opening: break;             // κλείνει το κομμάτι: το captured έρχεται σε λίγα ms
+        }
+    }
+    void showLinear() { stepOn = false; if (onView && ! (linearShown && linearShown())) onView (2); }
+    void takeStep (int d)
+    {
+        levelUsed = true; letGo(); dropCurve();
+        const int n = engine.takes.size(), now = engine.takes.current(), to = now < 0 ? 0 : now + d;
+        if (n == 0) { say ("Nothing played yet"); return; }
+        if (to < 0 || to >= n) { showLinear(); say (d > 0 ? "Oldest piece" : "Newest piece"); return; }
+        if (! engine.openTake (to)) { say ("Not while recording or exporting"); return; }
+        showLinear(); if (onMessage) onMessage ("Piece " + juce::String (to + 1) + " / " + juce::String (n));
     }
 
     //---- Linear: ξαναγράψιμο (MACRO), χρόνος (SOLO βγάζει, MUTE βάζει), σημάδια (H)

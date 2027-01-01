@@ -55,8 +55,6 @@ public:
         std::function<Export()> exportInfo;
         std::function<void (bool)> exportStart;   // true = MP3
         std::function<void()> exportCancel, exportShow;   // exportShow: το αρχείο στο Finder
-        std::function<int()> recAutoGet;
-        std::function<void (int)> recAutoSet;
         std::function<float()> masterGet;
         std::function<void (float)> masterSet;
         std::function<std::vector<PluginRow>()> plugins;   // «My plugins»: όλα τα plugins (τα AU μόνο όταν είναι ανοιχτά)
@@ -904,14 +902,6 @@ private:
                 repaint();
             });
         }
-        y += tight ? 48 : 62;
-        g.setColour (txt()); g.setFont (font (14.0f, true));
-        g.drawText ("Auto record", 40, y, 300, 18, Justification::centredLeft, false);
-        g.setColour (dim()); g.setFont (font (11.0f));
-        g.drawFittedText ("Rec Audio starts by itself when you play. Each new piece replaces the one in Linear", 40, y + 18, w - 2 * (pw + 10) - 10, 16, Justification::centredLeft, 1);
-        const int ar = host.recAutoGet ? host.recAutoGet() : 0;
-        for (int i = 0; i < 2; ++i)
-            smallPill (g, { 40 + (3 + i) * (pw + 10), y, pw, 38 }, i == 0 ? "Off" : "On", i == ar, [this, i] { if (host.recAutoSet) host.recAutoSet (i); if (onChanged) onChanged(); repaint(); });
     }
 
     // ---------- master output ----------

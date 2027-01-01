@@ -605,10 +605,58 @@ static void t_punch()
     CHECK (r.e.startPunch (0, 0, 4)); r.step (1); CHECK (r.e.piecePos.load() < -3.9); to (1); r.on (85); to (2); r.off (85); to (6); CHECK (! r.e.punch.on() && at (0, 40) < 0 && std::abs (at (0, 85) - 1) < 0.05); r.e.pressPlayStop(); r.step (2);
 }
 
+// ---- Capture: το Flow ακούει πάντα, το LEVEL φέρνει στο Linear ό,τι παίχτηκε χωρίς Rec Audio
+static void t_capture()
+{
+    std::printf ("Capture: ακούει χωρίς Rec Audio, τα τελευταία 5, οι διορθώσεις μένουν, το Rec δεν σβήνει\n");
+    using C = Engine::Capture;
+    Rig r; r.add (0, 0, 127); auto& e = r.e; auto& L = e.linear; LinearView v (e); int ok = 0, no = 0; e.onCaptured = [&] (bool x) { ++(x ? ok : no); };
+    auto run = [&] (double sec) { const auto to = e.beatPosOut.load() + sec * 2.0; for (int i = 0; e.beatPosOut.load() < to; ++i) { r.step (1); if (i % 5 == 0) v.poll (true); } v.poll (true); };
+    auto play = [&] (int from, int n) { for (int i = 0; i < n; ++i) { r.on (from + i); run (0.25); r.off (from + i); run (0.25); } };
+    auto has = [&] (int n) { for (const auto& x : L.lane (0).notes) if (x.note == n) return true; return false; };
+    auto count = [&] { return (int) L.lane (0).notes.size(); };
+    run (1); CHECK (! e.heard.isOn() && ! e.captureReady() && e.capture() == C::Nothing && L.length() == 0);
+    // παίζεις και το φέρνεις: η πρώτη νότα είναι η αρχή
+    run (1.3); play (60, 4); CHECK (e.heard.isOn() && e.captureReady() && L.length() == 0);
+    CHECK (e.capture() == C::Opening); run (0.1); CHECK (ok == 1 && count() == 4 && std::abs (L.lane (0).notes[0].t) < 0.03 && std::abs (L.lane (0).notes[1].t - 1) < 0.08 && L.barOffset() == 0 && e.takes.size() == 1 && e.takes.current() == 0 && ! e.captureReady());
+    CHECK (L.length() > 3.5 && L.length() < 5.0 && ! L.canUndo());
+    // παίζει όπως κάθε κομμάτι, και όσο παίζει δεν ακούει
+    e.pieceView = 1; e.pressPlayStop(); run (0.5); CHECK (e.piecePlaying.load() != 0); r.on (90); run (0.1); r.off (90); CHECK (! e.heard.isOn()); e.pressPlayStop(); run (0.1);
+    // διόρθωση, μετά καινούριο, και πίσω: η διόρθωση μένει
+    CHECK (L.erase (0, 0.9, 1.9)); run (0.05); const int left = count(); CHECK (left == 3);
+    play (70, 5); CHECK (e.capture() == C::Opening); run (0.1); CHECK (ok == 2 && has (70) && count() == 5 && e.takes.size() == 2 && e.takes.current() == 0);
+    CHECK (e.openTake (1)); run (0.05); CHECK (count() == left && has (60) && e.takes.current() == 1 && L.erase (0, 0, 0.9)); CHECK (e.openTake (0) && has (70)); run (0.05); CHECK (e.openTake (1) && count() == left - 1); run (0.05);
+    // ένα λεπτό ησυχίας το κλείνει μόνο του· μια νότα κατά λάθος δεν κρατιέται
+    play (80, 3); run (58); CHECK (e.heard.isOn()); run (4); CHECK (! e.heard.isOn() && e.takes.size() == 3 && e.takes.fresh() && e.captureReady() && e.takes.current() == 2 && count() == left - 1);
+    { const auto d = e.takes.at (0); CHECK (d->length < 10 && LinearTakes::notes (*d) == 3); }
+    r.on (99); run (0.1); r.off (99); run (61); CHECK (e.takes.size() == 3); CHECK (e.capture() == C::Opened); run (0.05); CHECK (has (80) && e.takes.current() == 0);
+    // Rec Audio: το παλιό μένει στα προηγούμενα, ό,τι έπαιζες πριν από το Rec επίσης
+    play (40, 3); recTo (r, true); run (0.1); CHECK (! e.heard.isOn() && e.capture() == C::Busy && ! e.openTake (1)); play (50, 2); CHECK (! e.heard.isOn()); recTo (r, false); run (0.1);
+    CHECK (has (50) && ! has (40) && e.takes.size() == 5 && e.takes.current() == 0 && LinearTakes::notes (*e.takes.at (1)) == 3);
+    // έως πέντε: φεύγει το πιο παλιό, όχι αυτό που φαίνεται
+    CHECK (e.openTake (4)); run (0.05); const int old = count(); play (30, 3); CHECK (e.capture() == C::Opening); run (0.1); CHECK (e.takes.size() == 5 && has (30)); CHECK (e.openTake (4) && count() == old); run (0.05);
+    // λούπα που παίζει: τα μέτρα είναι τα δικά της, και μετά το LEVEL δεν ξαναρχίζει μόνη της
+    { LoopSlot x; x.nLayers = 1; x.beats = 4; x.lbeats[0] = 4; for (int i = 0; i < 4; ++i) { x.layers[0].push_back ({ (double) i, true, 45, 100 }); x.layers[0].push_back ({ i + 0.5, false, 45, 0 }); } e.setSlot (0, 1, std::move (x)); }
+    e.pressTile (0, 1); run (8); CHECK (e.heard.isOn() && e.captureReady()); CHECK (e.capture() == C::Opening); run (0.1); CHECK (L.lane (0).segs.size() == 1 && ! L.lane (0).midi.empty()); run (2); CHECK (! e.heard.isOn() && ! e.captureReady());
+    r.on (62); run (0.2); r.off (62); CHECK (e.heard.isOn()); e.pressTile (0, 1); run (3); e.liveSilent[0] = 0;   // αλλιώς το block με λούπα δεν ακούγεται ζωντανά
+    // άλλο set: τα κομμάτια μένουν στο δικό τους
+    const int had = e.takes.size(); e.leaveSet ("Ένα"); L.clear(); run (0.1); CHECK (e.takes.size() == 0 && ! e.heard.isOn()); e.takes.enter ("Άλλο"); CHECK (e.takes.size() == 0); play (60, 3); e.capture(); run (0.1); CHECK (e.takes.size() == 1);
+    e.leaveSet ("Άλλο"); L.clear(); e.takes.enter ("Ένα"); run (0.1); CHECK (e.takes.size() == had && e.takes.current() == -1); { const auto d = e.takes.at (1); L.restore (*d); } run (0.05); CHECK (e.takes.size() == had && e.takes.current() == 1);
+    // με μετρονόμο, τα μέτρα είναι τα δικά του
+    e.metroOn = 1; run (0.37); play (60, 3); e.capture(); run (0.1); { const double want = std::fmod (L.clockAtStart() + L.barOffset(), 4.0); CHECK (L.barOffset() >= 0 && L.barOffset() < 4 && (want < 0.03 || want > 3.97)); } e.metroOn = 0;
+    // ήχος στην είσοδο χωρίς νότες
+    float I[256]; const float* ip[2] { I, I }; e.audioInOn = 1; e.audioInLevel = 1.0f; double ph = 0;
+    auto sing = [&] (double sec, float g) { for (int i = 0; i < (int) (sec * 48000 / 256); ++i) { for (auto& x : I) { x = g * (float) std::sin (ph); ph += 0.05; } e.audioDeviceIOCallbackWithContext (ip, 2, r.outp, 2, 256, {}); if (i % 5 == 0) v.poll (true); } v.poll (true); };
+    sing (1, 0.002f); CHECK (! e.heard.isOn()); sing (4, 0.5f); CHECK (e.heard.isOn() && e.captureReady()); CHECK (e.capture() == C::Opening); sing (0.1, 0); CHECK (L.lane (LinearTake::audio).clips.size() == 1 && L.getSound() != nullptr && L.lane (LinearTake::audio).clips[0].e > 6.5);
+    { const auto s = L.getSound(); CHECK (e.openTake (1)); sing (0.05, 0); CHECK (L.getSound() != s && e.openTake (0) && L.getSound() == s); }
+    // 12 λεπτά: κλείνει και συνεχίζει σε επόμενο
+    e.audioInOn = 0; run (0.1); play (60, 3); CHECK (e.heard.isOn()); e.hearLong = RecorderEngine::kMaxTakeSeconds - 0.5; const int id = e.hearEnded.load(); r.on (64); run (1); r.off (64); run (0.2); CHECK (e.hearEnded.load() == id + 1 && e.heard.isOn() && e.takes.fresh());
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play(); t_curves(); t_sound(); t_cycle(); t_time(); t_punch(); t_export();
+    t_free_and_loop(); t_mute_switch(); t_shift_and_order(); t_save_and_midi(); t_play(); t_edit(); t_edit_play(); t_curves(); t_sound(); t_cycle(); t_time(); t_punch(); t_capture(); t_export();
     dir().deleteRecursively();
     std::printf ("%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     std::fflush (stdout); _exit (fails ? 1 : 0);

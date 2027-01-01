@@ -121,6 +121,7 @@ public:
         loopsView.linear.onSet = loopsView.grid.onSet;
         loopsView.linear.onSelect = [this] (int b) { selectBlock (b); };
         loopsView.linear.onRec = [this] { engine.recorder.pressButton(); };
+        engine.onCaptured = [this] (bool ok) { jam.captured (ok); dirty = true; };
         undoTile.onClick = [this] { if (learnClick (flow::ctlUndo)) return; if (isActive (selected)) engine.pressUndo (selected); };
         stopTile.onClick = [this] { if (learnClick (flow::ctlStop)) return; if (isActive (selected)) engine.pressStop (selected); };
         tapeTile.onClick = [this] { if (learnClick (flow::ctlTape)) return; engine.pressPlayStop(); };
@@ -2385,7 +2386,7 @@ private:
 
         const int keepScene = currentScene;
         for (int i : ids) removeBlock (i, false);
-        engine.linear.permute (dest);
+        engine.linear.permute (dest); engine.heard.permute (dest); engine.takes.permute (dest);
         for (int i : ids)
         {
             const int ni = dest[(size_t) i];
@@ -4770,8 +4771,6 @@ private:
         h.exportStart = [this] (bool mp3) { startExport (mp3); };
         h.exportCancel = [this] { engine.cancelExport(); };
         h.exportShow = [this] { if (lastExport.existsAsFile()) lastExport.revealToUser(); };
-        h.recAutoGet = [this] { return engine.recorder.isAuto() ? 1 : 0; };
-        h.recAutoSet = [this] (int v) { engine.recorder.setAuto (v != 0); saveNow(); };
         h.scanPlugins = [this] { if (scanning) return; knownPlugins.clear(); startPluginScan(); };
         h.scanBusy = [this] { return scanning; };
         h.plugins = [this]
@@ -5051,7 +5050,6 @@ private:
         root->setAttribute ("tempo", engine.tempo.load());
         root->setAttribute ("snapQ", engine.snapQ.load());
         root->setAttribute ("tapMs", engine.tapMs.load());
-        root->setAttribute ("recAuto", engine.recorder.isAuto() ? 1 : 0);
         root->setAttribute ("tempoManual", engine.tempoUserSet.load() ? 1 : 0);
         root->setAttribute ("selected", selected);
         if (orbImage.isValid())   // η εικόνα του orb σώζεται μέσα στο set (μικρογραφία JPEG)
@@ -5256,6 +5254,7 @@ private:
         clearFx (-1);
         clearFx (-2);
         engine.audioLoop.clear();
+        engine.leaveSet (currentSetName.toStdString());   // τα κομμάτια του set μένουν στην άκρη, ως να ξανανοίξει
         engine.linear.clear();
         s88PendReset();
         panelMode = panelInstrument;
@@ -5335,7 +5334,6 @@ private:
         engine.tempo = jlimit (40.0, 240.0, root.getDoubleAttribute ("tempo", 110.0));
         engine.snapQ = jlimit (0, 2, root.getIntAttribute ("snapQ", 2));
         engine.tapMs = jlimit (300, 1500, root.getIntAttribute ("tapMs", 500));
-        engine.recorder.setAuto (root.getIntAttribute ("recAuto", 0) != 0);
         // το tempo του set ισχύει: το Link παίρνει το tempo του set
         {
             const bool manual = root.getIntAttribute ("tempoManual", 1) != 0 || std::abs (engine.tempo.load() - 110.0) > 0.01;
@@ -5665,7 +5663,7 @@ private:
             return;
         }
         applySet (*xml, {}); loadLinearSound (f);
-        currentSetName = f.getFileNameWithoutExtension();
+        currentSetName = f.getFileNameWithoutExtension(); engine.takes.enter (currentSetName.toStdString());
         if (setNewer != 0)         setMessage (gr ("This set is from a newer Flow, some things may be missing"));
         else if (setDropped > 0)   setMessage (gr ("Loaded, but ") + String (setDropped) + gr (" blocks did not fit (maximum 12)"));
         else if (setMoved > 0)     setMessage (gr ("Loaded: ") + String (setMoved) + gr (" blocks were moved to free slots"));
@@ -5719,6 +5717,7 @@ private:
             auto s = setFileOr (a, b);
             MessageManager::callAsync ([s, name, safe]
             {
+                if (safe != nullptr && s != nullptr) safe->engine.takes.gotSound (name, s);
                 if (safe == nullptr || safe->engine.linear.getSoundName() != name) return;
                 flow::flowLog (String ("linear audio: ") + (s != nullptr ? "loaded" : "not found"));
                 if (s != nullptr) { safe->engine.linear.setSound (s, name); safe->saveNow(); }
@@ -6391,7 +6390,7 @@ class FlowApplication : public JUCEApplication
 {
 public:
     const String getApplicationName() override    { return "Flow"; }
-    const String getApplicationVersion() override { return "0.90.88"; }
+    const String getApplicationVersion() override { return "0.90.89"; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override

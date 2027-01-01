@@ -158,10 +158,8 @@ void RecorderEngine::prepare (double sr)
     fifoBuf.setSize (2, cap);
     fifoBuf.clear();
     framesPushed = 0; framesConsumed = 0;
-    lastActivity.store (-1); lastActSeen = -1; lastLive = 0;
     chunk.setSize (2, 4096);
     maxFrames = (int64_t) std::llround (kMaxTakeSeconds * sr);
-    thresholdLin = (float) std::pow (10.0, kThresholdDb / 20.0);
     if (getState() == State::Armed) framesTaken = 0;
 
     prepared = true;
@@ -230,11 +228,10 @@ void RecorderEngine::startTake()
     state = (int) State::Recording;
 }
 
-void RecorderEngine::finishTake (bool full)   // στο αυτόματο οπλίζει ξανά: το επόμενο κομμάτι ξεκινά με τον επόμενο ήχο
+void RecorderEngine::finishTake (bool full)
 {
     tapeFull = full;
     state = (int) State::Stopped;
-    if (autoMode.load()) resetArmed();
 }
 
 void RecorderEngine::workerStep()
@@ -263,22 +260,9 @@ void RecorderEngine::workerStep()
         framesConsumed += cnt;
         exportChunk (chunk.getReadPointer (0), chunk.getReadPointer (1), cnt);
 
-        if (autoMode.load())
-        {
-            // ήχος πάνω από το όριο ή νέα νότα/sustain από τον παίκτη = παίζεις· αλλιώς ησυχία
-            bool live = chunk.getMagnitude (0, 0, cnt) > thresholdLin || chunk.getMagnitude (1, 0, cnt) > thresholdLin;
-            const int64_t act = lastActivity.load (std::memory_order_relaxed);
-            const bool key = act > lastActSeen;
-            if (key) { lastActSeen = act; live = true; }
-            const int keep = autoHold.load (std::memory_order_relaxed);
-            if (live) lastLive = framesConsumed;
-            if (getState() == State::Armed && live && (keep == 0 || (keep == 1 && key))) startTake();   // ξεκινά με το πρώτο πλήκτρο ή ήχο
-        }
-
         if (getState() != State::Recording) continue;
         framesTaken = juce::jmin (maxFrames, framesTaken.load() + cnt);
         if (framesTaken.load() >= maxFrames) finishTake (true);                        // TAPE FULL στα 12:00
-        else if (autoMode.load() && framesConsumed - lastLive >= (int64_t) (kAutoSilenceSeconds * sampleRate.load())) finishTake (false);
     }
 }
 

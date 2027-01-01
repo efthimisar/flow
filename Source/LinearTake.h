@@ -205,7 +205,8 @@ public:
     {
         std::array<Lane, kLanes> n; n[audio] = std::move (lanes[audio]);
         for (size_t i = 0; i < kBlocks; ++i) n[(size_t) dest[i]] = std::move (lanes[i]);
-        lanes = std::move (n); ++rev; fresh();
+        std::array<std::vector<Raw>, kBlocks> r; for (size_t i = 0; i < kBlocks; ++i) r[(size_t) dest[i]] = std::move (raw[i]);
+        raw = std::move (r); lanes = std::move (n); ++rev; fresh();
     }
     const Lane& lane (int b) const { return lanes[(size_t) b]; }
     int droppedEvents() const { return dropped.load(); }

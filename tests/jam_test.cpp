@@ -286,6 +286,18 @@ static void t_linear_time()
     p.view = 1; p.send(); p.tap (J::kMacro); p.tap (J::kSolo); p.tap (J::kMarker); CHECK (! p.r.e.punch.on() && L.length() == 64 && L.markers().size() == 3);   // μόνο στο Linear
 }
 
+static void t_level()
+{
+    std::printf ("LEVEL: φέρνει ό,τι έπαιξες, LEVEL + ◄ ► τα προηγούμενα\n");
+    Pad p; p.r.add (0, 0, 127); auto& e = p.r.e; e.onCaptured = [&] (bool ok) { p.j.captured (ok); };
+    auto poll = [&] { e.pollHeard(); };
+    auto play = [&] (int n) { for (int i = 0; i < 4; ++i) { p.r.on (n + i); p.r.step (20); p.r.off (n + i); p.r.step (20); poll(); } };
+    p.view = 1; p.send(); p.draw (10000); CHECK (p.j.keys[18] == 14); p.tap (J::kLevel); CHECK (p.msg == "Nothing played yet" && p.view == 1);
+    play (60); p.draw (10000); CHECK (p.j.keys[18] == 127); p.tap (J::kLevel); p.r.step (4); poll(); CHECK (p.msg == "Captured" && p.view == 2 && e.linear.lane (0).notes.size() == 4); p.draw (10000); CHECK (p.j.keys[18] == 14);
+    p.tap (J::kLevel); CHECK (p.msg == "Nothing new"); p.r.step (4); poll(); play (70); p.tap (J::kLevel); p.r.step (4); poll(); CHECK (e.linear.lane (0).notes[0].note == 70 && e.takes.size() == 2);
+    p.view = 1; p.set (J::kLevel, true); p.tap (J::kLeft); CHECK (p.msg == "Piece 2 / 2" && p.view == 2 && e.linear.lane (0).notes[0].note == 60); p.tap (J::kLeft); CHECK (p.msg == "Oldest piece"); p.tap (J::kRight); CHECK (p.msg == "Piece 1 / 2"); p.tap (J::kRight); CHECK (p.msg == "Newest piece"); p.set (J::kLevel, false); CHECK (p.msg == "Newest piece" && e.linear.lane (0).notes[0].note == 70);
+}
+
 static void t_linear_curves()
 {
     std::printf ("Linear: AUTO, τα strips κουνούν την καμπύλη του επιλεγμένου block\n");
@@ -334,7 +346,7 @@ static void t_reports()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_loops(); t_rec(); t_clear_copy(); t_step(); t_shift(); t_keys(); t_linear(); t_linear_edit(); t_linear_mark(); t_linear_time(); t_linear_curves(); t_reports();
+    t_loops(); t_rec(); t_clear_copy(); t_step(); t_shift(); t_keys(); t_linear(); t_linear_edit(); t_linear_mark(); t_linear_time(); t_level(); t_linear_curves(); t_reports();
     std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }
