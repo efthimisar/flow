@@ -36,6 +36,7 @@ public:
         std::function<void (int, int, int)> fxMove;            // από, σε
         std::function<bool()> darkGet;                         // Light / Dark
         std::function<void (bool)> darkSet;
+        std::function<juce::String()> version;                 // View: στην πλήρη οθόνη δεν υπάρχει μπάρα τίτλου να το γράφει
         std::function<std::vector<OrbKnob>()> orbKnobs;        // 16 αναθέσεις του orb
         std::function<void (int)> orbAssign, orbClear;
         std::function<int()> orbLearnSlot;   // θέση που περιμένει παράμετρο, αλλιώς -1         // θέση 0..15
@@ -724,6 +725,7 @@ private:
         row (g, "Window size", "Free: drag the edges", w);
         const bool help = host.helpGet && host.helpGet();
         row (g, "Help", "Tips at the bottom of the window", offOn (help, [this, help] (int v) { if ((v != 0) != help && host.helpToggle) host.helpToggle(); }));
+        if (const String v = host.version ? host.version() : String(); v.isNotEmpty()) row (g, "Version", "Flow " + v, {});
     }
 
     // ---------- Smart master ----------

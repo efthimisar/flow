@@ -631,10 +631,10 @@ private:
 
     //==========================================================================
     // γεωμετρία παραθύρου: μία στήλη (κεφαλίδα, οθόνη loops, κουμπιά, πλήκτρα). Τα plugin ανοίγουν σε δικά τους παράθυρα.
-    static constexpr int topH = 14, botH = 14, gapPx = 8, sideM = 11, headerBarH = 34;
-    static constexpr int minLoopsH = 230, stripH = 72, keysH = 120, minContentW = 800, defaultLoopsH = 340;
+    static constexpr int topH = 5, botH = 14, gapPx = 8, sideM = 11, headerBarH = 28, headerGap = 5;   // στενό header: ο χώρος πάει στην οθόνη
+    static constexpr int minLoopsH = 230, stripH = 72, keysH = 120, minContentW = 800, defaultLoopsH = 358;
     static constexpr int minContentH() { return minLoopsH + gapPx + stripH + gapPx + keysH; }
-    static constexpr int chromeH() { return topH + headerBarH + gapPx + botH; }
+    static constexpr int chromeH() { return topH + headerBarH + headerGap + botH; }
     static constexpr int minWinW() { return minContentW + 2 * sideM; }
     static constexpr int minWinH() { return chromeH() + minContentH(); }
     static constexpr int defaultWinH() { return chromeH() + defaultLoopsH + gapPx + stripH + gapPx + keysH; }
@@ -648,7 +648,7 @@ private:
         keyboardView.roomy = loopsView.full; keyboardView.z = loopsView.full ? 0.9f : 1.0f;
         const int keysH = 10 + roundToInt (((float) (MainComponent::keysH - 10) + keyboardView.stripUnits() - 39.0f) * keysScale);
         const int contentH = jmax (minContentH(), H - chromeH());
-        const int y0 = topH + headerBarH + gapPx;
+        const int y0 = topH + headerBarH + headerGap;
 
         pluginBezel = { sideM, topH, cw, headerBarH };   // η κεφαλίδα
         loopsBezel  = { sideM, y0, cw, contentH - (stripH + keysH + 2 * gapPx) };
@@ -667,7 +667,7 @@ private:
         audioPanel.setBounds (loopsBezel.reduced (5));
         settingsScreen.setBounds (loopsBezel.reduced (5));
 
-        hobby::kBrandY = (float) pluginBezel.getY() + (float) headerH * 0.5f - 8.0f;
+        hobby::kBrandY = (float) pluginBezel.getY() + (float) headerBarH * 0.5f - 8.0f;
 
         // τρεις ομάδες: αριστερά 6 τετράγωνα (Block, VST, MIDI FX, FX, Audio in, Rec motion: όλα γίνονται και χωρίς S88). Στη μέση τα 4 στρογγυλά (στο κέντρο του ελεύθερου χώρου). Δεξιά μετρονόμος και ρυθμίσεις.
         const auto strip = stripBezel.reduced (5);
@@ -4913,6 +4913,7 @@ private:
         h.fxDelete = [this] (int t, int i) { if (t == chainMfx) removeMidiFx (selected); else if (t == chainVst) { if (isActive (selected)) removeBlock (selected); } else if (chainOk (t) && i < engine.numFx (t)) removeFxAt (t, i); };
         h.fxMove = [this] (int t, int from, int to) { moveFxTo (t, from, to); };
         h.darkGet = [] { return hobby::dark; };
+        h.version = [] { return JUCEApplication::getInstance() != nullptr ? JUCEApplication::getInstance()->getApplicationVersion() : String(); };
         h.darkSet = [this] (bool on) { setDark (on); };
         h.orbKnobs = [this]
         {
@@ -6347,7 +6348,6 @@ private:
     int midiPollTicks = 0, lastMidiCount = 0;
     uint32 lastMidiMs = 0;
     StringArray startupCrashed;
-    static constexpr int headerH = 34;
     int winW = 992, winH = 700, lastPrefW = 0, lastPrefH = 0;
     float editorScale = 1.0f;
     Rectangle<int> loopsBezel, pluginBezel, stripBezel, keysBezel;
@@ -6468,6 +6468,7 @@ public:
                 setConstrainer (nullptr);      // αλλιώς θα το έσπρωχνε κάτω από τη γραμμή μενού
                 safeTop = safeTopHere();
                 setUsingNativeTitleBar (false);
+                setTitleBarHeight (0);         // αλλιώς στο macOS το JUCE ζωγραφίζει δική του μπάρα (μπλε, με X και −) πάνω από το header
                 desk.setKioskModeComponent (this, true);
                 fillDisplay();
             }
@@ -6487,9 +6488,7 @@ public:
 
         BorderSize<int> getContentComponentBorder() const override
         {
-            auto b = DocumentWindow::getContentComponentBorder();
-            if (full) b.setTop (b.getTop() + safeTop);
-            return b;
+            return full ? BorderSize<int> (safeTop, 0, 0, 0) : DocumentWindow::getContentComponentBorder();   // στο macOS το JUCE κρατούσε και περίγραμμα 1 px γύρω γύρω
         }
         void paint (Graphics& g) override
         {

@@ -555,10 +555,7 @@ void ValueTile::paintButton (juce::Graphics& g, bool, bool isDown)
                                              juce::Colour (hobby::dark ? (isDown ? 0xff1c1917 : 0xff231f1d) : isDown ? 0xff24211f : 0xff2a2623), 0.0f, r.getBottom(), false));
     const float corner = round ? r.getWidth() * 0.5f : 9.0f;
     g.fillRoundedRectangle (r, corner);
-    g.setColour (juce::Colours::white.withAlpha (isDown ? 0.08f : 0.18f));
-    g.drawLine (r.getX() + (round ? 14.0f : 7.0f), r.getY() + 1.5f, r.getRight() - (round ? 14.0f : 7.0f), r.getY() + 1.5f, 1.0f);
-
-    if (hobby::dark) { g.setColour (juce::Colours::white.withAlpha (0.12f)); g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.0f); }
+    // χωρίς άσπρη γραμμή ή περίγραμμα: ο όγκος βγαίνει από τη διαβάθμιση και τη σκιά
 
     juce::Colour iconColour = hobby::kIconGrey;
     if (isOnOff) iconColour = index == 1 ? hobby::kOn : hobby::kOff;
