@@ -515,7 +515,11 @@ static void t_export()
     // κάτι που ηχεί μόνο του: 10 δλ μετά το τέλος, χαμηλώνοντας
     P->drone = true; CHECK (r.e.startExport() == S::Ok); finish(); CHECK (r.e.recorder.getExport() == X::Done && files() == 2); load();
     const double l2 = w.getNumSamples() / juce::jmax (1.0, rate); CHECK (std::abs (l2 - 14.0) < 0.1); if (l2 > 13.5) { CHECK (pk (12.5, 12.9) > 0.2f && pk (l2 - 0.02, l2) < 0.03f); }
-    P->drone = false; d.deleteRecursively();
+    P->drone = false;
+    // MP3: ίδιο κομμάτι
+    CHECK (r.e.startExport (RecorderEngine::Format::Mp3) == S::Ok); finish(); CHECK (r.e.recorder.getExport() == X::Done && files() == 3);
+    { const auto f = r.e.recorder.getExportFile(); CHECK (f.hasFileExtension ("mp3") && f.getSize() > 150000 && f.getSize() < 230000); }
+    d.deleteRecursively();
 }
 
 int main()

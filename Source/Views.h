@@ -886,9 +886,7 @@ public:
         // ενδείξεις εγγραφής: εμφανίζονται κάτω, στη λωρίδα, μόνο όσο γράφει κάτι
         const auto tapeState = engine.recorder.getState();
         const bool taping = tapeState == RecorderEngine::State::Recording;
-        String audioText = tapeState == RecorderEngine::State::Error ? String ("ERROR")
-                           : clockText (engine.recorder.getElapsedSeconds());
-        if (engine.recorder.isZipping()) audioText = "...";
+        String audioText = clockText (engine.recorder.getElapsedSeconds());
 
         // λωρίδες
         const auto list = activeBlocks (engine);
@@ -1021,7 +1019,7 @@ public:
         {
             const float sh = 22.0f, sy = (float) stripY;
             const float cx = (float) w * 0.5f;
-            const bool showRec = recording >= 0 || taping || engine.recorder.isZipping() || tapeState == RecorderEngine::State::Error;
+            const bool showRec = recording >= 0 || taping;
             hot.clear();
             tipZones.clear();
             const float titleW = 0.0f;   // ο τίτλος του block είναι πια πάνω από τα ποτενσιόμετρα
@@ -1109,7 +1107,7 @@ public:
                     g.drawText (t, Rectangle<float> (x0 + 14.0f, sy, 110.0f, sh), Justification::centredLeft, false);
                     x0 += 130.0f;
                 }
-                if (taping || engine.recorder.isZipping() || tapeState == RecorderEngine::State::Error)
+                if (taping)
                 {
                     g.setColour (hobby::kIconGrey);
                     g.drawText (audioText, Rectangle<float> (x0 + 14.0f, sy, 170.0f, sh), Justification::centredLeft, false);
@@ -1201,7 +1199,7 @@ public:
         if (orbWo == 0)
         {   // κάτω από ό,τι στοιβάζεται κάτω από τον orb (μπάρα Rec motion, ρολόι Rec Audio, «Rec motion»): ποτέ πάνω τους
             const float sc = homeGeom().s;
-            const bool tape = engine.recorder.getState() == RecorderEngine::State::Recording || engine.recorder.isZipping() || engine.recorder.getState() == RecorderEngine::State::Error;
+            const bool tape = engine.recorder.getState() == RecorderEngine::State::Recording;
             const float stack = (orbRec ? 28.0f + 18.0f : 0.0f) + (tape ? 18.0f : 0.0f);
             return Rectangle<float> (gm.cx - 60.0f, gm.cy + gm.R + 8.0f + jmax (58.0f, stack + 6.0f) * sc, 120.0f, 16.0f);
         }
@@ -1531,10 +1529,9 @@ public:
                 ty += 28.0f * s;
             }
             g.setFont (hobby::makeFont (typeface, 13.0f * s));
-            if (taping || engine.recorder.isZipping() || tapeState == RecorderEngine::State::Error)
+            if (taping)
             {
-                String t = tapeState == RecorderEngine::State::Error ? String ("ERROR") : clockText (engine.recorder.getElapsedSeconds());
-                if (engine.recorder.isZipping()) t = "...";
+                String t = clockText (engine.recorder.getElapsedSeconds());
                 g.setColour (hobby::kIconGrey);
                 g.drawText (t, Rectangle<float> (hg.ocx - 120.0f * s, ty, 240.0f * s, 18.0f * s), Justification::centred, false);
                 ty += 18.0f * s;

@@ -200,7 +200,7 @@ namespace flow
                 lo[b] = firstPlayNote; hi[b] = firstPlayNote;
                 holdMode[b] = 0; latchBits[(size_t) b * 2] = 0; latchBits[(size_t) b * 2 + 1] = 0; swBits[(size_t) b * 2] = 0; swBits[(size_t) b * 2 + 1] = 0; autoReadyOut[(size_t) b] = 0; autoPausedOut[(size_t) b] = 0;
                 liveSilent[b] = 1;
-                paintGroup[(size_t) b] = -1; paintSeq[(size_t) b] = 0;
+                
                 blockOff[b] = 0; chordMode[b] = 0; chordType[b] = 0; chordMinor[b] = 0; chordTonic[b] = -1; pcMaskOut[b] = 0; bassOut[b] = -1;
                 arpMode[b] = 0;
                 curveMode[b] = 0;
@@ -803,18 +803,6 @@ namespace flow
             return out;
         }
 
-        // μόνο τα μήκη της λούπας (για το flow_paint.json, χωρίς αντιγραφή νοτών)
-        bool getLoopLengths (int b, double& beats, std::vector<double>& layerBeats)
-        {
-            const juce::ScopedLock sl (lock);
-            auto& B = blocks[(size_t) b];
-            if (B.nLayers == 0 || B.loopBeats <= 0.0) return false;
-            beats = B.loopBeats;
-            layerBeats.clear();
-            for (int l = 0; l < B.nLayers; ++l) layerBeats.push_back (B.layerBeats[(size_t) l]);
-            return true;
-        }
-
         // loops: αποθήκευση / φόρτωση νοτών
         // αποτύπωμα όλων των λουπών: αλλάζει με κάθε αλλαγή στο περιεχόμενό τους (για την αυτόματη αποθήκευση, από το thread του UI)
         juce::uint64 loopsFingerprint()
@@ -1054,7 +1042,6 @@ namespace flow
         std::atomic<SceneData*> scenePend { nullptr };
         std::atomic<int> sceneDone { 0 };
         std::atomic<int> sceneIndexReq { 0 }, sceneIndexNow { 0 };   // Rec Audio: ποια σκηνή ζητήθηκε / ισχύει (το UI γράφει το πρώτο)
-        std::array<std::atomic<int>, numBlocks> paintGroup, paintSeq;   // flow_paint.json: ομάδα (-1 καμία) και sequencer (0 auto, 1 Flow, 2 plugin) ανά block
 
         bool sceneRequestSwap (SceneData* d)
         {
@@ -1755,7 +1742,7 @@ namespace flow
         juce::int64 exportQuiet = 0, exportCount = 0;
         bool exporting() const { return exportPhase.load() != expOff; }
         enum class ExportStart { Ok, NoPiece, Recording, SoundLoading, NoAudio, NoFolder };
-        ExportStart startExport()                    // message thread
+        ExportStart startExport (RecorderEngine::Format format = RecorderEngine::Format::Wav)                    // message thread
         {
             if (exporting() || recorder.getExport() == RecorderEngine::ExportState::Running) return ExportStart::Ok;
             const auto al = audioLoop.getState();
@@ -1763,7 +1750,7 @@ namespace flow
             if (! piece.ready()) return ExportStart::NoPiece;
             if (! linear.getSoundName().empty() && linear.getSound() == nullptr) return ExportStart::SoundLoading;
             if (numOutChannels.load() <= 0) return ExportStart::NoAudio;
-            if (! recorder.beginExport()) return ExportStart::NoFolder;
+            if (! recorder.beginExport (format)) return ExportStart::NoFolder;
             const juce::ScopedLock sl (lock);
             piece.stop(); piece.setCycle (-1.0, -1.0);
             seenTape = tapeCmd.load(); tapeTaps = 0;
@@ -1870,7 +1857,6 @@ namespace flow
             const juce::ScopedLock sl (lock);
             const int cap = juce::jmax (blockSize, 4096);
             masterBuf.setSize (2, cap);
-            stemBuf.setSize (2 * RecorderEngine::kStems, cap);
             metroBuf.setSize (1, cap);
             audioInBuf.setSize (2, cap);
             fxTmp.setSize (8, cap);
@@ -1912,7 +1898,6 @@ namespace flow
             }
             for (auto& p : masterFx) p->releaseResources();
             for (auto& p : inputFx) p->releaseResources();
-            recorder.release();
         }
 
         void audioDeviceIOCallbackWithContext (const float* const* inputChannelData, int numInputChannels, float* const* outputChannelData,
@@ -1973,7 +1958,6 @@ namespace flow
             if (masterBuf.getNumSamples() < numSamples)
             {
                 masterBuf.setSize (2, numSamples, false, false, true);
-                stemBuf.setSize (2 * RecorderEngine::kStems, numSamples, false, false, true);
                 metroBuf.setSize (1, numSamples, false, false, true);
             }
 
@@ -2015,8 +1999,6 @@ namespace flow
 
             masterBuf.clear (0, numSamples);
             masterBuf.clear (1, numSamples);
-            stemBuf.clear (0, numSamples);
-            uint32_t stemMask = 0;
 
             // ---- είσοδος ήχου (π.χ. iPad μέσω της κάρτας ήχου): ζεύγος εισόδου στο audioInBuf
             bool inReady = false;
@@ -2094,8 +2076,6 @@ namespace flow
                 B.scratch.clear();
                 juce::AudioBuffer<float> view (B.scratch.getArrayOfWritePointers(), B.scratch.getNumChannels(), numSamples);
                 const juce::int64 tb0 = juce::Time::getHighResolutionTicks();
-                recorder.setTempo (blkBps * sr * 60.0);
-                recorder.recordMidi (b, B.out);   // Rec Audio: τα MIDI του block μπαίνουν στο zip
                 for (const auto mm : B.out)      // Linear: τα ίδια, για να ξαναπαίζει το κομμάτι
                 {
                     const auto* d = mm.data; const int st = d[0] & 0xf0;
@@ -2141,9 +2121,6 @@ namespace flow
 
                 masterBuf.addFrom (0, 0, B.scratch, 0, 0, numSamples);
                 masterBuf.addFrom (1, 0, B.scratch, 1, 0, numSamples);
-                stemBuf.copyFrom (2 * b,     0, B.scratch, 0, 0, numSamples);
-                stemBuf.copyFrom (2 * b + 1, 0, B.scratch, 1, 0, numSamples);
-                stemMask |= (1u << b);
             }
 
             // ---- είσοδος ήχου: πρώτα τα δικά της FX, μετά στο master
@@ -2155,7 +2132,7 @@ namespace flow
                 masterBuf.addFrom (1, 0, audioInBuf, 1, 0, numSamples);
             }
 
-            // ---- master FX (δεν μπαίνουν στα stems)
+            // ---- master FX 
             for (auto& fx : masterFx)
                 processFx (*fx, masterBuf.getWritePointer (0), masterBuf.getWritePointer (1), numSamples);
 
@@ -2220,21 +2197,10 @@ namespace flow
                 metroPos = -1;
             }
 
-            {   // Rec Audio: αλλαγές κατάστασης (tempo, on/off, mute, stop, σκηνή) με θέση στο χρόνο
-                int offA[RecorderEngine::kStems] = {}, stopA[RecorderEngine::kStems] = {}, muteA[RecorderEngine::kStems] = {};
-                for (int b = 0; b < numBlocks; ++b)
-                {
-                    offA[b] = blockOff[(size_t) b].load() != 0 ? 1 : 0;
-                    stopA[b] = blocks[(size_t) b].stopped ? 1 : 0;
-                    muteA[b] = (int) (blocks[(size_t) b].muteMask & 3u);
-                }
-                recorder.trackState (blkBps * sr * 60.0, offA, stopA, muteA, sceneIndexNow.load());
-            }
             {
                 juce::AudioBuffer<float> mview (masterBuf.getArrayOfWritePointers(), 2, numSamples);
-                juce::AudioBuffer<float> sview (stemBuf.getArrayOfWritePointers(), 2 * RecorderEngine::kStems, numSamples);
                 if (exporting()) exportMeter (juce::jmax (masterBuf.getMagnitude (0, 0, numSamples), masterBuf.getMagnitude (1, 0, numSamples)), numSamples);
-                recorder.process (mview, sview, stemMask);
+                recorder.process (mview);
             }
 
             // ---- loops screen: μήκος άξονα
@@ -2597,7 +2563,7 @@ namespace flow
         std::array<std::vector<juce::MidiMessage>, numBlocks> inRaw;
         std::vector<Action> actions;
         juce::MidiBuffer midiIn, fxMidi;
-        juce::AudioBuffer<float> masterBuf, stemBuf, metroBuf, fxTmp, metroSample;
+        juce::AudioBuffer<float> masterBuf, metroBuf, fxTmp, metroSample;
         std::atomic<int> seqCounter { 0 };
         int64_t globalPos = 0;
         double beatPos = 0.0;

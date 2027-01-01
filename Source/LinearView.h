@@ -134,9 +134,9 @@ public:
         auto mmss = [] (int s) { return juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2); };
         const bool idle = ! rec && ! take.isOn() && take.length() > 0.0;
         g.setColour (rec ? white : juce::Colour (0xffe6e0d8)); g.setFont (hobby::makeFont (face, 21.0f * fs).boldened());
-        g.drawText (st == RecorderEngine::State::Error ? juce::String ("ERROR") : mmss (idle ? (int) (take.secondsTo (engine.piecePos.load()) + 1.0e-3) : sec),
+        g.drawText (mmss (idle ? (int) (take.secondsTo (engine.piecePos.load()) + 1.0e-3) : sec),
                     r.withTrimmedLeft (44.0f * q.kx), juce::Justification::centredLeft, false);
-        if (idle && st != RecorderEngine::State::Error)
+        if (idle)
         {
             g.setColour (dim); g.setFont (hobby::makeFont (face, 18.0f * fs));
             g.drawText ("/ " + mmss (sec), r.withTrimmedLeft (90.0f * q.kx), juce::Justification::centredLeft, false);

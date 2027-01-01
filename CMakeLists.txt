@@ -38,6 +38,13 @@ else()
     target_compile_definitions(FlowLink PUBLIC FLOW_LINK=0)
 endif()
 
+# MP3 για το export: μόνο ο κωδικοποιητής του LAME (LGPL)
+file(GLOB FLOW_LAME CONFIGURE_DEPENDS Source/ThirdParty/lame/*.c)
+add_library(FlowMp3 STATIC ${FLOW_LAME})
+target_compile_definitions(FlowMp3 PRIVATE HAVE_CONFIG_H=1)
+target_compile_options(FlowMp3 PRIVATE -O2 -w)
+target_include_directories(FlowMp3 PRIVATE Source/ThirdParty/lame)
+
 juce_add_gui_app(Flow
     PRODUCT_NAME "Flow"
     COMPANY_NAME "Prisma Audio"
@@ -69,6 +76,7 @@ target_compile_definitions(Flow PRIVATE
 target_link_libraries(Flow PRIVATE
     FlowResources
     FlowLink
+    FlowMp3
     juce::juce_audio_utils
     juce::juce_cryptography
     juce::juce_recommended_config_flags)
