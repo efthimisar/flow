@@ -406,7 +406,7 @@ namespace flow
         std::atomic<int> pedalMute { 0 }, pedalDel { 0 };       // πατήματα πεταλιού (mute / σβήσιμο): ο αριθμός πατημάτων = αριθμός block
         std::atomic<int> tapsMuteOut { 0 }, tapsDelOut { 0 };   // πατήματα που μετρήθηκαν τώρα (για την κεφαλίδα)
         std::atomic<int> tapMs { 500 };                         // αναμονή μετά το τελευταίο πάτημα
-        std::atomic<int> autoLoop { 0 };                        // ανίχνευση επανάληψης: 0 = Off, 1 = Auto (ρυθμός που επαναλαμβάνεται σε κάθε μέτρο), 2 = Phrase (φράση που παίζεις δύο φορές)
+        std::atomic<int> autoLoop { 0 };                        // ανίχνευση επανάληψης: 0 = Off, 1 = Auto (ρυθμός που επαναλαμβάνεται σε κάθε μέτρο)
         std::atomic<bool> tempoUserSet { false };               // το tempo το όρισες εσύ (κουτί, tap, Link, set): η ανίχνευση δεν το αλλάζει
         std::array<std::atomic<int>, numBlocks> autoPausedOut;   // 1 = η αυτόματη ανίχνευση του block είναι σε παύση (μετά από διαγραφή)
         std::array<std::atomic<int>, numBlocks> autoReadyOut;   // 1 = το block είναι έτοιμο για λούπα (για την κεφαλίδα)
@@ -2233,7 +2233,7 @@ namespace flow
         };
 
         struct HistEv { int64_t t; bool on; int note; int vel; };
-        struct AutoHit { double D = 0.0; int64_t tStart = 0; int bars = 0; bool adopt = false; double cycleT = 0.0, bps = 0.0; int m = 1; };
+        struct AutoHit { double D = 0.0; int64_t tStart = 0; };
 
         struct Block
         {
@@ -4239,182 +4239,24 @@ private:
                      + ", len=" + juce::String (len, 1) + " beats, ok=" + juce::String (ok ? 1 : 0));
         }
 
-        // Phrase: βρίσκει ότι η φράση που μόλις έπαιξες είναι ίδια με την προηγούμενη ίσου μήκους (1, 2, 3, 4, 6 ή 8 μέτρα στο tempo που ξέρει το Flow).
-        // Συγκρίνει χρόνους ΚΑΙ ύψη νοτών. Προϋπόθεση: μετρονόμος ή tempo που έχεις ορίσει.
-        int64_t phraseLogS = 0;
-        bool detectPhrase (Block& B, int64_t nowS, double sr, AutoHit& out)
-        {
-            const bool linkActive = linkWanted.load() && link.isEnabled();
-            const bool tempoKnown = tempoUserSet.load() || tempoAdopted || linkActive || metroOn.load();
-            const double D = 240.0 / juce::jlimit (40.0, 240.0, tempo.load());   // μήκος μέτρου σε δευτερόλεπτα (όταν το tempo είναι γνωστό)
-            const double bpb = (double) beatsPerBar;
-            const double now = (double) nowS / sr;
-            std::vector<double> tm; std::vector<int> nt;
-            for (const auto& e : B.hist)
-                if (e.on) { const double t = (double) e.t / sr; if (t >= now - 100.0) { tm.push_back (t); nt.push_back (e.note); } }
-            const size_t n = tm.size();
-            if (n < 6) return false;
-            const double tL = tm.back();
-            if (now - tL > 1.5) return false;   // δεν παίζεις πια
-
-            // Ο ίδιος κύκλος K νοτών (K ≥ 2) παίχτηκε 3 φορές στη σειρά: ίδια ύψη, παρόμοιος ρυθμός. Όσες νότες κι αν είναι, όποιο κι αν είναι το tempo.
-            for (size_t K = 2; K * 3 <= n && K <= 100; ++K)
-            {
-                const size_t a = n - K, b = n - 2 * K, c = n - 3 * K;
-                const double T = tm[a] - tm[b], T2 = tm[b] - tm[c];
-                if (T < 0.2 || T > 30.0) continue;
-                if (std::abs (T - T2) > std::max (0.12, 0.15 * T)) continue;
-                std::bitset<128> distinct;
-                for (size_t i = a; i < n; ++i) distinct.set ((size_t) nt[i]);
-                if (distinct.count() < 2) continue;
-                const double tolT = std::max (0.08, 0.1 * T);
-                size_t ok = 0;
-                for (size_t i = 0; i < K; ++i)
-                    if (nt[a + i] == nt[b + i] && nt[b + i] == nt[c + i]
-                        && std::abs ((tm[a + i] - tm[a]) - (tm[b + i] - tm[b])) <= tolT
-                        && std::abs ((tm[b + i] - tm[b]) - (tm[c + i] - tm[c])) <= tolT) ++ok;
-                if (K < 6 ? ok < K : (double) ok < 0.85 * (double) K) continue;
-
-                int bestM = 0, bestP = 0; double bestScore = 1e9, bps = 0.0, loopD = D; bool adopt = false;
-                if (tempoKnown)
-                {
-                    // m αντίγραφα του κύκλου γεμίζουν P μέτρα του υπάρχοντος tempo (με ελαφρύ τέντωμα ≤ 10%)
-                    for (int P : { 1, 2, 3, 4, 6, 8 })
-                        for (int m = 1; m <= 32; ++m)
-                        {
-                            const double err = std::abs ((double) m * T - (double) P * D) / ((double) P * D);
-                            if (err < bestScore - 0.005) { bestScore = err; bestM = m; bestP = P; }
-                        }
-                    if (bestScore <= 0.10) bps = (double) bestP * bpb / ((double) bestM * T);
-                    else
-                    {
-                        // ο κύκλος δεν ταιριάζει σε μέτρα: χωράει στο μικρότερο μήκος 1, 2, 3, 4, 6, 8 μέτρων και συμπληρώνεται με παύση
-                        bestM = 0;
-                        for (int P : { 1, 2, 3, 4, 6, 8 })
-                            if ((double) P * D >= T - 0.2 * D) { bestM = 1; bestP = P; break; }
-                        if (bestM == 0) continue;
-                        bps = bpb / D;
-                    }
-                }
-                else
-                {
-                    // δεν υπάρχει tempo: το κόβουμε από τον κύκλο· m αντίγραφα = P μέτρα με tempo 60–150 (πιο κοντά στα 100)
-                    for (int P : { 1, 2, 3, 4, 6, 8 })
-                        for (int m = 1; m <= 32; ++m)
-                        {
-                            const double bpm = 60.0 * bpb * (double) P / ((double) m * T);
-                            if (bpm < 60.0 || bpm > 150.0) continue;
-                            const double sc = 0.5 * std::abs (std::log (bpm / 100.0)) + 0.03 * (double) P + 0.005 * (double) m;   // προτιμά μικρές λούπες
-                            if (sc < bestScore) { bestScore = sc; bestM = m; bestP = P; }
-                        }
-                    if (bestM == 0) continue;
-                    loopD = (double) bestM * T / (double) bestP;
-                    bps = bpb / loopD;
-                    adopt = true;
-                }
-                out.D = loopD; out.tStart = (int64_t) (tm[a] * sr); out.bars = bestP; out.adopt = adopt;
-                out.cycleT = T; out.m = bestM; out.bps = bps;
-                return true;
-            }
-            if (nowS - phraseLogS > (int64_t) (3.0 * sr))
-            {
-                phraseLogS = nowS;
-                flowLog ("phrase: no 3x repeat yet, notes=" + juce::String ((int) n) + ", tempo " + (tempoKnown ? juce::String ("known, bar=") + juce::String (D, 2) + " s" : juce::String ("free")));
-            }
-            return false;
-        }
-
-        void commitPhrase (Block& B, int b, const AutoHit& hit, int64_t nowS, double sr, double beatAtNow)
-        {
-            double clockBps = blkBps;
-            if (hit.adopt)
-            {
-                const double bpm = juce::jlimit (40.0, 240.0, 60.0 * (double) beatsPerBar / hit.D);
-                tempo = bpm;
-                tempoAdopted = true;
-                ++changeCount;
-                clockBps = bpm / (60.0 * sr);
-            }
-            auto beatRaw = [&] (int64_t t) { return beatAtNow - (double) (nowS - t) * clockBps; };
-            double adoptShift = 0.0;
-            if (hit.adopt)
-            {
-                const double bs = beatRaw (hit.tStart);
-                adoptShift = std::round (bs / (double) beatsPerBar) * (double) beatsPerBar - bs;   // το ρολόι ευθυγραμμίζεται στο πρώτο σου πλήκτρο
-                pendingBeatShift += adoptShift;
-            }
-            const double len = (double) hit.bars * (double) beatsPerBar;
-            const double T = hit.cycleT;
-            const double tS = (double) hit.tStart / sr;
-            const double edge = 0.05;
-            const double A = hit.adopt ? beatRaw (hit.tStart) + adoptShift : snapAnchor (B, beatRaw (hit.tStart));
-
-            // ο τελευταίος κύκλος, αντιγραμμένος m φορές
-            struct CE { double rel; bool on; int note, vel; };
-            std::vector<CE> cyc;
-            std::bitset<128> open;
-            for (const auto& e : B.hist)
-            {
-                const double rel = (double) e.t / sr - tS;
-                if (e.on)
-                {
-                    if (rel < -edge || rel >= T - edge) continue;
-                    cyc.push_back ({ rel, true, e.note, e.vel });
-                    open.set ((size_t) e.note);
-                }
-                else if (open[(size_t) e.note] && rel <= T)
-                {
-                    cyc.push_back ({ rel, false, e.note, 0 });
-                    open.reset ((size_t) e.note);
-                }
-            }
-            B.rec.clear();
-            B.recOpen.reset();
-            for (int cp = 0; cp < hit.m; ++cp)
-            {
-                for (const auto& e : cyc)
-                    B.rec.push_back ({ A + ((double) cp * T + e.rel) * hit.bps, e.on, e.note, e.vel });
-                for (int n = 0; n < 128; ++n)
-                    if (open[(size_t) n]) B.rec.push_back ({ A + ((double) (cp + 1) * T) * hit.bps - 1.0e-4, false, n, 0 });
-            }
-            B.recStart = A;
-
-            const int sq = snapQ.load();
-            forceGridBeats = sq == 1 ? 0.5 : 0.25;
-            const bool ok = commitLayer (B, A + len, len);
-            forceGridBeats = 0.0;
-
-            offAll (B, b, 0);
-            B.hist.clear();
-            B.autoReady = false;
-            autoReadyOut[(size_t) b] = 0;
-            if (ok) { B.loopState = loopPlay; holdOffAfterLoop (B); }
-            else stopLoop (B);
-            flowLog ("phrase loop: block " + juce::String (b + 1) + ", cycle " + juce::String (T, 2) + " s x" + juce::String (hit.m) + " = " + juce::String (hit.bars) + " bars"
-                     + (hit.adopt ? ", tempo adopted " + juce::String (60.0 * (double) beatsPerBar / hit.D, 1) : juce::String (", tempo kept")) + ", start beat " + juce::String (A, 2) + ", ok=" + juce::String (ok ? 1 : 0));
-        }
-
         void autoLoopStep (Block& B, int b, int64_t nowS, double sr, double beatAtNow)
         {
             if (nowS - B.lastDetect < (int64_t) (0.1 * sr)) return;
             B.lastDetect = nowS;
 
-            const int64_t oldest = nowS - (int64_t) ((autoLoop.load() == 2 ? 110.0 : 25.0) * sr);
+            const int64_t oldest = nowS - (int64_t) (25.0 * sr);
             size_t cut = 0;
             while (cut < B.hist.size() && B.hist[cut].t < oldest) ++cut;
             if (cut > 0) B.hist.erase (B.hist.begin(), B.hist.begin() + (long) cut);
 
             AutoHit hit;
-            const bool phrase = autoLoop.load() == 2;
-            const bool found = phrase ? detectPhrase (B, nowS, sr, hit) : detectLoop (B, nowS, sr, hit);
+            const bool found = detectLoop (B, nowS, sr, hit);
             B.autoReady = found;
             autoReadyOut[(size_t) b] = found ? 1 : 0;
             if (found)
             {
                 B.autoHit = hit;
-                if (phrase) commitPhrase (B, b, hit, nowS, sr, beatAtNow);
-                else if (autoLoop.load() == 1)
-                    commitAuto (B, b, hit, nowS, sr, beatAtNow);
+                commitAuto (B, b, hit, nowS, sr, beatAtNow);
             }
         }
 

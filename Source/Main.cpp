@@ -5256,7 +5256,7 @@ private:
         engine.snapQ = jlimit (0, 2, root.getIntAttribute ("snapQ", 2));
         engine.tapMs = jlimit (300, 1500, root.getIntAttribute ("tapMs", 500));
         engine.recorder.setAuto (root.getIntAttribute ("recAuto", 0) != 0);
-        engine.autoLoop = jlimit (0, 2, root.getIntAttribute ("autoLoop", 0));   // 2 (On Rec, παλιό) → 1
+        engine.autoLoop = root.getIntAttribute ("autoLoop", 0) == 1 ? 1 : 0;   // 2 (Phrase, παλιό) → Off
         // το tempo του set ισχύει: δεν το αλλάζει η αυτόματη ανίχνευση και το Link παίρνει το tempo του set
         {
             const bool manual = root.getIntAttribute ("tempoManual", 1) != 0 || std::abs (engine.tempo.load() - 110.0) > 0.01;
