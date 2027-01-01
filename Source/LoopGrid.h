@@ -161,6 +161,13 @@ private:
 
         if (rec || (x.pend && x.pendRec))
         {
+            if (! rec && engine.countLeft (x.b) > beatsPerBar)   // σιωπηλή αναμονή: κόκκινο περίγραμμα και κύκλος, ακίνητα. Το 4-3-2-1 αρχίζει με το μέτρο
+            {
+                fill (base); number (hobby::kRed);
+                g.setColour (hobby::kRed); g.drawRoundedRectangle (t.reduced (1.5f), cr, 2.5f * q.s);
+                const float rad = 8.0f * fs; g.drawEllipse (t.getCentreX() - rad, t.getCentreY() - rad, 2.0f * rad, 2.0f * rad, 2.5f * fs);
+                return;
+            }
             const bool lit = rec ? engine.recClosing[ub].load() == 0 || x.blink : engine.countBlink (x.b);   // περιμένει: αναβοσβήνει στο beat · γράφει: σταθερό κόκκινο · κλείνει: αναβοσβήνει ως το τέλος του μέτρου
             fill (lit ? hobby::kRed : base);
             number (lit ? white : hobby::kRed);

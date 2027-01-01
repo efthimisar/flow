@@ -1114,10 +1114,10 @@ namespace flow
         bool countBlink (int b) const
         {
             const double at = startAtOut[(size_t) b].load(), left = at - heardBeatOut.load();
-            return at < 0.0 || std::ceil (left) - left < 0.5;
+            return at < 0.0 || (left <= (double) beatsPerBar + 1.0e-6 && std::ceil (left) - left < 0.5);
         }
 
-        // αντίστροφη μέτρηση 4-3-2-1 ως την αρχή της εγγραφής, 0 = δεν περιμένει
+        // αντίστροφη μέτρηση 4-3-2-1 ως την αρχή της εγγραφής, 0 = δεν περιμένει, πάνω από 4 = περιμένει σιωπηλά το μέτρο όπου θα αρχίσει το μέτρημα
         int countLeft (int b) const
         {
             const double at = startAtOut[(size_t) b].load();
@@ -1321,6 +1321,21 @@ namespace flow
             ++recFull;
         }
 
+        // πότε θα αρχίσει η εγγραφή που περιμένει. Αποφασίζεται στο πάτημα και μένει, εκτός αν άλλαξε το μέτρο όσων ακούγονται
+        double countTarget (double now, double beat0, bool grid, double line)
+        {
+            const double bar = (double) beatsPerBar;
+            const double off = (now - line) / bar;
+            if (now >= beat0 - 1.0e-6 && now <= beat0 + 2.0 * bar + 1.0e-6 && (! grid || std::abs (off - std::round (off)) < 1.0e-6)) return now;
+            if (! grid) return beat0 + bar;
+            if (clickOn.load() == 0) return line;                                                     // χωρίς μετρονόμο: στο επόμενο μέτρο
+            for (const auto& o : blocks) if (o.plugin != nullptr && o.loopState == loopRec) return line;   // το κλικ ακούγεται ήδη, από τη λούπα που γράφει
+            const double late = beat0 - (line - bar);
+            if (late > 0.2 || late < 1.0e-6) return line + bar;
+            clickLate = true;                                                                         // πάτησε μια ιδέα μετά την αρχή του μέτρου: αυτό είναι το 1, ακούγεται αμέσως
+            return line;
+        }
+
         // στην αρχή κάθε buffer: ποια πλακίδια μπαίνουν τώρα. Όταν δεν ακούγεται τίποτα, δεν υπάρχει μέτρο να περιμένει κανείς: μπαίνουν αμέσως
         void rowsProcess (double beat0, double beat1)
         {
@@ -1334,11 +1349,11 @@ namespace flow
                 if (r < 0) { startAtOut[ub] = -1.0; startFromOut[ub] = -1.0; B.countAt = -1.0; continue; }
                 if (B.plugin == nullptr) { rowPend[ub] = -1; rowPendRec[ub] = 0; continue; }
                 const bool rec = rowPendRec[ub].load() != 0;
-                // Η εγγραφή περιμένει το επόμενο μέτρο όσων ακούγονται (λούπες, μετρονόμος, Link). Όταν δεν ακούγεται τίποτα, μετρά ένα ολόκληρο μέτρο από το πάτημα
+                // Το μέτρημα πριν από την εγγραφή είναι πάντα ένα ολόκληρο μέτρο, από το 1. Δεν ακούγεται τίποτα: αρχίζει με το πάτημα. Ακούγονται λούπες, μετρονόμος ή Link:
+                // σιωπή ως το επόμενο μέτρο τους, εκεί αρχίζει το μέτρημα, και γράφει στο μεθεπόμενο (βλ. countTarget)
                 const bool grid = playing || (rec && (metroOn.load() || (linkWanted.load() && link.isEnabled())));
-                if (! rec || grid) B.countAt = -1.0;
-                else if (B.countAt < beat0) B.countAt = beat0 + (double) beatsPerBar;
-                const double wait = grid ? line : B.countAt;
+                B.countAt = rec ? countTarget (B.countAt, beat0, grid, line) : -1.0;
+                const double wait = rec ? B.countAt : line;
                 const double at = grid || rec ? std::max (wait, beat0) : beat0;
                 startAtOut[ub] = rec ? wait : -1.0; startFromOut[ub] = rec ? wait - (double) beatsPerBar : -1.0;
                 if (at >= beat1) continue;
@@ -2365,15 +2380,17 @@ namespace flow
                 bool click = true;
                 if (piece.playing && (metroOn.load() || (piece.punchBlock() >= 0 && piece.from() < 0.0)))   // Linear: με τα μέτρα και το tempo του κομματιού
                     renderMetronome (numSamples, piece.from() - pieceBarOff, piece.from() + numSamples * piece.beatsPerSample() - pieceBarOff, true);
-                else if (const double a = piece.playing ? -1.0 : clickAnchor(); a >= 0.0)   // λούπα που περιμένει ή γράφει: κλικ σε κάθε beat
+                else if (const double a = piece.playing ? -1.0 : clickAnchor (beat1); a >= 0.0)   // λούπα που περιμένει ή γράφει: κλικ σε κάθε beat
                 {
                     sawClick = 1;
+                    if (clickLate) { metroPos = 0; metroAccent = true; }
                     renderMetronome (numSamples, blkBeat0 - a, beat1 - a, false, true);
                 }
                 else if (metroOn.load() && ! piece.playing) renderMetronome (numSamples, blkBeat0, beat1);
                 else if (clickTest) renderMetronome (numSamples, 0.0, 0.0);   // μόνο το δείγμα που διάλεξε
                 else { click = false; metroPos = -1; }
                 if (metroPos < 0) clickTest = false;
+                clickLate = false;
 
                 const int pc = phonesCh.load();
                 if (pc >= 2 && pc < numOutputChannels && (click || phonesMusic.load() != 0))
@@ -2964,7 +2981,7 @@ namespace flow
         // metronome
         int metroPos = -1;
         std::array<std::vector<float>, 2> clickWave;   // απλό · τονισμένο
-        bool clickTest = false;
+        bool clickTest = false, clickLate = false;
         float phonesEnv = 1.0f;
         juce::BigInteger activeOuts;
         void findPhones()   // η κάρτα δίνει μόνο τα ενεργά κανάλια, στη σειρά
@@ -2974,12 +2991,13 @@ namespace flow
             if (first > 0 && activeOuts[first]) { at = 0; for (int i = 0; i < first; ++i) at += activeOuts[i] ? 1 : 0; }
             phonesCh = at >= 2 ? at : -1;
         }
-        // από ποιο beat μετρά το κλικ: η λούπα που γράφει, αλλιώς αυτή που περιμένει να γράψει (-1 = καμία)
-        double clickAnchor() const
+        // από ποιο beat μετρά το κλικ: η λούπα που γράφει, αλλιώς αυτή που περιμένει να γράψει, από ένα μέτρο πριν (-1 = καμία)
+        double clickAnchor (double beat1) const
         {
             if (clickOn.load() == 0) return -1.0;
             for (const auto& B : blocks) if (B.plugin != nullptr && B.loopState == loopRec) return B.recStart;
-            for (int b = 0; b < numBlocks; ++b) if (rowPend[(size_t) b].load() >= 0 && rowPendRec[(size_t) b].load() != 0 && startAtOut[(size_t) b].load() >= 0.0) return startAtOut[(size_t) b].load();
+            for (int b = 0; b < numBlocks; ++b)
+                if (const double at = startAtOut[(size_t) b].load(); rowPend[(size_t) b].load() >= 0 && rowPendRec[(size_t) b].load() != 0 && at >= 0.0 && at - (double) beatsPerBar < beat1) return at;
             return -1.0;
         }
         bool metroAccent = false;
@@ -3105,6 +3123,7 @@ namespace flow
             for (double k = std::ceil (beat0 - 1.0e-9); k < beat1 - 1.0e-9 && starts < 8; k += 1.0)
             {
                 if (k < 0.0 && ! bars && ! count) continue;
+                if (count && k < -cyc - 1.0e-6) continue;   // πριν από το 1 του μετρήματος: σιωπή
                 double pc = std::fmod (k - cycAnc, cyc);
                 if (pc < 0.0) pc += cyc;
                 const bool strong = pc < 1.0e-6 || pc > cyc - 1.0e-6;

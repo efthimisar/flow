@@ -566,7 +566,7 @@ static void t_follow_recorded()
 {
     std::printf ("Follow: μπάσο γραμμένο πάνω στις συγχορδίες δεν μετακινείται δεύτερη φορά\n");
     const auto twoChords = chord (0, 3.9, { 57, 60, 64 }) + chord (4, 3.9, { 55, 59, 62 });
-    FollowRig r (false); r.e.snapQ = 2;
+    FollowRig r (false); r.e.snapQ = 2; r.e.clickOn = 0;
     r.loop (3, 8, twoChords);
     r.e.metroOn = false;
     r.upTo (5); r.e.pressRec (0); r.upTo (8.0);             // Rec MIDI loop, από το επόμενο μέτρο
@@ -590,7 +590,7 @@ static void t_follow_recorded()
 static void t_follow_live_play()
 {
     std::printf ("Follow: ό,τι παίζεις στο μπάσο ακούγεται και γράφεται το ίδιο\n");
-    FollowRig r (false); r.e.snapQ = 2;
+    FollowRig r (false); r.e.snapQ = 2; r.e.clickOn = 0;
     r.loop (3, 4, chord (0, 3.9, { 57, 60, 64 }));
     r.upTo (1); r.e.setFollow (1);
     r.loop (3, 8, chord (0, 3.9, { 57, 60, 64 }) + chord (4, 3.9, { 55, 59, 62 }));

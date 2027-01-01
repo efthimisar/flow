@@ -76,7 +76,7 @@ static void note (Rig& r, int n, double at, double len = 0.3) { to (r, at); r.on
 static void t_record_pad()
 {
     std::printf ("άδεια θέση: ένα πάτημα, αναβοσβήνει, μετρά ένα μέτρο, γράφει. Δεύτερο πάτημα κλείνει στο μέτρο και παίζει\n");
-    Rig r; r.add (0, 36, 59); r.add (1, 60, 83);
+    Rig r; r.e.clickOn = 0; r.add (0, 36, 59); r.add (1, 60, 83);
     to (r, 1.3); const double p = now (r);
     r.e.pressTile (0, 3); r.step (1);
     CHECK (r.e.loopStateOut[0].load() == loopOff && r.e.rowPendRec[0].load() == 1 && std::abs (r.e.startAtOut[0].load() - (p + 4.0)) < 0.02);
@@ -181,9 +181,10 @@ static void t_tile_notes()
 
 static void t_rec_waits()
 {
+    // σβηστός μετρονόμος: γράφει στο αμέσως επόμενο μέτρο. Το ολόκληρο μέτρημα ελέγχεται στο t_click
     std::printf ("Rec MIDI loop: περιμένει το μέτρο άλλης στήλης, πάει στην επόμενη άδεια, ποτέ πάνω σε λούπα\n");
     {
-        Rig r; r.add (0, 36, 59); r.add (1, 60, 83); r.e.setSlot (0, 1, mk (40, 4));
+        Rig r; r.e.clickOn = 0; r.add (0, 36, 59); r.add (1, 60, 83); r.e.setSlot (0, 1, mk (40, 4));
         to (r, 1.3); r.e.pressTile (0, 1); r.step (2); const double a = r.e.blocks[0].loopAnchor;
         r.on (70); r.off (70);
         to (r, a + 1.0); r.e.pressRec (true); r.step (2);
@@ -201,13 +202,13 @@ static void t_rec_waits()
         r.e.pressUndo (1); to (r, now (r) + 1.5); CHECK (r.e.loopStateOut[1].load() == loopOff && r.e.tileHasLoop (1, 0));
     }
     {   // μετρονόμος, τίποτα δεν παίζει
-        Rig r; r.add (0, 36, 59); r.e.metroOn = true; to (r, 5.3); r.e.pressRec (true); to (r, 7.9); CHECK (r.e.loopStateOut[0].load() == loopOff);
+        Rig r; r.e.clickOn = 0; r.add (0, 36, 59); r.e.metroOn = true; to (r, 5.3); r.e.pressRec (true); to (r, 7.9); CHECK (r.e.loopStateOut[0].load() == loopOff);
         to (r, 8.1); CHECK (r.e.loopStateOut[0].load() == loopRec && std::abs (r.e.blocks[0].recStart - 8.0) < 1e-9);
         note (r, 40, 9.0); CHECK (std::abs (r.e.blocks[0].recStart - 8.0) < 1e-9);          // η παύση στην αρχή μένει
         r.e.pressRec (true); to (r, 12.1); CHECK (r.e.loopStateOut[0].load() == loopPlay && r.e.blocks[0].loopAnchor == 8.0 && std::abs (r.e.blocks[0].layerEv[0][0].phase - 1.0) < 0.05);
     }
     {   // γεμάτη στήλη: δεν γράφει τίποτα, το λέει. Μόνο από πάνω άδεια: πάει εκεί
-        Rig r; r.add (0, 36, 59); for (int i = 1; i < numRows; ++i) r.e.setSlot (0, i, mk (40, 4));
+        Rig r; r.e.clickOn = 0; r.add (0, 36, 59); for (int i = 1; i < numRows; ++i) r.e.setSlot (0, i, mk (40, 4));
         r.e.pressTile (0, 7); r.step (2); CHECK (row (r, 0) == 7);
         const double a = r.e.blocks[0].loopAnchor;
         r.e.pressRec (true); to (r, a + 4.1); CHECK (row (r, 0) == 0 && r.e.loopStateOut[0].load() == loopRec);
@@ -217,7 +218,7 @@ static void t_rec_waits()
         for (int i = 0; i < numRows; ++i) CHECK (r.e.tileHasLoop (0, i));
     }
     {   // παλιό σετ με στρώσεις: παίζει όπως πριν, το Rec δεν προσθέτει άλλη
-        Rig r; r.add (0, 36, 59); auto x = mk (40, 4); x.nLayers = 2; x.layers[1] = mk (45, 8).layers[0]; x.lbeats[1] = 8; x.beats = 8; r.e.setSlot (0, 1, x);
+        Rig r; r.e.clickOn = 0; r.add (0, 36, 59); auto x = mk (40, 4); x.nLayers = 2; x.layers[1] = mk (45, 8).layers[0]; x.lbeats[1] = 8; x.beats = 8; r.e.setSlot (0, 1, x);
         r.e.pressTile (0, 1); r.step (2); const double a = r.e.blocks[0].loopAnchor; to (r, a + 7.9);
         CHECK (r.fk[0]->ons (40) == 8 && r.fk[0]->ons (45) == 8 && r.e.loopLayersOut[0].load() == 2);
         r.e.pressRec (true); to (r, a + 8.1); CHECK (row (r, 0) == 2 && r.e.loopStateOut[0].load() == loopRec);
@@ -305,7 +306,7 @@ static void t_xml()
 struct Dev4 : public FakeDev { juce::BigInteger on; juce::BigInteger getActiveOutputChannels() const override { return on; } };
 struct Ears
 {
-    Rig& r; int nch; float ch[6][256]; std::vector<double> hits; float spk = 0.0f, phones = 0.0f, diff = 0.0f; double lastLoud = -1.0;
+    Rig& r; int nch; float ch[6][256]; std::vector<double> hits; std::vector<float> loud; float spk = 0.0f, phones = 0.0f, diff = 0.0f; double lastLoud = -1.0;
     Ears (Rig& x, int n = 4) : r (x), nch (n) {}
     void step()
     {
@@ -318,7 +319,7 @@ struct Ears
             if (nch < 4) continue;
             const float v = std::abs (ch[2][i]); phones = std::max (phones, v); diff = std::max (diff, std::abs (ch[2][i] - ch[3][i]));
             const double at = b0 + i * 2.0 / 48000.0;
-            if (v > 0.002f) { if (at - lastLoud > 0.2) hits.push_back (at); lastLoud = at; }
+            if (v > 0.002f) { if (at - lastLoud > 0.2) { hits.push_back (at); if (hits.size() == 1) loud.clear(); loud.push_back (0.0f); } lastLoud = at; if (! loud.empty()) loud.back() = std::max (loud.back(), v); }
         }
     }
     void to (double beat) { while (now (r) < beat) step(); }
@@ -336,14 +337,33 @@ static void t_click()
     CHECK (q.hits.size() == 12);   // 4 πριν, 8 όσο γράφει, κανένα μετά
     for (size_t i = 0; i < q.hits.size(); ++i) CHECK (std::abs (q.hits[i] - (st - 4.0 + (double) i)) < 0.03);
     CHECK (q.spk == 0.0f && q.diff == 0.0f && q.phones > 0.05f && q.phones <= 0.971f);
-    // ενώ παίζει ήδη λούπα: κλικ στην αναμονή και στην εγγραφή της δεύτερης
-    q.hits.clear(); q.to (st + 12.5); r.e.pressTile (1, 0); q.to (st + 16.2); CHECK (r.e.loopStateOut[1].load() == loopRec);
-    q.to (st + 17.2); r.on (70); r.off (70); q.to (st + 18.5); r.e.pressTile (1, 0); q.to (st + 22.0); CHECK (r.e.loopStateOut[1].load() == loopPlay && q.hits.size() == 7 && std::abs (q.hits[0] - (st + 13.0)) < 0.03);
+    // ενώ παίζει ήδη λούπα: σιωπή ως το μέτρο, ολόκληρο μέτρημα από το 1, και γράφει στο επόμενο. Από pad και από πετάλι, όπου κι αν πατηθεί
+    double at = st + 12.0;
+    for (double press : { 0.5, 1.9, 2.6, 3.95, 0.1 })
+        for (int pedal = 0; pedal < 2; ++pedal)
+        {
+            r.e.selectedBlock = 1; q.to (at + press); q.hits.clear(); q.step();
+            if (pedal) r.e.pressRec (true); else { int row = 0; while (r.e.tileHasLoop (1, row)) ++row; r.e.pressTile (1, row); }
+            const double one = press <= 0.2 ? at : at + 4.0;   // μια ιδέα μετά την αρχή του μέτρου: αυτό το μέτρο μετρά
+            q.step(); q.step();
+            if (one > at) { CHECK (r.e.countLeft (1) > 4 && ! r.e.countBlink (1)); q.to (one - 0.02); CHECK (q.hits.empty()); }
+            q.to (one + 0.3); CHECK (r.e.countLeft (1) == 4);
+            q.to (one + 4.1); CHECK (r.e.loopStateOut[1].load() == loopRec && std::abs (r.e.blocks[1].recStart - (one + 4.0)) < 1e-6);
+            CHECK (q.hits.size() == 5); for (size_t i = 0; i < q.hits.size(); ++i) CHECK (std::abs (q.hits[i] - (one + (double) i)) < (i == 0 && press <= 0.2 ? 0.15 : 0.03));
+            CHECK (q.loud.size() == 5 && q.loud[0] > 1.3f * q.loud[1] && q.loud[4] > 1.3f * q.loud[3] && q.loud[2] < 1.1f * q.loud[1]);   // τικ τακ τακ τακ, τικ
+            q.to (one + 5.2); r.on (70); r.off (70); q.to (one + 6.5); if (pedal) r.e.pressRec (true); else r.e.pressTile (1, row (r, 1));
+            q.to (one + 8.5); CHECK (r.e.loopStateOut[1].load() == loopPlay && std::abs (r.e.blocks[1].loopBeats - 4.0) < 1e-9);
+            at = one + 12.0; if (r.e.tileHasLoop (1, 6)) { for (int k = 0; k < numRows; ++k) r.e.clearTile (1, k); }
+        }
+    // σβηστός μετρονόμος: γράφει στο αμέσως επόμενο μέτρο. Όσο γράφει άλλη λούπα το κλικ ακούγεται ήδη: επίσης στο επόμενο
+    q.to (at + 1.5); r.e.clickOn = 0; r.e.pressTile (0, 5); q.to (at + 4.1); CHECK (r.e.loopStateOut[0].load() == loopRec); r.e.clickOn = 1;
+    q.to (at + 5.5); { int row = 0; while (r.e.tileHasLoop (1, row)) ++row; r.e.pressTile (1, row); } q.to (at + 8.1); CHECK (r.e.loopStateOut[1].load() == loopRec);
+    q.to (at + 9.0); r.on (40); r.off (40); r.on (70); r.off (70); r.e.pressTile (0, row (r, 0)); r.e.pressTile (1, row (r, 1)); q.to (at + 12.3); CHECK (r.e.loopStateOut[0].load() == loopPlay && r.e.loopStateOut[1].load() == loopPlay);
     // ακύρωση: σταματά
-    q.hits.clear(); r.e.pressTile (0, 3); q.step(); r.e.pressTile (0, 3); q.to (st + 30.0); CHECK (q.hits.size() <= 1);
+    q.hits.clear(); r.e.pressTile (0, 3); q.step(); r.e.pressTile (0, 3); q.to (now (r) + 9.0); CHECK (q.hits.size() <= 1);
 
     std::printf ("ακουστικά: σωστό ζεύγος, ποτέ στα ηχεία, και όταν η κάρτα δεν το έχει\n");
-    r.e.clickOn = 0; q.hits.clear(); const double off = now (r); r.e.pressTile (0, 3); q.to (off + 6.0); CHECK (q.hits.empty() && r.e.loopStateOut[0].load() == loopRec); r.e.clickOn = 1;
+    r.e.clickOn = 0; q.hits.clear(); const double off = now (r); r.e.pressTile (0, 3); q.to (off + 8.5); CHECK (q.hits.empty() && r.e.loopStateOut[0].load() == loopRec); r.e.clickOn = 1;
     r.e.setPhonesPair (2); CHECK (! r.e.phonesReady());
     d.on.clear(); d.on.setRange (0, 2, true); d.on.setRange (4, 2, true); r.e.audioDeviceAboutToStart (&d); CHECK (r.e.phonesCh.load() == 2 && r.e.phonesReady());
     d.on.clear(); d.on.setRange (2, 2, true); r.e.setPhonesPair (1); r.e.audioDeviceAboutToStart (&d); CHECK (r.e.phonesCh.load() == -1);   // μόνο το 3-4 ανοιχτό: εκεί βγαίνει ο κύριος ήχος

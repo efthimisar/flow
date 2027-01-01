@@ -538,7 +538,7 @@ private:
         const bool live = engine.liveRow[ub].load() == r, pend = engine.rowPend[ub].load() == r;
         const int st = engine.loopStateOut[ub].load();
         if (live && st == loopRec) return engine.recClosing[ub].load() == 0 || blink() ? red : redDim;   // σταθερό όσο γράφει, αναβοσβήνει όσο κλείνει
-        if (pend && engine.rowPendRec[ub].load() != 0) return engine.countBlink (b) ? red : off;   // θα γράψει από το μέτρο
+        if (pend && engine.rowPendRec[ub].load() != 0) return engine.countLeft (b) > beatsPerBar ? redDim : engine.countBlink (b) ? red : off;   // σιωπηλή αναμονή: χαμηλό κόκκινο, σταθερό · μέτρημα: αναβοσβήνει σε κάθε beat
         if (! engine.tileHasLoop (b, r)) return off;
         const uint8_t col = colour (hueOf (b), 0);   // σταματημένη: το χρώμα του block χαμηλά
         if (dupBlock == b && dupRow == r) return blink() ? white : col;

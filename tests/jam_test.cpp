@@ -78,6 +78,12 @@ static void t_rec()
     CHECK (p.r.e.liveRow[0].load() == 3 && p.r.e.loopStateOut[0].load() == loopRec && p.led (3, 0) == J::red && p.j.keys[29] == 14);
     p.draw (10250); CHECK (p.led (3, 0) == J::red);
     p.to (t0 + 7.0); p.pad (3, 0); p.r.step (2); p.draw (10250); CHECK (p.led (3, 0) == J::redDim);           // κλείνει στο τέλος του μέτρου
+    {   // παίζει λούπα: χαμηλό σταθερό κόκκινο ως το μέτρο, μετά αναβοσβήνει τέσσερις φορές
+        Pad w; w.r.add (0, 36, 59); w.r.add (1, 60, 83); w.r.e.setSlot (0, 1, mk (40, 4)); w.r.step (2); w.r.e.pressTile (0, 1); w.r.step (2); const double a = w.r.e.blocks[0].loopAnchor;
+        w.to (a + 1.6); w.pad (0, 1); w.r.step (2); for (double x : { 1.8, 2.3, 3.9 }) { w.to (a + x); w.draw (10000); CHECK (w.led (0, 1) == J::redDim); w.draw (10250); CHECK (w.led (0, 1) == J::redDim); }
+        for (int k = 0; k < 4; ++k) { w.to (a + 4.1 + k); w.draw (10000); CHECK (w.led (0, 1) == J::red); w.to (a + 4.7 + k); w.draw (10000); CHECK (w.led (0, 1) == 0); }
+        w.to (a + 8.2); CHECK (w.r.e.loopStateOut[1].load() == loopRec);
+    }
     p.to (t0 + 8.2); p.draw (10000);
     CHECK (p.r.e.loopStateOut[0].load() == loopPlay && p.r.e.blocks[0].loopBeats == 4.0 && p.led (3, 0) == J::white);
 }
