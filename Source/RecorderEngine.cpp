@@ -546,7 +546,7 @@ void RecorderEngine::finishTake (bool full)
     { const juce::ScopedLock sl (infoLock); infoEnd = infoLatest; }
     bool ok = true;
     closeWriters (ok);
-    if (ok) packZip();
+    if (ok && kStemsZip) packZip();
     tapeFull = full;
     state = (int) (ok ? State::Stopped : State::Error);
 }
@@ -606,7 +606,7 @@ void RecorderEngine::startTake (int backFrames)
     takeStartTime = juce::Time::getCurrentTime();
     takeBpm = juce::jlimit (20.0, 400.0, tempoBpm.load());
     for (int b = 0; b < kStems; ++b) midiFile[b] = dir.getChildFile (base.getFileName() + "_block" + juce::String (b + 1).paddedLeft ('0', 2) + ".mid");
-    takeMask = stemMaskNow.load();
+    takeMask = kStemsZip ? stemMaskNow.load() : 0u;
     for (int b = 0; b < kStems; ++b)
     {
         if (! ((takeMask >> b) & 1u)) continue;

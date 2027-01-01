@@ -256,6 +256,7 @@ namespace flow
         std::atomic<int> knobLearnSlot { -1 }, knobLearnedSlot { -1 };
         // master: ένταση (θέση 0..1, κέρδος = θέση²), ασφαλιστικός limiter, CC για ένταση
         std::atomic<float> masterPos { 1.0f };
+        std::atomic<float> meterL { 0.0f }, meterR { 0.0f };   // κορυφή της εξόδου με ομαλή πτώση, για την ένδειξη LEVEL του Jam
         std::atomic<int> audioInOn { 0 }, audioInPair { 0 };
         AudioLoop audioLoop;   // Rec Audio-In loop: looper της εισόδου ήχου (πριν τα FX της εισόδου)
         juce::AudioBuffer<float> audioInBuf;   // η είσοδος ήχου περνά από την αλυσίδα FX inputFx (b = -2) και μετά μπαίνει στο master   // είσοδος ήχου της κάρτας: μπαίνει στο master (πριν τα master FX)
@@ -459,8 +460,8 @@ namespace flow
         std::atomic<int> panicCount { 0 };
         std::atomic<int> linkPeersOut { 0 };
 
-        struct EditSnap { int n = 0; std::vector<std::vector<LoopEvent>> layers; };
-        std::array<std::vector<EditSnap>, numBlocks> editHist;   // αναίρεση επεξεργασίας νοτών λούπας
+        struct EditSnap { int n = 0, row = -1; std::vector<std::vector<LoopEvent>> layers; };
+        std::array<std::vector<EditSnap>, numBlocks> editHist, redoHist;   // αναίρεση / ξανά, για τις νότες λούπας. Ισχύουν μόνο για τη λούπα (row) που άλλαξε
         RecorderEngine recorder;   // Rec Audio
         LinearTake linear;         // Linear: οι νότες και οι λούπες της λήψης στη γραμμή του χρόνου
         LinkBridge link;
@@ -923,9 +924,7 @@ namespace flow
 
             // αναίρεση: αντίγραφο όλων των layers πριν την αλλαγή
             auto& hist = editHist[(size_t) b];
-            EditSnap snap; snap.n = B.nLayers;
-            for (int l = 0; l < B.nLayers; ++l) snap.layers.push_back (B.layerEv[(size_t) l]);
-            hist.push_back (std::move (snap));
+            hist.push_back (snapOf (b)); redoHist[(size_t) b].clear();
             if (hist.size() > 24) hist.erase (hist.begin());
 
             cutFromUi (B);   // να μη μείνει κολλημένη η νότα που παίζει αυτή τη στιγμή
@@ -970,9 +969,7 @@ namespace flow
             const double L = B.layerBeats[(size_t) best] > 0.0 ? B.layerBeats[(size_t) best] : B.loopBeats;
             if (start < 0.0 || start >= L) return false;
             auto& hist = editHist[(size_t) b];
-            EditSnap snap; snap.n = B.nLayers;
-            for (int l = 0; l < B.nLayers; ++l) snap.layers.push_back (B.layerEv[(size_t) l]);
-            hist.push_back (std::move (snap));
+            hist.push_back (snapOf (b)); redoHist[(size_t) b].clear();
             if (hist.size() > 24) hist.erase (hist.begin());
             cutFromUi (B);
             auto& ev = B.layerEv[(size_t) best];
@@ -1009,9 +1006,7 @@ namespace flow
             if (moves.empty()) return 0;
 
             auto& hist = editHist[(size_t) b];
-            EditSnap snap; snap.n = B.nLayers;
-            for (int l = 0; l < B.nLayers; ++l) snap.layers.push_back (B.layerEv[(size_t) l]);
-            hist.push_back (std::move (snap));
+            hist.push_back (snapOf (b)); redoHist[(size_t) b].clear();
             if (hist.size() > 24) hist.erase (hist.begin());
 
             cutFromUi (B);
@@ -1027,21 +1022,31 @@ namespace flow
             return (int) moves.size();
         }
 
-        bool undoLoopEdit (int b)
+        EditSnap snapOf (int b) const   // με κρατημένο lock
         {
-            if (b < 0 || b >= numBlocks) return false;
+            const auto& B = blocks[(size_t) b];
+            EditSnap snap; snap.n = B.nLayers; snap.row = liveRow[(size_t) b].load();
+            for (int l = 0; l < B.nLayers; ++l) snap.layers.push_back (B.layerEv[(size_t) l]);
+            return snap;
+        }
+        bool undoLoopEdit (int b) { return b >= 0 && b < numBlocks && stepEdit (b, editHist[(size_t) b], redoHist[(size_t) b]); }
+        bool redoLoopEdit (int b) { return b >= 0 && b < numBlocks && stepEdit (b, redoHist[(size_t) b], editHist[(size_t) b]); }
+        bool stepEdit (int b, std::vector<EditSnap>& hist, std::vector<EditSnap>& other)
+        {
             const juce::ScopedLock sl (lock);
             auto& B = blocks[(size_t) b];
-            auto& hist = editHist[(size_t) b];
             if (hist.empty()) return false;
             EditSnap snap = std::move (hist.back()); hist.pop_back();
-            if (snap.n != B.nLayers) { hist.clear(); return false; }   // η λούπα άλλαξε από αλλού (νέο layer κ.λπ.): το παλιό ιστορικό δεν ισχύει
+            if (snap.n != B.nLayers || snap.row != liveRow[(size_t) b].load()) { hist.clear(); other.clear(); return false; }   // άλλη λούπα ή νέο layer: το παλιό ιστορικό δεν ισχύει
+            other.push_back (snapOf (b));
             cutFromUi (B);
             for (int l = 0; l < snap.n; ++l) B.layerEv[(size_t) l] = std::move (snap.layers[(size_t) l]);
             ++changeCount;
             return true;
         }
-        void clearLoopEditHist (int b) { if (b >= 0 && b < numBlocks) { const juce::ScopedLock sl (lock); editHist[(size_t) b].clear(); } }
+        void clearLoopEditHist (int b) { if (b >= 0 && b < numBlocks) { const juce::ScopedLock sl (lock); editHist[(size_t) b].clear(); redoHist[(size_t) b].clear(); } }
+        bool canRedoLoopEdit (int b) { const juce::ScopedLock sl (lock); return b >= 0 && b < numBlocks && ! redoHist[(size_t) b].empty(); }
+        int loopEdits (int b) { const juce::ScopedLock sl (lock); return b >= 0 && b < numBlocks ? (int) editHist[(size_t) b].size() : 0; }
         bool canUndoLoopEdit (int b) { const juce::ScopedLock sl (lock); return b >= 0 && b < numBlocks && ! editHist[(size_t) b].empty(); }
 
         // ---- σκηνές: το UI ζητά αλλαγή με sceneRequestSwap· στο επόμενο μέτρο το thread ήχου κάνει swap των ρυθμίσεων και των λούπων.
@@ -1218,18 +1223,39 @@ namespace flow
             if (liveRow[(size_t) b].load() == r)
             {
                 if (B.nLayers <= 0 || B.loopState != loopPlay) return false;
+                keepLive (B, clearedSlot);
                 cutFromUi (B); stopLoop (B); B.stopLoopAt = -1.0; B.userStopped = false;
                 loopLayersOut[(size_t) b] = 0; loopStateOut[(size_t) b] = loopOff;
-                editHist[(size_t) b].clear();
+                editHist[(size_t) b].clear(); redoHist[(size_t) b].clear();
             }
             else
             {
                 if (slots[(size_t) b][(size_t) r].empty()) return false;
+                clearedSlot = slots[(size_t) b][(size_t) r];
                 slots[(size_t) b][(size_t) r].clear(); slotFull[(size_t) b][(size_t) r] = 0;
             }
+            clearedB = b; clearedR = r;
             if (rowPend[(size_t) b].load() == r) { rowPend[(size_t) b] = -1; rowPendRec[(size_t) b] = 0; }
             ++slotVer; ++changeCount;
             return true;
+        }
+
+        // αναίρεση του τελευταίου σβησίματος: η λούπα γυρίζει στη θέση της, σταματημένη, αν η θέση είναι ακόμα άδεια
+        LoopSlot clearedSlot; int clearedB = -1, clearedR = -1;   // μόνο message thread
+        bool canRestoreTile() const { return clearedB >= 0; }
+        bool restoreTile()
+        {
+            if (clearedB < 0) return false;
+            const juce::ScopedLock sl (lock);
+            const bool ok = placeLocked (clearedB, clearedR, clearedSlot);
+            clearedB = clearedR = -1;
+            return ok;
+        }
+        void keepLive (const Block& B, LoopSlot& x) const
+        {
+            x.nLayers = B.nLayers; x.beats = B.loopBeats; x.mute = B.muteMask; x.lbeats = B.layerBeats; x.lmode = B.layerMode;
+            x.layers.resize ((size_t) maxLayers);
+            for (int l = 0; l < maxLayers; ++l) if (l < B.nLayers) x.layers[(size_t) l] = B.layerEv[(size_t) l]; else x.layers[(size_t) l].clear();
         }
 
         // αντίγραφο μιας λούπας σε άδειο πλακίδιο (DUPLICATE). Δεν γράφει ποτέ πάνω σε άλλη λούπα
@@ -1238,15 +1264,19 @@ namespace flow
             for (int v : { b, b2 }) if (v < 0 || v >= numBlocks) return false;
             for (int v : { r, r2 }) if (v < 0 || v >= numRows) return false;
             const juce::ScopedLock sl (lock);
-            const auto& B = blocks[(size_t) b]; auto& T = blocks[(size_t) b2];
+            const auto& B = blocks[(size_t) b];
             LoopSlot x;
             if (liveRow[(size_t) b].load() == r)
             {
                 if (B.nLayers <= 0 || B.loopState != loopPlay) return false;
-                x.nLayers = B.nLayers; x.beats = B.loopBeats; x.mute = B.muteMask; x.lbeats = B.layerBeats; x.lmode = B.layerMode;
-                for (int l = 0; l < B.nLayers; ++l) x.layers[(size_t) l] = B.layerEv[(size_t) l];
+                keepLive (B, x);
             }
             else x = slots[(size_t) b][(size_t) r];
+            return placeLocked (b2, r2, std::move (x));
+        }
+        bool placeLocked (int b2, int r2, LoopSlot x)   // με κρατημένο lock, μόνο σε άδεια θέση
+        {
+            auto& T = blocks[(size_t) b2];
             if (x.empty() || T.plugin == nullptr || ! slots[(size_t) b2][(size_t) r2].empty()) return false;
             if (liveRow[(size_t) b2].load() == r2)
             {   // η ζωντανή γραμμή της στήλης είναι άδεια: το αντίγραφο μπαίνει εκεί σταματημένο
@@ -2072,7 +2102,7 @@ namespace flow
                 const float g0 = masterGainPrev;
                 masterGainPrev = g1;
                 const bool lim = limiterOn.load() != 0;
-                float outPk = 0.0f;
+                float outPk = 0.0f, pkL = 0.0f, pkR = 0.0f;
                 const float ceilV = 0.97f;
                 const float rel = 1.0f - std::exp (-1.0f / (0.12f * (float) juce::jmax (8000.0, sr)));
                 for (int i = 0; i < numSamples; ++i)
@@ -2087,8 +2117,11 @@ namespace flow
                         l *= limEnv; r *= limEnv;
                     }
                     mL[i] = l; mR[i] = r;
-                    outPk = std::max (outPk, std::max (std::abs (l), std::abs (r)));
+                    pkL = std::max (pkL, std::abs (l)); pkR = std::max (pkR, std::abs (r));
                 }
+                outPk = std::max (pkL, pkR);
+                const float fall = std::exp (-(float) numSamples / (0.25f * (float) juce::jmax (8000.0, sr)));
+                meterL = std::max (pkL, meterL.load() * fall); meterR = std::max (pkR, meterR.load() * fall);
                 // ένταση μετρονόμου: 50% της έντασης που ακούγεται (γρήγορη άνοδος, αργή πτώση ~8 s, με ελάχιστο ώστε να ακούγεται και στις σιωπές)
                 musicEnv = std::max (outPk, musicEnv * std::exp (-(float) numSamples / (8.0f * (float) juce::jmax (8000.0, sr))));
                 metroAutoLevel = 0.5f * std::max (musicEnv, 0.1f);

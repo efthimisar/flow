@@ -15,11 +15,13 @@ static LoopSlot mk (int note, double beats)
 struct Pad
 {
     Rig r; J j { r.e }; uint8_t d[17] { 1 }; juce::uint32 ms = 1000;
-    int view = 0, rows = -1, views = 0, recs = 0, edits = 0, quant = 0, offB = -1; juce::String msg;
+    int view = 0, rows = -1, views = 0, recs = 0, edits = 0, quant = 0, saves = 0, links = 0, loads = 0, pick = 0; bool list = false; juce::String msg;
     Pad()
     {
         j.onSelect = [this] (int b) { r.e.selectedBlock = b; }; j.onRow = [this] (int x) { rows = x; r.e.launchRow (x); };
-        j.onSet = [this] (int s) { r.e.activeSet = s; }; j.onBlockOff = [this] (int b) { offB = b; };
+        j.onSet = [this] (int s) { r.e.activeSet = s; }; j.onView = [this] (int v) { view = v; }; j.viewNow = [this] { return view; }; j.onSave = [this] { ++saves; };
+        j.onAudioIn = [this] { r.e.audioInOn = 1 - r.e.audioInOn.load(); }; j.onLink = [this] { ++links; };
+        j.browsing = [this] { return list; }; j.onBrowse = [this] (int d, bool go) { if (go) { ++loads; list = false; } else if (d != 0) pick += d; else list = ! list; };
         j.onNextView = [this] { ++views; view = (view + 1) % 3; }; j.onRecAudio = [this] { ++recs; };
         j.onEdited = [this] { ++edits; }; j.onQuantize = [this] (bool x) { quant += x ? 1 : 10; };
         j.linearShown = [this] { return view == 2; }; j.hue = [] (int b) { return b % 6 + 1; }; j.onMessage = [this] (const juce::String& s) { msg = s; };
@@ -59,7 +61,6 @@ static void t_loops()
     p.pad (1, 7); p.draw (p.ms); CHECK (p.led (1, 7) == J::red); p.to (p.now() + 5.0);
     CHECK (p.r.e.loopStoppedOut[0].load() == 1 && p.r.e.loopStoppedOut[1].load() == 1);
     p.pad (6, 6); CHECK (p.rows == 1);                                                                         // άδεια σκηνή: τίποτα
-    p.set (J::kMute, true); p.tap (J::kGroupA + 1); CHECK (p.offB == 1); p.set (J::kMute, false);
     p.tap (J::kGrid); CHECK (p.quant == 11);
     p.set (J::kTempo, true); p.turn (5); p.turn (-2); p.set (J::kTempo, false); CHECK (p.r.e.tempo.load() == 123.0);
     p.turn (4); CHECK (p.r.e.tempo.load() == 123.0);
@@ -71,8 +72,9 @@ static void t_rec()
     std::printf ("εγγραφή: το άδειο πλακίδιο περιμένει, το REC γράφει εκεί, αναβοσβήνει κόκκινο, μετά λευκό\n");
     Pad p; p.r.add (0, 36, 59); p.send(); p.r.step (2);
     p.pad (3, 0); p.draw (10000); CHECK (p.led (3, 0) == J::redDim);
-    p.tap (J::kRec); p.r.step (3); p.r.on (40); p.to (p.now() + 1.0); p.r.off (40); p.draw (10000);
-    CHECK (p.r.e.liveRow[0].load() == 3 && p.r.e.loopStateOut[0].load() == loopRec && p.led (3, 0) == J::red && p.j.keys[29] == 127);
+    p.tap (J::kRec); CHECK (p.recs == 1 && p.r.e.padBlock.load() == 0);                                       // REC = Rec Audio, δεν αγγίζει τη λούπα
+    p.pad (3, 0); p.r.step (3); p.r.on (40); p.to (p.now() + 1.0); p.r.off (40); p.draw (10000);
+    CHECK (p.r.e.liveRow[0].load() == 3 && p.r.e.loopStateOut[0].load() == loopRec && p.led (3, 0) == J::red && p.j.keys[29] == 14);
     p.draw (10250); CHECK (p.led (3, 0) == 0);
     p.to (p.now() + 2.8); p.r.e.pressRec (true); p.to (p.now() + 2.0); p.draw (10000);                        // κλείνει με το πετάλι
     CHECK (p.r.e.loopStateOut[0].load() == loopPlay && p.led (3, 0) == J::white);
@@ -111,7 +113,7 @@ static void t_shift()
     CHECK (p.j.stepCursor (c) && c.start == 31.75 && c.note == 40 && p.j.stepPage() == 1);
     mv (1); CHECK (p.j.stepCursor (c) && c.start == 0.25 && p.j.stepPage() == 0);
     p.r.e.getLoopNotes (0, v); CHECK (v.size() == 32); for (auto& x : v) CHECK (std::abs (x.dur - dur) < 1.0e-6);
-    p.tap (J::kStep); const int e = p.edits; up (1); mv (1); CHECK (p.edits == e); p.draw (10000); CHECK (p.j.keys[27] == 0);
+    p.tap (J::kStep); const int e = p.edits; up (1); mv (1); CHECK (p.edits == e); p.draw (10000); CHECK (p.j.keys[27] == 14);
     p.tap (J::kStep); for (int k : { J::kUp, J::kDown, J::kLeft, J::kRight }) p.tap (k); CHECK (p.edits == e);   // ο σταυρός δεν πειράζει νότες
 }
 
@@ -162,6 +164,32 @@ static void t_linear()
     p.r.add (6, 36, 59); p.view = 2; p.tap (J::kNext); p.draw (10000); CHECK (p.led (0, 0) == 0);
 }
 
+static void t_keys()
+{
+    std::printf ("οθόνες, set, Audio In, Link, LEVEL, UNDO / REDO στις λούπες\n");
+    Pad p; p.r.add (0, 36, 59); p.r.add (1, 60, 83); p.r.e.setSlot (0, 1, mk (40, 4)); p.r.e.setSlot (1, 2, mk (70, 8)); p.send(); p.r.step (2);
+    p.tap (J::kNotes); CHECK (p.view == 1); p.draw (10000); CHECK (p.j.keys[23] == 127 && p.j.keys[22] == 14 && p.j.keys[24] == 14);
+    p.tap (J::kLock); CHECK (p.view == 2); p.tap (J::kPerform); CHECK (p.view == 0);
+    p.tap (J::kGroupA + 6); CHECK (p.saves == 1); p.tap (J::kCue); CHECK (p.links == 1);
+    p.tap (J::kIn1); p.draw (10000); CHECK (p.r.e.audioInOn.load() == 1 && p.j.keys[12] == 127); p.tap (J::kIn1); p.draw (10000); CHECK (p.j.keys[12] == 14);
+    p.tap (J::kBrowse); p.draw (10000); CHECK (p.list && p.j.keys[16] == 127); const double bpm = p.r.e.tempo.load(); p.turn (2); p.turn (-1); CHECK (p.pick == 1 && p.r.e.tempo.load() == bpm);
+    p.tap (J::kEncPush); CHECK (p.loads == 1 && ! p.list); p.tap (J::kBrowse); p.tap (J::kBrowse); CHECK (! p.list && p.loads == 1);
+    p.r.e.meterL = 0.1f; p.r.e.meterR = 0.0f; p.draw (10000); CHECK (p.j.keys[37] == 127 && p.j.keys[40] == 127 && p.j.keys[41] == 0 && p.j.keys[45] == 0);
+    auto undo = [&] (int c) { p.set (J::kShift, true); p.pad (0, c); p.set (J::kShift, false); };
+    undo (0); CHECK (p.msg == "Nothing to undo" && ! p.r.e.tileHasLoop (0, 0) && p.r.e.padBlock.load() < 0);
+    p.set (J::kClear, true); p.pad (2, 1); p.set (J::kClear, false); CHECK (! p.r.e.tileHasLoop (1, 2));
+    p.set (J::kShift, true); p.draw (10000); CHECK (p.led (0, 0) == J::white && p.led (0, 1) == 0); p.set (J::kShift, false);
+    undo (0); LoopSlot q; CHECK (p.r.e.getSlot (1, 2, q) && q.beats == 8.0 && q.layers[0].size() == 16); undo (0); CHECK (p.msg == "Nothing to undo");
+    p.pad (1, 0); p.r.step (3); p.r.e.selectedBlock = 0; std::vector<LoopNoteRef> v; p.r.e.getLoopNotes (0, v); const auto n0 = v.size(); CHECK (n0 == 4);      // ζωντανή λούπα: νότα, σβήσιμο, πίσω
+    p.r.e.addLoopNote (0, 0.25, 0.2, 50, 100); p.r.e.getLoopNotes (0, v); CHECK (v.size() == n0 + 1);
+    undo (0); p.r.e.getLoopNotes (0, v); CHECK (v.size() == n0 && p.msg == "Undo"); undo (1); p.r.e.getLoopNotes (0, v); CHECK (v.size() == n0 + 1 && p.msg == "Redo"); undo (1); CHECK (p.msg == "Nothing to redo");
+    undo (0); p.r.e.addLoopNote (0, 0.5, 0.2, 51, 100); undo (1); CHECK (p.msg == "Nothing to redo");                                                       // νέα αλλαγή: δεν υπάρχει πια ξανά
+    p.set (J::kClear, true); p.pad (1, 0); p.set (J::kClear, false); p.r.step (3); CHECK (! p.r.e.tileHasLoop (0, 1));
+    undo (0); p.r.step (3); CHECK (p.r.e.tileHasLoop (0, 1) && p.r.e.loopStoppedOut[0].load() == 1); p.r.e.getLoopNotes (0, v); CHECK (v.size() == n0 + 1);
+    p.r.e.addLoopNote (0, 0.75, 0.2, 52, 100); p.r.e.setSlot (0, 5, mk (44, 4)); p.pad (5, 0); p.to (p.now() + 5.0); CHECK (p.r.e.liveRow[0].load() == 5);                       // άλλη λούπα: η αναίρεση δεν την πειράζει
+    undo (0); p.r.e.getLoopNotes (0, v); CHECK (v.size() == 4 && v[0].note == 44 && p.msg == "Nothing to undo");
+}
+
 static void t_linear_edit()
 {
     std::printf ("Linear: zoom, μαχαιράκι, γόμα, αντιγραφή, σύρσιμο, undo από τα pads\n");
@@ -197,7 +225,6 @@ static void t_linear_edit()
     p.tap (J::kEncPush); p.draw (10000); CHECK (p.r.e.linearWindow.first == p.r.e.linearWindow.second);
     // όσο κρατάς pad αλλάζει η οθόνη, βγαίνει το καλώδιο: τίποτα δεν μένει πιασμένο
     p.set (P, true); p.turn (1); p.tap (J::kSong); p.set (P, false); CHECK (! L.isMoving()); p.view = 2; p.set (P, true); p.turn (1); p.j.disconnected(); CHECK (! L.isMoving());
-    p.set (J::kMute, true); p.tap (J::kGroupA + 1); CHECK (p.offB == 1);
 }
 
 static void t_linear_mark()
@@ -277,7 +304,7 @@ static void t_reports()
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    t_loops(); t_rec(); t_clear_copy(); t_step(); t_shift(); t_linear(); t_linear_edit(); t_linear_mark(); t_linear_curves(); t_reports();
+    t_loops(); t_rec(); t_clear_copy(); t_step(); t_shift(); t_keys(); t_linear(); t_linear_edit(); t_linear_mark(); t_linear_curves(); t_reports();
     std::printf ("\n%d έλεγχοι, %d αποτυχίες\n", checks, fails);
     return fails ? 1 : 0;
 }

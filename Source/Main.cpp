@@ -1160,7 +1160,29 @@ private:
         jam.onSelect = [this] (int b) { selectBlock (b); };
         jam.onRow = [this] (int r) { launchRow (r); };
         jam.onSet = [this] (int i) { loopsView.grid.onSet (i); };
-        jam.onBlockOff = [this] (int b) { toggleBlockOff (b); };
+        jam.onView = [this] (int v) { if (settingsScreen.isPicking()) settingsScreen.close(); loopsView.onView (v); };
+        jam.viewNow = [this] { return loopsView.view; };
+        jam.onSave = [this]
+        {
+            bool any = false; for (int b = 0; b < flow::numBlocks; ++b) any |= isActive (b);
+            if (! any) { setMessage (gr ("Nothing to save")); return; }   // άδειο Flow: δεν γράφεται πάνω σε set
+            if (currentSetName.isEmpty()) currentSetName = "Flow " + Time::getCurrentTime().formatted ("%Y-%m-%d %H.%M");
+            settingsScreen.host.saveSetNamed (currentSetName);
+        };
+        jam.onAudioIn = [this]
+        {
+            settingsScreen.host.audioInSet (engine.audioInOn.load() == 0 ? 1 : 0);
+            setMessage (engine.audioInOn.load() != 0 ? gr ("Audio In: on") : gr ("Audio In: off"));
+        };
+        jam.onLink = [this] { if (LinkBridge::isAvailable()) { settingsScreen.host.linkToggle(); dirty = true; } else setMessage (gr ("Ableton Link: not included in this build")); };
+        jam.browsing = [this] { return settingsScreen.isPicking(); };
+        jam.onBrowse = [this] (int d, bool load)
+        {
+            if (load) settingsScreen.loadPick();
+            else if (d != 0) settingsScreen.movePick (d);
+            else if (settingsScreen.isPicking()) settingsScreen.close();
+            else { openSettingsScreen(); settingsScreen.openLoad(); }
+        };
         jam.onNextView = [this] { loopsView.onView ((loopsView.view + 1) % LoopsView::numViews); flow::flowLog ("view: " + String (loopsView.view) + " (Jam SONG)"); };
         jam.onRecAudio = [this] { engine.recorder.pressButton(); };
         jam.onEdited = [this] { saveNow(); refreshAll(); };
@@ -4862,7 +4884,7 @@ private:
 
     void chooseTapeFolder()
     {
-        chooser = std::make_unique<FileChooser> (gr ("Folder for Rec Audio (zip)"), engine.recorder.getFolder());
+        chooser = std::make_unique<FileChooser> (gr ("Folder for Rec Audio"), engine.recorder.getFolder());
 
         chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
                               [this] (const FileChooser& fc)

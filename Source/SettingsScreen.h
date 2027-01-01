@@ -125,11 +125,35 @@ public:
         direct = true; page = Smart;
         repaint();
     }
+    // η λίστα των sets από το Maschine Jam: BROWSE ανοίγει / κλείνει, ο encoder διαλέγει, πάτημα φορτώνει
+    int pick = -1;
+    bool pickInView = false;
+    void openLoad()
+    {
+        open(); direct = true; page = Load; pick = 0;
+        const auto sets = host.listSets ? host.listSets() : std::vector<SetInfo>();
+        for (int i = 0; i < (int) sets.size(); ++i) if (sets[(size_t) i].current) pick = i;
+        pickInView = true; repaint();
+    }
+    bool isPicking() const { return isVisible() && page == Load && pick >= 0; }
+    void movePick (int d)
+    {
+        const int n = host.listSets ? (int) host.listSets().size() : 0;
+        if (n > 0) { pick = juce::jlimit (0, n - 1, pick + d); pickInView = true; repaint(); }
+    }
+    void loadPick()
+    {
+        const auto sets = host.listSets ? host.listSets() : std::vector<SetInfo>();
+        if (! juce::isPositiveAndBelow (pick, (int) sets.size())) return;
+        const auto f = sets[(size_t) pick].file;
+        close();
+        if (host.loadSet) host.loadSet (f);
+    }
     bool isSmartDirect() const { return isVisible() && direct && page == Smart; }
     void open()
     {
         direct = false;
-        page = Home; selTile = -1; loadScroll = 0; saved = false; waitPanic = false;
+        page = Home; pick = -1; selTile = -1; loadScroll = 0; saved = false; waitPanic = false;
         nameEditor.setVisible (false);
         setVisible (true); toFront (false);
         startTimerHz (12);
@@ -734,6 +758,7 @@ private:
         const int cw = (getWidth() - 2 * x0 - (cols - 1) * gap) / cols, ch = 150;
         const int rows = ((int) sets.size() + cols - 1) / cols;
         loadMaxScroll = jmax (0, rows * (ch + gap) - (bottom - top));
+        if (pickInView && pick >= 0) { const int y = pick / cols * (ch + gap), view = bottom - top; loadScroll = y < loadScroll ? y : y + ch > loadScroll + view ? y + ch - view : loadScroll; pickInView = false; }
         loadScroll = jlimit (0, loadMaxScroll, loadScroll);
         g.saveState();
         g.reduceClipRegion (Rectangle<int> (0, top, getWidth(), bottom - top));
@@ -748,10 +773,10 @@ private:
             const Rectangle<int> r (x0 + (i % cols) * (cw + gap), top + (i / cols) * (ch + gap) - loadScroll, cw, ch);
             if (r.getBottom() < top || r.getY() > bottom) continue;
             const bool h = hov (r) && mouse.y >= top && mouse.y <= bottom;
-            g.setColour (h ? Colour (0xff36322f) : card());
+            g.setColour (h || i == pick ? Colour (0xff36322f) : card());
             g.fillRoundedRectangle (r.toFloat(), 14.0f);
-            g.setColour (s.current ? hobby::kOn : lineC());
-            g.drawRoundedRectangle (r.toFloat().reduced (1.0f), 14.0f, s.current ? 2.0f : 1.0f);
+            g.setColour (i == pick ? Colours::white : s.current ? hobby::kOn : lineC());
+            g.drawRoundedRectangle (r.toFloat().reduced (1.0f), 14.0f, i == pick || s.current ? 2.0f : 1.0f);
             const float d = 76.0f;
             const Rectangle<float> th ((float) r.getCentreX() - d * 0.5f, (float) r.getY() + 14.0f, d, d);
             g.saveState();
@@ -786,7 +811,7 @@ private:
         }
         g.restoreState();
         pill (g, { getWidth() - 40 - 190, getHeight() - 64, 190, 40 }, "Other file...", false, true, [this] { if (host.loadElsewhere) host.loadElsewhere(); close(); });
-        note (g, "Press a set to load it. Scroll for more.", getHeight() - 52);
+        note (g, pick >= 0 ? "Turn the encoder to choose, press it to load. BROWSE closes." : "Press a set to load it. Scroll for more.", getHeight() - 52);
     }
 
     // ---------- restore ----------

@@ -2,7 +2,7 @@
 // Μηχανή εγγραφής (Rec Audio). Δεν εξαρτάται από GUI/plugin.
 //  - Ο audio thread μόνο αντιγράφει το σήμα σε lock-free FIFO και μετρά peaks.
 //  - Ένας background thread κρατά το pre-roll, ανιχνεύει ήχο, γράφει το WAV (24-bit, στερεοφωνικό)
-//    και ταυτόχρονα ένα WAV ανά block (stems). Στο τέλος όλα μπαίνουν σε ένα zip.
+//    Το zip με ένα WAV και ένα MIDI ανά block (stems για το Ableton Live) είναι κλειστό, βλ. kStemsZip.
 #include <juce_core/juce_core.h>
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -11,6 +11,7 @@ class RecorderEngine : private juce::Thread
 public:
     enum class State { Armed, Recording, Stopped, Error };
 
+    static constexpr bool   kStemsZip = false;            // true = όπως παλιά, και ένα zip με WAV / MIDI ανά block
     static constexpr int    kStems = 16;                  // ένα stem ανά block
     static constexpr int    kChannels = 2 + 2 * kStems;   // master L/R + stems L/R
     static constexpr double kThresholdDb = -40.0;

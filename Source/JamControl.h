@@ -24,7 +24,11 @@ public:
     enum Mode { modeLoops, modeStep, modeLinear };
 
     // ό,τι ανήκει στο παράθυρο (Main)
-    std::function<void (int)> onSelect, onRow, onSet, onBlockOff;   // block · ▶ σκηνής · set 0/1 · σίγαση block
+    std::function<void (int)> onSelect, onRow, onSet, onView;   // block · ▶ σκηνής · set 0/1 · οθόνη 0 Performance, 1 Loop view, 2 Linear
+    std::function<void()> onSave, onAudioIn, onLink;                 // G · IN1 · ακουστικά
+    std::function<void (int, bool)> onBrowse;                        // BROWSE: (0, false) ανοίγει / κλείνει τη λίστα των sets, (βήμα, false) διαλέγει, (0, true) φορτώνει
+    std::function<bool()> browsing;                                  // η λίστα είναι ανοιχτή: ο encoder ανήκει σε αυτή
+    std::function<int()> viewNow;
     std::function<void()> onNextView, onRecAudio, onEdited;         // επόμενη προβολή · Rec Audio · άλλαξε λούπα (να σωθεί)
     std::function<void (bool)> onQuantize;                          // πάτημα / άφημα, κουμπί GRID
     std::function<void (const juce::String&)> onMessage;
@@ -42,7 +46,7 @@ public:
     static uint8_t colour (int h, int level) { return (uint8_t) (4 + 4 * juce::jlimit (0, 15, h) + juce::jlimit (0, 3, level)); }
 
     enum Key { kSong = 0, kScene1 = 1, kStep = 9, kPadMode, kClear, kDuplicate, kUp, kLeft, kRight, kDown, kNoteRepeat, kPad1 = 18, kGroupA = 82,
-               kMst = 90, kAuto = 99, kShift = 105, kPlay, kRec, kPrev, kNext, kTempo, kGrid, kSolo, kMute, kSelect, kEncTouch, kEncPush, numKeys = 120 };
+               kIn1 = 92, kCue, kBrowse, kPerform = 100, kNotes, kLock, kAuto = 99, kShift = 105, kPlay, kRec, kPrev, kNext, kTempo, kGrid, kSolo, kMute, kSelect, kEncTouch, kEncPush, numKeys = 120 };
 
     Mode mode() const
     {
@@ -70,7 +74,7 @@ public:
                 {
                     const auto i = (size_t) (n / 8); const int m = 1 << (n % 8);
                     if (((bits[i] ^ lastBits[i]) & m) == 0 || ((bits[i] & m) != 0) != down) continue;
-                    const bool mod = n == kClear || n == kDuplicate || n == kMute || n == kEncPush || n == kTempo || n == kPadMode || n == kShift || n == kSelect;
+                    const bool mod = n == kClear || n == kDuplicate || n == kEncPush || n == kTempo || n == kPadMode || n == kShift || n == kSelect;
                     if (mod != ((pass == 0) == down)) continue;
                     held[(size_t) n] = down;
                     key (n, down);
@@ -112,9 +116,19 @@ public:
         if (m == modeStep) renderStep();
         else if (m == modeLoops) renderLoops (set);
 
-        const bool ra = linearShown && linearShown();
-        const bool rec = ra ? recAudio() : recLoop();
-        key (ledRec) = rec ? (blink() ? full : on) : on;
+        key (ledRec) = recAudio() && blink() ? full : on;
+        const int v = viewNow ? viewNow() : -1;
+        key (ledPerform) = v == 0 ? full : on; key (ledNotes) = v == 1 ? full : on; key (ledLock) = v == 2 ? full : on;
+        key (ledIn1) = engine.audioInOn.load() != 0 ? full : on;
+        key (ledCue) = engine.isLinkEnabled() ? full : on;
+        key (ledBrowse) = browsing && browsing() ? full : on;
+        pads[72 + 6] = held[kGroupA + 6] ? white : whiteDim;
+        for (int i = 0; i < 8; ++i)   // ένταση όλου του Flow, αριστερά και δεξιά, από κάτω: -42 dB ως -3 dB
+        {
+            const float t = juce::Decibels::decibelsToGain (i == 7 ? -3.0f : -42.0f + 6.0f * (float) i);
+            if (engine.meterL.load() >= t) keys[(size_t) (ledMeterL + i)] = full;
+            if (engine.meterR.load() >= t) keys[(size_t) (ledMeterR + i)] = full;
+        }
         return k0 != keys || p0 != pads || s0 != strips;
     }
 
@@ -128,7 +142,8 @@ private:
     int encLast = -1;
     juce::uint32 now = 0;
 
-    enum Led { ledSong = 0, ledStep = 1, ledAuto = 21, ledRepeat = 9, ledSelect = 36, ledCut = 2, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33, ledMute = 35 };
+    enum Led { ledSong = 0, ledStep = 1, ledAuto = 21, ledRepeat = 9, ledSelect = 36, ledCut = 2, ledClear = 3, ledDup = 4, ledShift = 27, ledPlay = 28, ledRec = 29, ledPrev = 30, ledNext = 31, ledTempo = 32, ledGrid = 33,
+               ledIn1 = 12, ledCue = 14, ledBrowse = 16, ledPerform = 22, ledNotes = 23, ledLock = 24, ledMeterL = 37, ledMeterR = 45 };
     static constexpr uint8_t on = 14, full = 127;   // φωτάκια: έχει λειτουργία αλλά δεν χρησιμοποιείται τώρα = χαμηλά, χρησιμοποιείται = τέρμα
     uint8_t& key (Led l) { return keys[(size_t) l]; }
     uint8_t& pad (int r, int c) { return pads[(size_t) (8 + r * 8 + c)]; }
@@ -138,12 +153,6 @@ private:
     int curSet() const { return juce::jlimit (0, numBlocks / setSize - 1, engine.activeSet.load()); }
     int hueOf (int b) const { return hue ? hue (b) : 1; }
     bool recAudio() const { return engine.recorder.getState() == RecorderEngine::State::Recording; }
-    bool recLoop() const
-    {
-        for (int b = 0; b < numBlocks; ++b)
-            if (active (b) && engine.loopStateOut[(size_t) b].load() == loopRec) return true;
-        return false;
-    }
     void say (const char* t) { if (onMessage) onMessage (juce::String::fromUTF8 (t)); }
     void edited() { if (onEdited) onEdited(); }
 
@@ -167,8 +176,7 @@ private:
         {
             const int b = curSet() * setSize + n - kGroupA;
             if (! active (b)) return;
-            if (held[kMute] && m != modeStep) { if (onBlockOff) onBlockOff (b); }
-            else if (onSelect) { onSelect (b); page = 0; cursor = -1; seenChange = -1; }
+            if (onSelect) { onSelect (b); page = 0; cursor = -1; seenChange = -1; }
             return;
         }
         switch (n)
@@ -180,10 +188,17 @@ private:
                 stepOn = ! stepOn; page = 0; cursor = -1; seenChange = -1;
                 break;
             case kPlay: engine.pressPlayStop(); break;
-            case kRec: if (linearShown && linearShown()) { if (onRecAudio) onRecAudio(); } else engine.pressRec (true); break;   // στο Linear Rec Audio, αλλιώς ό,τι το πετάλι Rec MIDI loop
+            case kRec: if (onRecAudio) onRecAudio(); break;   // Rec Audio = όλα τα blocks, σε κάθε οθόνη. Η λούπα γράφεται από το pad ή το πετάλι
+            case kPerform: case kNotes: case kLock: stepOn = false; if (onView) onView (n - kPerform); break;
+            case kGroupA + 6: if (onSave) onSave(); break;
+            case kIn1: if (onAudioIn) onAudioIn(); break;
+            case kCue: if (onLink) onLink(); break;
+            case kBrowse: if (onBrowse) onBrowse (0, false); break;
             case kPrev: if (onSet) onSet (0); break;
             case kNext: if (onSet) onSet (1); break;
-            case kEncPush: if (m == modeLinear && grab.row == none) { zoom = (zoom + 1) % 3; linRev = -1; } break;
+            case kEncPush:
+                if (browsing && browsing()) { if (onBrowse) onBrowse (0, true); break; }
+                if (m == modeLinear && grab.row == none) { zoom = (zoom + 1) % 3; linRev = -1; } break;
             case kNoteRepeat:
                 if (m != modeLinear) break;
                 if (engine.cycleOn()) { engine.setPieceCycle (-1.0, -1.0); say ("Cycle off"); }
@@ -219,12 +234,13 @@ private:
             if (r <= setSize) linearDown (r, c);
             return;
         }
+        if (held[kShift] && r == 0) { if (c < 2) loopUndo (c == 1); return; }
         if (m == modeStep) { stepDown (r * 8 + c); return; }
         if (c == setSize)     { if (rowHasLoop (r)) { flash (r, 0); if (onRow) onRow (r); } return; }
         if (c == setSize + 1) { if (rowHasLoop (r)) { flash (r, 1); engine.stopRow (r); } return; }
         const int b = curSet() * setSize + c;
         if (! active (b)) return;
-        if (held[kClear]) { if (engine.clearTile (b, r)) edited(); return; }
+        if (held[kClear]) { if (engine.clearTile (b, r)) { for (int i = 0; i < numBlocks; ++i) editsAtClear[(size_t) i] = engine.loopEdits (i); edited(); } return; }
         if (held[kDuplicate])
         {
             if (dupBlock < 0) { if (engine.tileHasLoop (b, r)) { dupBlock = b; dupRow = r; } return; }
@@ -235,8 +251,31 @@ private:
         if (onSelect && b != engine.selectedBlock.load()) onSelect (b);
     }
 
+    // SHIFT + τα δύο πρώτα pads στις λούπες και στο STEP. Πρώτα ό,τι έγινε τελευταίο: νότες του επιλεγμένου block ή σβησμένη λούπα
+    std::array<int, numBlocks> editsAtClear {};
+    void loopUndo (bool redo)
+    {
+        const int b = engine.selectedBlock.load();
+        bool ok;
+        if (redo) ok = engine.redoLoopEdit (b);
+        else if (engine.canRestoreTile() && b >= 0 && b < numBlocks && engine.loopEdits (b) <= editsAtClear[(size_t) b]) ok = engine.restoreTile();
+        else ok = engine.undoLoopEdit (b);
+        if (ok) { seenChange = -1; edited(); }
+        say (redo ? (ok ? "Redo" : "Nothing to redo") : (ok ? "Undo" : "Nothing to undo"));
+    }
+    void undoLamps()
+    {
+        key (ledShift) = held[kShift] ? full : on;
+        if (! held[kShift]) return;
+        const int b = engine.selectedBlock.load();
+        for (int c = 0; c < 8; ++c) pad (0, c) = off;
+        if (engine.canRestoreTile() || engine.canUndoLoopEdit (b)) pad (0, 0) = white;
+        if (engine.canRedoLoopEdit (b)) pad (0, 1) = white;
+    }
+
     void turn (int d)
     {
+        if (browsing && browsing()) { if (onBrowse) onBrowse (d, false); return; }
         const Mode m = mode();
         if (m == modeLinear) { linearTurn (d); return; }
         if (m == modeStep) { if (held[kEncPush]) pitch (d); else if (held[kShift]) nudge (d); else moveCursor (d); return; }
@@ -378,7 +417,7 @@ private:
         key (ledDup) = held[kDuplicate] ? full : on;
         key (ledTempo) = held[kTempo] ? full : on;
         key (ledGrid) = held[kGrid] ? full : on;
-        key (ledMute) = held[kMute] ? full : on;
+        undoLamps();
         key (ledStep) = hasLoop (engine.selectedBlock.load()) ? on : 0;
     }
 
@@ -559,7 +598,8 @@ private:
         }
         for (const auto& q : hits) put (q.step, colour (h, q.step == head ? 3 : 2));
         LoopNoteRef c;
-        if (stepCursor (c)) { put (stepOf (c), white); key (ledShift) = held[kShift] ? full : on; }
+        if (stepCursor (c)) { put (stepOf (c), white); }
+        undoLamps();
     }
 
     //==================== Linear ====================
@@ -650,7 +690,6 @@ private:
         key (ledCut) = held[kPadMode] ? full : on;
         key (ledClear) = held[kClear] ? full : on;
         key (ledDup) = held[kDuplicate] ? full : on;
-        key (ledMute) = held[kMute] ? full : on;
         key (ledShift) = held[kShift] ? full : on;
         key (ledAuto) = autoOn ? full : on;
         if (autoOn) renderCurve (set);
