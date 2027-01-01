@@ -1993,6 +1993,35 @@ private:
 
 //==============================================================================
 // Πληκτρολόγιο 88 πλήκτρων. Πάνω από κάθε ζώνη: κυκλάκια (αριθμός, hold, καμπύλη έντασης, transpose) και γραμμή έντασης.
+// Οι λειτουργίες ενός block: ίδια ονόματα και ίδια σειρά στον Mac (μενού του αριθμού) και στο S88 (οθόνη Block)
+enum BlockFn { bkHold = 0, bkOct, bkKey, bkFollow, bkMaster, bkLive, bkCurve, bkRepeat, bkSpecial, bkScale, bkAssist, bkCount };
+static const char* const blockFnNames[bkCount] = { "HOLD", "OCTAVE", "KEY", "FOLLOW", "MASTER", "LIVE", "CURVE", "REPEAT", "SPECIAL", "SCALE", "ASSIST" };
+static const char* const blockActNames[4] = { "ZONE", "SWAP", "MOVE", "DELETE" };
+static inline void drawActionIcon (Graphics& g, int act, Point<float> c, float k)   // με το χρώμα που έχει ήδη το g
+{
+    const float x = c.x, y = c.y, w = 2.5f * k;
+    if (act == 0) { g.fillRect (x - 10.0f * k, y - 8.0f * k, w, 16.0f * k); g.fillRect (x + 7.5f * k, y - 8.0f * k, w, 16.0f * k); g.fillRect (x - 9.0f * k, y - w * 0.5f, 18.0f * k, w); }
+    else if (act == 1)
+        for (float q : { 1.0f, -1.0f })
+        {
+            const float yy = y - 5.0f * q * k;
+            g.drawLine (x - 9.0f * q * k, yy, x + 5.0f * q * k, yy, w);
+            Path a; a.addTriangle (x + 11.0f * q * k, yy, x + 4.0f * q * k, yy - 5.0f * k, x + 4.0f * q * k, yy + 5.0f * k); g.fillPath (a);
+        }
+    else if (act == 2) for (float d : { -8.0f, 0.0f, 8.0f }) g.fillEllipse (x + d * k - w, y - w, 2.0f * w, 2.0f * w);
+    else { const float d = 7.0f * k; g.drawLine (x - d, y - d, x + d, y + d, w); g.drawLine (x - d, y + d, x + d, y - d, w); }
+}
+static inline Path curveShape (int curve, Rectangle<float> r)
+{
+    Path p;
+    for (int q = 0; q <= 16; ++q)
+    {
+        const float x = (float) q / 16.0f, px = r.getX() + x * r.getWidth(), py = r.getBottom() - flow::curveGain (curve, x) * r.getHeight();
+        if (q == 0) p.startNewSubPath (px, py); else p.lineTo (px, py);
+    }
+    return p;
+}
+
 class KeyboardView : public Component
 {
 public:
@@ -2001,12 +2030,13 @@ public:
 
     static String chordNameFor (int mask, int bass) { return detectChord (mask, bass); }
 
-    std::function<void (int)> onSelect, onRedoZone, onCurve, onHold;
-    std::function<void (int)> onRemoveBlock;
-    std::function<void (int)> onToggleOff;   // (δεν χρησιμοποιείται πια από τον αριθμό)
-    std::function<void (int)> onSwapInstrument, onToggleSpecialBlock, onToggleMf, onToggleFollowBlock;   // ⇄ και SP στη σειρά του block
-    std::function<void (int)> onToggleSilent;   // κυκλάκι ♪: το live του block μένει σιωπηλό όσο παίζει η λούπα του
-    std::function<void (int, int)> onChordType;   // (block, +1 / -1 / 0 = maj ή νέα τονική)
+    std::function<void (int)> onSelect, onRedoZone, onRemoveBlock, onSwapInstrument;
+    std::function<String (int, int)> menuValue;    // (BlockFn, block): τι γράφει το πλακίδιο
+    std::function<bool (int, int)> menuPlain;      // στην ουδέτερη θέση: γκρίζα τιμή
+    std::function<void (int, int)> onMenuClick;    // πάτημα: η επόμενη τιμή
+    std::function<void (int, int, int)> onMenuStep;   // σύρσιμο πάνω / κάτω: +1 / -1
+    std::function<void (int, int)> onMoveBlock;    // MOVE και μετά ένα άλλο block: αλλάζουν αριθμό
+    std::function<void()> onMoveArm;
     std::function<void (int, float)> onVolume;
     std::function<void (int, int, int, bool)> onSpecialZone;   // (block, lo, hi, τέλος)   // ειδικό block: νέα ζώνη από σύρσιμο (lo, hi, τέλος σύρσιμου)
     std::function<void (int, int)> onTranspose;   // (block, +1 / -1 / 0 = μηδενισμός): οκτάβες
@@ -2136,14 +2166,13 @@ public:
         }
 
         // πάνω από κάθε ζώνη: κυκλάκια. Από κάτω τους: γραμμή έντασης.
-        const float D = 22.0f * z, gap = 4.0f * z;
+        const float D = 22.0f * z;
         const auto numFont = hobby::makeFont (typeface, 13.0f * z);
-        const auto smallFont = hobby::makeFont (typeface, 11.0f * z);
 
         if (sel != lastSelSeen)   // όταν επιλέγεται άλλο block, κλείνει το μενού του ανοιχτού
         {
             lastSelSeen = sel;
-            if (expanded >= 0 && expanded != sel) expanded = -1;
+            if (expanded >= 0 && expanded != sel) { expanded = -1; moveFrom = -1; }
         }
 
         std::array<int, flow::numBlocks> order {};
@@ -2159,9 +2188,7 @@ public:
             const int b = order[(size_t) oi];
             if (b < 0) continue;
             auto& s = spans[(size_t) b];
-            silentRect[(size_t) b] = {};
-            for (auto* r : { &numRect[(size_t) b], &holdRect[(size_t) b], &curveRect[(size_t) b], &trRect[(size_t) b], &semiRect[(size_t) b], &chordRect[(size_t) b], &barRect[(size_t) b], &xRect[(size_t) b], &swapRect[(size_t) b], &spRect[(size_t) b], &mfRect[(size_t) b], &fRect[(size_t) b], &redoRect[(size_t) b] })
-                *r = {};
+            numRect[(size_t) b] = barRect[(size_t) b] = {};
             if (! s.used) continue;
 
             const float width = s.r - s.l;
@@ -2169,210 +2196,18 @@ public:
             const Colour col = isSpecial ? Colours::white.withMultipliedAlpha (engine.blockOff[(size_t) b].load() != 0 ? 0.4f : 1.0f)
                                          : (b == sel ? Colour (0xfffaf8f4) : keyLight (b));   // το επιλεγμένο block (και όταν επιλέγεται αυτόματα από το παίξιμο) είναι λευκό
             const float alpha = b == sel ? 1.0f : 0.7f;
-            const int hold = engine.holdMode[(size_t) b].load();
-            const int tr = engine.transpose[(size_t) b].load();
-
-            const int cmode = engine.chordMode[(size_t) b].load();
-            // κλικ στον αριθμό ανοίγει τις υπόλοιπες λειτουργίες: hold, καμπύλη, transpose, ♪ (live σιωπηλό όσο παίζει λούπα), ✕
-            const bool open = b == expanded;
-            const bool showChord = false;   // το Chord δεν χρησιμοποιείται πια: δεν υπάρχει κυκλάκι
-            const bool showCurve = open, showHold = open, showTr = open, showSilent = open && ! isSpecial, showX = open, showSwap = open, showSp = open, showMf = open, showF = open, showRedo = open;
-            const int shown = 1 + (showHold ? 1 : 0) + (showCurve ? 1 : 0) + (showTr ? 2 : 0) + (showSilent ? 1 : 0) + (showSwap ? 1 : 0) + (showSp ? 1 : 0) + (showMf ? 1 : 0) + (showF ? 1 : 0) + (showRedo ? 1 : 0) + (showX ? 1 : 0);
-            const float total = (float) shown * D + (float) (shown - 1) * gap;
-            float x = isSpecial ? s.l : s.l + (width - total) * 0.5f;   // το ειδικό block: τα κυκλάκια τέρμα αριστερά στη λωρίδα του
-            if (open)
+            const bool open = b == expanded;   // κλικ στον αριθμό ανοίγει τις λειτουργίες του block
+            if (open) drawMenu (g, b, col, isSpecial, isSpecial ? s.l : s.l + width * 0.5f);
+            // Όσο είναι ανοιχτό το μενού ενός block, οι αριθμοί των άλλων κρύβονται (κλικ στη θέση τους επιλέγει το block και κλείνει το μενού)
+            else if (expanded < 0 || ! spans[(size_t) expanded].used)
             {
-                x = jlimit (14.0f, (float) getWidth() - 14.0f - total, x);
-            }
-            const float cy = labelY;
-            if (open)   // φόντο πίσω από τις λειτουργίες: καλύπτει ό,τι είναι από κάτω και τα κλικ πάνω του πιάνουν μόνο αυτό το block
-            {
-                menuBg = { x - 7.0f, cy - 5.0f, total + 14.0f, D + 10.0f };
-                g.setColour (hobby::kScreen); g.fillRoundedRectangle (menuBg, (D + 10.0f) * 0.5f);
-                g.setColour (col.withAlpha (0.35f)); g.drawRoundedRectangle (menuBg.reduced (0.5f), (D + 10.0f) * 0.5f, 1.0f);
-            }
-
-            // αριθμός. Όσο είναι ανοιχτό το μενού ενός block, οι αριθμοί των άλλων κρύβονται (κλικ στη θέση τους επιλέγει το block και κλείνει το μενού)
-            const bool hidden = ! open && expanded >= 0 && expanded < flow::numBlocks && spans[(size_t) expanded].used;
-            if (! hidden)
-            {
-            numRect[(size_t) b] = { x, cy, D, D };
-            g.setColour (col.withMultipliedAlpha (alpha));
-            g.fillEllipse (numRect[(size_t) b]);
-            g.setColour (hobby::kScreen);
-            g.setFont (isSpecial ? hobby::makeFont (typeface, 10.5f * z) : numFont);
-            g.drawText (isSpecial ? String ("SP") : String (b + 1), numRect[(size_t) b], Justification::centred, false);
-            }
-            x += D + gap;
-
-            if (showChord)   // τύπος συγχορδίας (Chord) ή κλίμακα (Scale)
-            {
-                chordRect[(size_t) b] = { x, cy, D, D };
-                const auto cr = chordRect[(size_t) b];
-                g.setColour (col.withMultipliedAlpha (alpha * 0.4f));
-                g.fillEllipse (cr);
+                const Rectangle<float> nr (isSpecial ? s.l : s.l + (width - D) * 0.5f, labelY, D, D);
+                numRect[(size_t) b] = nr;
                 g.setColour (col.withMultipliedAlpha (alpha));
-                static const char* names[] = { "maj", "min", "7", "maj7", "m7", "sus4", "dim" };
-                String txt;
-                if (cmode == 1) txt = names[jlimit (0, flow::numChordTypes - 1, engine.chordType[(size_t) b].load())];
-                else if (engine.chordTonic[(size_t) b].load() < 0) txt = "?";
-                else txt = engine.chordMinor[(size_t) b].load() != 0 ? "min" : "maj";
-                g.setFont (txt.length() > 3 ? hobby::makeFont (typeface, 9.0f * z) : smallFont);
-                g.drawText (txt, cr, Justification::centred, false);
-                x += D + gap;
-            }
-
-            if (showHold)    // hold: LM / LP, κενό όταν είναι Off
-            {
-                holdRect[(size_t) b] = { x, cy, D, D };
-                const auto hr = holdRect[(size_t) b];
-                if (open) { g.setColour (hobby::kScreen); g.fillEllipse (hr); }   // καπακώνει ό,τι είναι από κάτω, χωρίς φόντο στο μενού
-                g.setColour (col.withMultipliedAlpha (alpha * (hold != 0 ? 0.4f : 0.16f)));
-                g.fillEllipse (hr);
-                Colour holdCol = col;
-                if (hold == 3)   // AL Capture: αναβοσβήνει πορτοκαλί
-                    holdCol = col.interpolatedWith (Colour (0xffe8883a), hobby::pulse (Time::getMillisecondCounterHiRes() * 0.001 * 1.5));
-                else if (hold == 4)
-                    holdCol = Colour (0xffe8883a);
-                g.setColour (holdCol.withMultipliedAlpha (hold != 0 ? alpha : 0.5f));
-                g.setFont (smallFont);
-                g.drawText (hold == 1 ? "LM" : hold == 2 ? "LP" : hold >= 3 ? "AL" : "H", hr, Justification::centred, false);
-                x += D + gap;
-            }
-
-            if (showCurve)   // κουμπί καμπύλης έντασης
-            {
-                curveRect[(size_t) b] = { x, cy, D, D };
-                const auto br = curveRect[(size_t) b];
-                g.setGradientFill (ColourGradient (Colour (0xff46403b), 0.0f, br.getY(), Colour (0xff2a2623), 0.0f, br.getBottom(), false));
-                g.fillEllipse (br);
-                g.setColour (col);
-                g.strokePath (curvePath (engine.curveMode[(size_t) b].load(), br, z), PathStrokeType (1.6f * z, PathStrokeType::curved, PathStrokeType::rounded));
-                x += D + gap;
-            }
-
-            if (showTr)      // transpose
-            {
-                trRect[(size_t) b] = { x, cy, D, D };
-                const auto tr2 = trRect[(size_t) b];
-                if (open) { g.setColour (hobby::kScreen); g.fillEllipse (tr2); }   // καπακώνει ό,τι είναι από κάτω, χωρίς φόντο στο μενού
-                g.setColour (col.withMultipliedAlpha (alpha * (tr != 0 ? 0.4f : 0.16f)));
-                g.fillEllipse (tr2);
-                g.setColour (col.withMultipliedAlpha (tr != 0 ? alpha : 0.5f));
-                g.setFont (smallFont);
-                g.drawText (trOctaves (tr) > 0 ? "+" + String (trOctaves (tr)) : String (trOctaves (tr)), tr2, Justification::centred, false);
-                x += D + gap;
-
-                // ημιτόνια: δείχνει τη νότα που ακούγεται όταν πατάς το πρώτο πλήκτρο της ζώνης (π.χ. C → D♯), κύκλος 12 νοτών
-                semiRect[(size_t) b] = { x, cy, D, D };
-                const auto sm2 = semiRect[(size_t) b];
-                if (open) { g.setColour (hobby::kScreen); g.fillEllipse (sm2); }
-                const int semi = trSemis (tr);
-                g.setColour (col.withMultipliedAlpha (alpha * (semi != 0 ? 0.4f : 0.16f)));
-                g.fillEllipse (sm2);
-                g.setColour (col.withMultipliedAlpha (semi != 0 ? alpha : 0.5f));
-                g.setFont (smallFont);
-                g.drawText (pcName (engine.lo[(size_t) b].load() + tr), sm2, Justification::centred, false);
-                x += D + gap;
-            }
-
-            if (showSilent)  // ♪: με κάθε πάτημα το live του block μένει σιωπηλό ή όχι όσο παίζει η λούπα του
-            {
-                silentRect[(size_t) b] = { x, cy, D, D };
-                const auto sr2 = silentRect[(size_t) b];
-                if (open) { g.setColour (hobby::kScreen); g.fillEllipse (sr2); }   // καπακώνει ό,τι είναι από κάτω, χωρίς φόντο στο μενού
-                const bool silent = engine.liveSilent[(size_t) b].load() != 0;
-                g.setColour (col.withMultipliedAlpha (alpha * (silent ? 0.4f : 0.16f)));
-                g.fillEllipse (sr2);
-                g.setColour (col.withMultipliedAlpha (silent ? alpha : 0.7f));
-                g.setFont (smallFont);
-                g.drawText (String::fromUTF8 ("\xe2\x99\xaa"), sr2, Justification::centred, false);
-                if (silent)
-                    g.drawLine (sr2.getX() + 5.0f * z, sr2.getBottom() - 5.0f * z, sr2.getRight() - 5.0f * z, sr2.getY() + 5.0f * z, 1.6f * z);
-                x += D + gap;
-            }
-
-            if (showSwap)    // ⇄: αλλαγή οργάνου (VST) του block
-            {
-                swapRect[(size_t) b] = { x, cy, D, D };
-                const auto wr = swapRect[(size_t) b];
-                if (open) { g.setColour (hobby::kScreen); g.fillEllipse (wr); }   // καπακώνει ό,τι είναι από κάτω, χωρίς φόντο στο μενού
-                g.setColour (col.withMultipliedAlpha (alpha * 0.16f));
-                g.fillEllipse (wr);
-                g.setColour (col.withMultipliedAlpha (0.7f));
-                g.setFont (smallFont);
-                g.drawText (String::fromUTF8 ("\xe2\x87\x84"), wr, Justification::centred, false);
-                x += D + gap;
-            }
-
-            if (showSp)      // SP: ειδικό block (πάνω από τα άλλα, χωρίς λούπα, παίζει πάντα)
-            {
-                spRect[(size_t) b] = { x, cy, D, D };
-                const auto pr = spRect[(size_t) b];
-                if (open) { g.setColour (hobby::kScreen); g.fillEllipse (pr); }   // καπακώνει ό,τι είναι από κάτω, χωρίς φόντο στο μενού
-                g.setColour (col.withMultipliedAlpha (alpha * (isSpecial ? 0.4f : 0.16f)));
-                g.fillEllipse (pr);
-                g.setColour (col.withMultipliedAlpha (isSpecial ? alpha : 0.7f));
-                g.setFont (hobby::makeFont (typeface, 10.0f * z));
-                g.drawText ("SP", pr, Justification::centred, false);
-                x += D + gap;
-            }
-
-            if (showMf)      // MF: master flow, το block που ορίζει τις συγχορδίες που ακολουθούν τα άλλα στο Follow
-            {
-                mfRect[(size_t) b] = { x, cy, D, D };
-                const auto mr = mfRect[(size_t) b];
-                const bool mfOn = engine.mfBlock.load() == b;
-                if (open) { g.setColour (hobby::kScreen); g.fillEllipse (mr); }
-                g.setColour (col.withMultipliedAlpha (alpha * (mfOn ? 0.4f : 0.16f)));
-                g.fillEllipse (mr);
-                g.setColour (col.withMultipliedAlpha (mfOn ? alpha : 0.7f));
-                g.setFont (hobby::makeFont (typeface, 10.0f * z));
-                g.drawText ("MF", mr, Justification::centred, false);
-                x += D + gap;
-            }
-
-            if (showF)       // f: το block ακολουθεί το Follow (αναμμένο) ή μένει έξω (σβηστό)
-            {
-                fRect[(size_t) b] = { x, cy, D, D };
-                const auto fr = fRect[(size_t) b];
-                const bool fOn = engine.followBlock[(size_t) b].load() != 0;
-                if (open) { g.setColour (hobby::kScreen); g.fillEllipse (fr); }
-                g.setColour (col.withMultipliedAlpha (alpha * (fOn ? 0.4f : 0.16f)));
-                g.fillEllipse (fr);
-                g.setColour (col.withMultipliedAlpha (fOn ? alpha : 0.7f));
-                g.setFont (hobby::makeFont (typeface, 11.0f * z));
-                g.drawText ("f", fr, Justification::centred, false);
-                x += D + gap;
-            }
-
-            if (showRedo)    // ⟲: ξαναορίζει τη ζώνη του block
-            {
-                redoRect[(size_t) b] = { x, cy, D, D };
-                const auto rr = redoRect[(size_t) b];
-                if (open) { g.setColour (hobby::kScreen); g.fillEllipse (rr); }
-                g.setColour (col.withMultipliedAlpha (alpha * 0.16f));
-                g.fillEllipse (rr);
-                g.setColour (col.withMultipliedAlpha (0.7f));
-                g.setFont (smallFont);
-                g.drawText (String::fromUTF8 ("\xe2\x9f\xb2"), rr, Justification::centred, false);
-                x += D + gap;
-            }
-
-            if (showX)       // σβήσιμο block: δύο πατήματα (το πρώτο κοκκινίζει για 3 δευτερόλεπτα)
-            {
-                xRect[(size_t) b] = { x, cy, D, D };
-                const auto xr = xRect[(size_t) b];
-                if (open) { g.setColour (hobby::kScreen); g.fillEllipse (xr); }   // καπακώνει ό,τι είναι από κάτω, χωρίς φόντο στο μενού
-                const bool armed = armedBlock == b && Time::getMillisecondCounter() < armedUntil;
-                const Colour xc = armed ? hobby::kRed : col.withMultipliedAlpha (0.4f);
-                g.setColour (xc.withAlpha (armed ? 0.3f : 0.14f));
-                g.fillEllipse (xr);
-                g.setColour (xc);
-                Path xp;
-                xp.startNewSubPath (xr.getCentreX() - 3.5f * z, xr.getCentreY() - 3.5f * z); xp.lineTo (xr.getCentreX() + 3.5f * z, xr.getCentreY() + 3.5f * z);
-                xp.startNewSubPath (xr.getCentreX() + 3.5f * z, xr.getCentreY() - 3.5f * z); xp.lineTo (xr.getCentreX() - 3.5f * z, xr.getCentreY() + 3.5f * z);
-                g.strokePath (xp, PathStrokeType (1.5f * z, PathStrokeType::curved, PathStrokeType::rounded));
+                g.fillEllipse (nr);
+                g.setColour (hobby::kScreen);
+                g.setFont (isSpecial ? hobby::makeFont (typeface, 10.5f * z) : numFont);
+                g.drawText (isSpecial ? String ("SP") : String (b + 1), nr, Justification::centred, false);
             }
 
             const Rectangle<float> bar (s.l + 0.006f * kw, barTop(), width - 0.012f * kw, barH());
@@ -2389,6 +2224,7 @@ public:
         const auto p = e.position;
         dragBlock = -1;
         spMode = 0;
+        menuHit = -1;
 
         // το μενού του block ανοίγει και κλείνει μόνο με τον αριθμό του (όχι με κλικ αλλού)
 
@@ -2400,43 +2236,30 @@ public:
                 if (spans[(size_t) b].used && ! (inMenu && b != expanded) && numRect[(size_t) b].expanded (2.0f).contains (p))
                 {
                     expanded = expanded == b ? -1 : b;
+                    moveFrom = -1;
                     repaint();
                     return;
                 }
 
-        // το ✕ του ανοιχτού block ελέγχεται πρώτο: τα κυκλάκια μπορεί να πέφτουν πάνω στην περιοχή γειτονικού block
-        if (! e.mods.isPopupMenu())
+        if (inMenu)   // ό,τι πατηθεί στο πλακίδιο γίνεται στο σήκωμα, αλλιώς ήταν σύρσιμο
+        {
+            if (! e.mods.isPopupMenu())
+                for (int i = 0; i < menuCount; ++i)
+                    if (menuRect[(size_t) i].expanded (1.5f).contains (p)) { menuHit = i; menuY = p.y; menuDragged = false; }
+            return;
+        }
+        if (moveFrom >= 0 && ! e.mods.isPopupMenu())   // MOVE: αυτό είναι το άλλο block
             for (int b = 0; b < flow::numBlocks; ++b)
-                if (spans[(size_t) b].used && ! (inMenu && b != expanded) && xRect[(size_t) b].expanded (2.0f).contains (p))
+                if (const auto& s = spans[(size_t) b]; s.used && b != moveFrom && ! engine.isSp (b) && p.x >= s.l && p.x <= s.r && p.y >= labelY - 2.0f && p.y <= keysY + 56.0f)
                 {
-                    if (armedBlock == b && Time::getMillisecondCounter() < armedUntil) { armedBlock = -1; repaint(); if (onRemoveBlock) onRemoveBlock (b); }
-                    else { armedBlock = b; armedUntil = Time::getMillisecondCounter() + 3000; repaint(); Component::SafePointer<KeyboardView> sp (this); Timer::callAfterDelay (3100, [sp] { if (sp != nullptr) sp->repaint(); }); }
+                    const int from = moveFrom;
+                    moveFrom = expanded = -1;
+                    repaint();
+                    if (onMoveBlock) onMoveBlock (from, b);
                     return;
                 }
 
-        // τα κυκλάκια του ανοιχτού μενού ελέγχονται πρώτα, ανεξάρτητα από το πλάτος της ζώνης του block (μικρά blocks: τα κυκλάκια πέφτουν έξω από τη ζώνη)
-        if (! e.mods.isPopupMenu() && expanded >= 0 && expanded < flow::numBlocks && spans[(size_t) expanded].used)
-        {
-            const int b = expanded;
-            if (swapRect[(size_t) b].expanded (2.0f).contains (p))   { if (onSwapInstrument) onSwapInstrument (b); repaint(); return; }
-            if (spRect[(size_t) b].expanded (2.0f).contains (p))     { if (onToggleSpecialBlock) onToggleSpecialBlock (b); repaint(); return; }
-            if (mfRect[(size_t) b].expanded (2.0f).contains (p))     { if (onToggleMf) onToggleMf (b); repaint(); return; }
-            if (fRect[(size_t) b].expanded (2.0f).contains (p))      { if (onToggleFollowBlock) onToggleFollowBlock (b); repaint(); return; }
-            if (redoRect[(size_t) b].expanded (2.0f).contains (p))   { if (onRedoZone) onRedoZone (b); repaint(); return; }
-            if (silentRect[(size_t) b].expanded (2.0f).contains (p)) { if (onToggleSilent) onToggleSilent (b); repaint(); return; }
-            if (holdRect[(size_t) b].expanded (2.0f).contains (p))   { if (onHold) onHold (b); return; }
-            if (curveRect[(size_t) b].expanded (2.0f).contains (p))  { if (onCurve) onCurve (b); return; }
-            if (trRect[(size_t) b].expanded (2.0f).contains (p))     { if (onTranspose) onTranspose (b, e.getNumberOfClicks() >= 2 ? 0 : 1); return; }
-            if (semiRect[(size_t) b].expanded (2.0f).contains (p))   { if (onSemitone) onSemitone (b, e.getNumberOfClicks() >= 2 ? 0 : 1); return; }
-        }
-
-        bool onCircle = false;   // κλικ σε κυκλάκι κανονικού block μένει στο block, ακόμα κι αν η λωρίδα του ειδικού περνά από πάνω
-        for (int b = 0; b < flow::numBlocks && ! onCircle; ++b)
-            if (spans[(size_t) b].used)
-                for (const auto* r : { &holdRect[(size_t) b], &curveRect[(size_t) b], &trRect[(size_t) b], &semiRect[(size_t) b], &chordRect[(size_t) b], &silentRect[(size_t) b], &swapRect[(size_t) b], &spRect[(size_t) b], &mfRect[(size_t) b], &fRect[(size_t) b], &redoRect[(size_t) b] })
-                    if (r->expanded (2.0f).contains (p)) { onCircle = true; break; }
-
-        for (int spi = 0; spi < 2 && ! onCircle && ! inMenu; ++spi)
+        for (int spi = 0; spi < 2; ++spi)
         {
             const auto& specialRect = specialRects[(size_t) spi];
             if (specialRect.isEmpty() || ! specialRect.expanded (3.0f, 4.0f).contains (p)) continue;
@@ -2453,38 +2276,11 @@ public:
         for (int b = 0; b < flow::numBlocks; ++b)
         {
             const auto& s = spans[(size_t) b];
-            if (inMenu && b != expanded) continue;   // πάνω στο ανοιχτό μενού ακούει μόνο το block του
-            if (! s.used || (! (inMenu && b == expanded) && (p.x < s.l || p.x > s.r || p.y < labelY - 2.0f || p.y > keysY + 56.0f))) continue;
+            if (! s.used || p.x < s.l || p.x > s.r || p.y < labelY - 2.0f || p.y > keysY + 56.0f) continue;
             if (engine.isSp (b) && p.y >= specialTop()) continue;   // κάτω από τα κυκλάκια το ειδικό block δεν παίρνει κλικ (τα πλήκτρα ανήκουν στα κανονικά blocks)
 
+            if (e.mods.isPopupMenu()) return;   // χωρίς δεξί κλικ
             const bool onBar = barRect[(size_t) b].expanded (0.0f, 6.0f).contains (p);
-            const bool onTr = trRect[(size_t) b].expanded (2.0f).contains (p);
-            const bool onSemi = semiRect[(size_t) b].expanded (2.0f).contains (p);
-            const bool onChord = chordRect[(size_t) b].expanded (2.0f).contains (p);
-
-            if (e.mods.isPopupMenu())
-            {
-                if (onTr) { if (onTranspose) onTranspose (b, -1); }
-                else if (onSemi) { if (onSemitone) onSemitone (b, -1); }
-                else if (onChord) { if (onChordType) onChordType (b, -1); }
-                return;
-            }
-
-            if (onTr)
-            {
-                if (onTranspose) onTranspose (b, e.getNumberOfClicks() >= 2 ? 0 : 1);
-                return;
-            }
-            if (onSemi)
-            {
-                if (onSemitone) onSemitone (b, e.getNumberOfClicks() >= 2 ? 0 : 1);
-                return;
-            }
-            if (numRect[(size_t) b].expanded (2.0f).contains (p)) { expanded = expanded == b ? -1 : b; repaint(); return; }   // ο αριθμός δεν επιλέγει: ανοίγει τις λειτουργίες
-            if (silentRect[(size_t) b].expanded (2.0f).contains (p)) { if (onToggleSilent) onToggleSilent (b); repaint(); return; }
-            if (onChord) { if (onChordType) onChordType (b, e.getNumberOfClicks() >= 2 ? 0 : 1); return; }
-            if (holdRect[(size_t) b].expanded (2.0f).contains (p)) { if (onHold) onHold (b); return; }
-            if (curveRect[(size_t) b].expanded (2.0f).contains (p)) { if (onCurve) onCurve (b); return; }
 
             if (onBar)
             {
@@ -2501,6 +2297,18 @@ public:
     void mouseDrag (const MouseEvent& e) override
     {
         if (dragBlock >= 0) setVolumeFromX (dragBlock, e.position.x);
+        if (menuHit >= 0 && menuHit < bkCount && expanded >= 0)   // σύρσιμο πάνω / κάτω σε λειτουργία: όπως το knob του S88
+        {
+            const float step = menuHit == bkAssist ? 6.0f : 14.0f;
+            for (int n = (int) ((menuY - e.position.y) / step); n != 0; n -= n > 0 ? 1 : -1)
+            {
+                menuDragged = true;
+                menuY -= n > 0 ? step : -step;
+                if (onMenuStep) onMenuStep (menuHit, expanded, n > 0 ? 1 : -1);
+                if (expanded < 0) break;
+            }
+            return;
+        }
 
         if (spMode > 0 && onSpecialZone)
         {
@@ -2522,9 +2330,16 @@ public:
         }
     }
 
-    void mouseUp (const MouseEvent&) override
+    void mouseUp (const MouseEvent& e) override
     {
         dragBlock = -1;
+        if (menuHit >= 0)
+        {
+            const int i = menuHit;
+            menuHit = -1;
+            if (! menuDragged && expanded >= 0 && menuRect[(size_t) i].expanded (1.5f).contains (e.position)) menuClick (i, expanded, e.getNumberOfClicks());
+            return;
+        }
         if (spMode > 0)
         {
             const int sb = spWhich;
@@ -2568,20 +2383,74 @@ private:
         return best;
     }
 
-    static Path curvePath (int c, Rectangle<float> r, float z)
+    static constexpr int menuCount = bkCount + 4;
+
+    // Το ανοιχτό μενού: ο αριθμός, οι 11 λειτουργίες (όνομα πάνω, τιμή κάτω) και οι 4 ενέργειες, με την ίδια σειρά όπως στο S88
+    void drawMenu (Graphics& g, int b, Colour col, bool isSpecial, float at)
     {
-        Path p;
-        switch (c)
+        const float f = jmin (1.0f, ((float) getWidth() - 12.0f) / 960.0f);   // στενό παράθυρο: μικραίνουν όλα μαζί
+        const float w = 58.0f * f, gap = 3.0f * f, lead = 36.0f * f, total = lead + (float) menuCount * (w + gap) + 3.0f * f, y = 5.0f, h = 40.0f;
+        const float x = jlimit (6.0f, jmax (6.0f, (float) getWidth() - 6.0f - total), isSpecial ? at : at - total * 0.5f);
+        auto font = [this, f] (float s) { return hobby::makeFont (typeface, s * f).boldened(); };
+        const Colour lab (0xffb9b3ac), plain (0xff8d867f);
+
+        menuBg = { x, y - 2.0f, total, h + 4.0f };   // καλύπτει ό,τι είναι από κάτω, και τα κλικ πάνω του πιάνουν μόνο αυτό το block
+        g.setColour (hobby::kScreen); g.fillRoundedRectangle (menuBg, 9.0f);
+        g.setColour (col.withAlpha (0.35f)); g.drawRoundedRectangle (menuBg.reduced (0.5f), 9.0f, 1.0f);
+
+        const float d = 24.0f * f;
+        numRect[(size_t) b] = { x + 6.0f * f, y + (h - d) * 0.5f, d, d };
+        g.setColour (col); g.fillEllipse (numRect[(size_t) b]);
+        g.setColour (hobby::kScreen); g.setFont (font (isSpecial ? 12.0f : 15.0f)); g.drawText (isSpecial ? String ("SP") : String (b + 1), numRect[(size_t) b], Justification::centred, false);
+
+        for (int i = 0; i < menuCount; ++i)
         {
-            case 1:  p.startNewSubPath (4.0f, 11.0f); p.cubicTo (12.0f, 11.0f, 16.0f, 8.0f, 18.0f, 3.0f); break;
-            case 2:  p.startNewSubPath (4.0f, 11.0f); p.cubicTo (6.0f, 6.0f, 10.0f, 3.0f, 18.0f, 3.0f); break;
-            case 3:  p.startNewSubPath (4.0f, 3.0f);  p.lineTo (18.0f, 11.0f); break;
-            case 4:  p.startNewSubPath (4.0f, 11.0f); p.cubicTo (10.0f, 11.0f, 12.0f, 3.0f, 18.0f, 3.0f); break;
-            case 5:  p.startNewSubPath (4.0f, 11.0f); p.cubicTo (14.0f, 11.0f, 17.0f, 9.0f, 18.0f, 3.0f); break;
-            default: p.startNewSubPath (4.0f, 11.0f); p.lineTo (18.0f, 3.0f); break;
+            const Rectangle<float> r (x + lead + (float) i * (w + gap), y + 1.0f, w, h - 2.0f);
+            menuRect[(size_t) i] = r;
+            const int act = i - bkCount;
+            g.setColour (Colour (act >= 0 ? 0xff201e1d : 0xff2b2826)); g.fillRoundedRectangle (r, 7.0f);
+            if (act >= 0)
+            {
+                const bool armed = act == 3 && armedBlock == b && Time::getMillisecondCounter() < armedUntil, moving = act == 2 && moveFrom == b;
+                g.setColour (armed ? hobby::kRed : moving ? Colours::white : act == 0 && engine.isAs (b) ? lab.withAlpha (0.35f) : lab);
+                if (armed || moving) g.drawRoundedRectangle (r.reduced (0.75f), 6.5f, 1.5f);
+                drawActionIcon (g, act, { r.getCentreX(), r.getY() + 12.0f }, 0.8f * f);
+                g.setFont (font (11.5f)); g.drawText (armed ? "AGAIN" : blockActNames[act], r.withTrimmedTop (21.0f), Justification::centred, false);
+                continue;
+            }
+            g.setColour (lab); g.setFont (font (11.5f)); g.drawText (blockFnNames[i], r.withHeight (15.0f).translated (0.0f, 2.0f), Justification::centred, false);
+            Colour vc = menuPlain && menuPlain (i, b) ? plain : col;
+            const int hold = engine.holdMode[(size_t) b].load();
+            if (i == bkHold && hold >= 3) vc = hold == 3 ? col.interpolatedWith (Colour (0xffe8883a), hobby::pulse (Time::getMillisecondCounterHiRes() * 0.001 * 1.5)) : Colour (0xffe8883a);   // AL Capture: αναβοσβήνει πορτοκαλί
+            g.setColour (vc); g.setFont (font (17.0f));
+            auto v = r.withTrimmedTop (16.0f).reduced (3.0f * f, 0.0f);
+            if (i == bkCurve)
+            {
+                g.strokePath (curveShape (engine.curveMode[(size_t) b].load(), { r.getX() + 11.0f * f, r.getBottom() - 17.0f, 18.0f * f, 11.0f }), PathStrokeType (2.0f));
+                v = v.withTrimmedLeft (30.0f * f);
+            }
+            g.drawFittedText (menuValue ? menuValue (i, b) : String(), v.toNearestInt(), Justification::centred, 1, 0.5f);
         }
-        p.applyTransform (AffineTransform::translation (-11.0f, -7.0f).scaled (z).translated (r.getCentre()));
-        return p;
+    }
+
+    void menuClick (int i, int b, int clicks)
+    {
+        const int act = i - bkCount;
+        if (act != 2) moveFrom = -1;
+        if (i == bkOct && clicks >= 2)      { if (onTranspose) onTranspose (b, 0); }   // διπλό κλικ: πίσω στο μηδέν
+        else if (i == bkKey && clicks >= 2) { if (onSemitone) onSemitone (b, 0); }
+        else if (act < 0)                   { if (onMenuClick) onMenuClick (i, b); }
+        else if (act == 0)                  { if (! engine.isAs (b) && onRedoZone) onRedoZone (b); }
+        else if (act == 1)                  { if (onSwapInstrument) onSwapInstrument (b); }
+        else if (act == 2)                  { moveFrom = moveFrom == b ? -1 : b; if (moveFrom >= 0 && onMoveArm) onMoveArm(); }   // μετά πατάς το άλλο block
+        else if (armedBlock == b && Time::getMillisecondCounter() < armedUntil) { armedBlock = expanded = -1; if (onRemoveBlock) onRemoveBlock (b); }   // σβήσιμο: δύο πατήματα
+        else
+        {
+            armedBlock = b; armedUntil = Time::getMillisecondCounter() + 3000;
+            Component::SafePointer<KeyboardView> sp (this);
+            Timer::callAfterDelay (3100, [sp] { if (sp != nullptr) sp->repaint(); });
+        }
+        repaint();
     }
 
     int noteAtX (float x) const
@@ -2606,8 +2475,11 @@ private:
     std::array<Span, flow::numBlocks> spans;
     int expanded = -1;
     int lastSelSeen = -2;
-    std::array<Rectangle<float>, flow::numBlocks> silentRect;
-    std::array<Rectangle<float>, flow::numBlocks> numRect, holdRect, curveRect, trRect, semiRect, chordRect, barRect, xRect, swapRect, spRect, mfRect, fRect, redoRect;
+    std::array<Rectangle<float>, flow::numBlocks> numRect, barRect;
+    std::array<Rectangle<float>, (size_t) menuCount> menuRect;
+    int menuHit = -1, moveFrom = -1;   // ποιο πλακίδιο πατιέται· ποιο block περιμένει το άλλο για MOVE
+    float menuY = 0.0f;
+    bool menuDragged = false;
     int armedBlock = -1;
     uint32 armedUntil = 0;
     float kw = 1.0f, labelY = 46.0f, keysY = 77.0f;

@@ -111,22 +111,27 @@ int main (int argc, char** argv)
         auto sig = [&] { const auto a = m.s88BlockSig(); Image l (Image::RGB, 480, 272, true), r (Image::RGB, 480, 272, true); Graphics gl (l), g2 (r); m.drawS88Block (gl, g2); return a; };
         m.selectBlock (0); e.followBlock[0] = 1;
         OK (m.s88BlockOpen() && m.s88Row == 0);
-        knob (5, 1); OK (e.holdMode[0].load() == 2 && m.s88BlockValue (MainComponent::bkHold, 0) == "Chord"); knob (5, 1); OK (e.holdMode[0].load() == 2); knob (5, -1); OK (e.holdMode[0].load() == 0);
+        knob (5, 1); OK (e.holdMode[0].load() == 2 && m.s88BlockValue (bkHold, 0) == "Chord"); knob (5, 1); OK (e.holdMode[0].load() == 2); knob (5, -1); OK (e.holdMode[0].load() == 0);
         knob (6, 1); OK (trOctaves (e.transpose[0].load()) == 3); knob (6, -1); OK (e.transpose[0].load() == 0);
-        knob (7, 1); OK (e.transpose[0].load() == 3 && m.s88BlockValue (MainComponent::bkKey, 0).startsWith ("D")); knob (7, -1); OK (e.transpose[0].load() == 0);
+        knob (7, 1); OK (e.transpose[0].load() == 3 && m.s88BlockValue (bkKey, 0).startsWith ("D")); knob (7, -1); OK (e.transpose[0].load() == 0);
         const auto before = sig(); for (int k = 0; k < 5; ++k) knob (k, 1); OK (sig() == before);               // τα 5 πρώτα δεν αλλάζουν τίποτα
         go (304); go (204, 30); go (304, 0); OK (m.s88Row == 0);                                                // γύρισε: δεν είναι άγγιγμα
         tap5(); OK (m.s88Row == 1 && sig() != before);
         go (205, 20); OK (e.followPolyBlock[0].load() == 0);                                                    // ένα μικρό σκούντημα δεν αλλάζει τίποτα
-        knob (5, 1); OK (e.mfBlock.load() == 0 && m.s88BlockValue (MainComponent::bkFollow, 0) == "Master"); knob (5, -1); OK (e.mfBlock.load() == -1 && e.followBlock[0].load() == 1); knob (5, -1); OK (e.followBlock[0].load() == 0);
-        e.followBlock[0] = e.followPolyBlock[0] = 1; m.s88BlockStep (MainComponent::bkFollow, 1); OK (e.mfBlock.load() == 0); e.mfBlock = 1; OK (m.s88BlockValue (MainComponent::bkFollow, 0) == "On");   // το Master πέρασε σε άλλο block: το παλιό δεν μένει Poly
-        e.mfBlock = 0; m.s88BlockStep (MainComponent::bkFollow, -1); OK (m.s88BlockValue (MainComponent::bkFollow, 0) == "Poly"); e.followBlock[0] = e.followPolyBlock[0] = 0;
-        knob (6, 1); OK (e.liveSilent[0].load() == 0); knob (6, -1); OK (e.liveSilent[0].load() == 1);
-        knob (7, 1); OK (e.repeatMode[0].load() == 2); knob (7, -1); OK (e.repeatMode[0].load() == 0);
+        knob (5, 1); OK (e.followBlock[0].load() == 1 && e.followPolyBlock[0].load() == 1 && e.mfBlock.load() == -1 && m.s88BlockValue (bkFollow, 0) == "Poly");   // το FOLLOW δεν φτάνει στο Master
+        knob (5, -1); knob (5, -1); OK (e.followBlock[0].load() == 0 && e.followPolyBlock[0].load() == 0); knob (5, 1); OK (e.followBlock[0].load() == 1);
+        knob (6, 1); OK (e.mfBlock.load() == 0 && m.s88BlockValue (bkMaster, 0) == "On" && m.s88BlockValue (bkFollow, 0).toUTF8()[0] != 'O');
+        { const int p0 = e.followPolyBlock[0].load(), f0 = e.followBlock[0].load(); knob (5, -1); OK (e.followPolyBlock[0].load() == p0 && e.followBlock[0].load() == f0); }   // στο Master το FOLLOW δεν αλλάζει
+        knob (6, -1); OK (e.mfBlock.load() == -1 && m.s88BlockValue (bkMaster, 0) == "Off"); e.mfBlock = 1; knob (6, -1); OK (e.mfBlock.load() == 1); e.mfBlock = -1;   // το Off εδώ δεν σβήνει το Master άλλου block
+        knob (7, 1); OK (e.liveSilent[0].load() == 0); knob (7, -1); OK (e.liveSilent[0].load() == 1); knob (7, 1);
         tap5(); OK (m.s88Row == 2);
         knob (5, 1); OK (e.curveMode[0].load() == 3); knob (5, -1); OK (e.curveMode[0].load() == 0);
-        knob (6, 1); OK (e.followAuto.load() == 0 && e.followType.load() == 1); knob (6, -1); OK (e.followAuto.load() == 1);
-        knob (7, 1); OK (e.isAs (0) && e.asPct[0].load() > 5); knob (7, -1); knob (7, -1); OK (! e.isAs (0) && e.lo[0].load() == 36 && e.hi[0].load() == 47);
+        knob (6, 1); OK (e.repeatMode[0].load() == 2); knob (6, -1); OK (e.repeatMode[0].load() == 0);
+        knob (7, 1); OK (e.isSp (0) && m.s88BlockValue (bkSpecial, 0) == "On"); sig(); knob (7, 1); OK (e.isSp (0)); knob (7, -1); OK (! e.isSp (0)); knob (7, -1); OK (! e.isSp (0));
+        tap5(); OK (m.s88Row == 3 && m.s88BlockWhat (7) == -1);
+        knob (5, 1); OK (e.followAuto.load() == 0 && e.followType.load() == 1); knob (5, -1); OK (e.followAuto.load() == 1);
+        knob (6, 1); OK (e.isAs (0) && e.asPct[0].load() > 5); knob (6, -1); knob (6, -1); OK (! e.isAs (0) && e.lo[0].load() == 36 && e.hi[0].load() == 47);
+        { const auto a = sig(); knob (7, 1); OK (sig() == a); }                                                // η άδεια θέση
         tap5(); OK (m.s88Row == 0);
         // επιλογή block, set και +
         go (100, -1); OK (m.selected == 0); go (100, 1); OK (m.selected == 1); go (100, 1); go (100, 1); OK (m.selected == -1 && m.s88Cursor() == 3); sig();
@@ -149,6 +154,41 @@ int main (int argc, char** argv)
         go (2); OK (m.s88ShownNumber (0) == 2); sig(); go (5); OK (m.selected == 1 && m.s88Act == MainComponent::actMove);
         go (2); go (2); OK (m.s88Pend[0] == 1); pump (800); OK (m.s88Pend[1] == 2 && m.s88PendCount() == 3); go (100, 1); OK (m.s88Act == MainComponent::actDelete && m.s88PendCount() == 0);   // έφυγε από το MOVE χωρίς πάτημα
         m.selectBlock (2); go (1); for (int i = 0; i < 3; ++i) go (100, 1); go (1); go (1); pump (60); OK (! m.isActive (2) && m.isActive (0) && m.isActive (1) && m.s88Act == -1); sig();
+        // ---- το ίδιο μενού στον Mac: ο αριθμός πάνω από τα πλήκτρα ----
+        {
+            auto& k = m.keyboardView;
+            m.setVisible (true); m.setSize (1400, 860); put (2, "Plug 3"); m.selectBlock (0); pump (60);
+            auto paint = [&] { Image im (Image::RGB, k.getWidth(), k.getHeight(), true); Graphics g (im); k.paint (g); };
+            auto ev = [&] (Point<float> p, Point<float> from, int clicks) { return MouseEvent (Desktop::getInstance().getMainMouseSource(), p, ModifierKeys::leftButtonModifier, MouseInputSource::defaultPressure, 0, 0, 0, 0, &k, &k, Time::getCurrentTime(), from, Time::getCurrentTime(), clicks, p != from); };
+            auto press = [&] (Point<float> p, int clicks = 1) { k.mouseDown (ev (p, p, clicks)); k.mouseUp (ev (p, p, clicks)); paint(); };
+            auto tile = [&] (int i, int clicks = 1) { press (k.menuRect[(size_t) i].getCentre(), clicks); };
+            auto drag = [&] (int i, float dy) { const auto p = k.menuRect[(size_t) i].getCentre(); k.mouseDown (ev (p, p, 1)); k.mouseDrag (ev (p.translated (0, dy * 0.5f), p, 1)); k.mouseDrag (ev (p.translated (0, dy), p, 1)); k.mouseUp (ev (p.translated (0, dy), p, 1)); paint(); };
+            auto val = [&] (int w) { return m.s88BlockValue (w, 0); };
+            e.followBlock[0] = e.followPolyBlock[0] = 0; e.mfBlock = -1;
+            paint(); press (k.numRect[0].getCentre()); OK (k.expanded == 0 && ! k.menuBg.isEmpty() && k.menuRect[14].getRight() < (float) k.getWidth());
+            tile (bkHold); OK (val (bkHold) == "Note"); tile (bkHold); OK (val (bkHold) == "Chord"); tile (bkHold); OK (val (bkHold) == "Off");
+            drag (bkHold, -30); OK (val (bkHold) == "Chord"); drag (bkHold, 60); OK (val (bkHold) == "Off");
+            tile (bkOct); OK (val (bkOct) == "+1"); tile (bkOct, 2); OK (val (bkOct) == "0"); drag (bkOct, 30); OK (val (bkOct) == "-2"); tile (bkOct, 2); OK (val (bkOct) == "0");
+            tile (bkKey); OK (e.transpose[0].load() == 1); tile (bkKey, 2); OK (e.transpose[0].load() == 0); drag (bkKey, -30); OK (e.transpose[0].load() == 2); tile (bkKey, 2);
+            tile (bkFollow); OK (val (bkFollow) == "On"); tile (bkFollow); OK (val (bkFollow) == "Poly"); tile (bkFollow); OK (val (bkFollow) == "Off");
+            tile (bkMaster); OK (e.mfBlock.load() == 0 && m.s88BlockPlain (bkFollow, 0)); tile (bkFollow); OK (e.followBlock[0].load() == 0); tile (bkMaster); OK (e.mfBlock.load() == -1);
+            tile (bkLive); OK (val (bkLive) == "Silent"); tile (bkLive); OK (val (bkLive) == "On");
+            tile (bkCurve); OK (val (bkCurve) == "2"); for (int i = 1; i < flow::numCurves; ++i) tile (bkCurve); OK (val (bkCurve) == "1");
+            tile (bkRepeat); OK (val (bkRepeat) == "Once"); tile (bkRepeat); OK (val (bkRepeat) == "Hold"); tile (bkRepeat); OK (val (bkRepeat) == "Loop");
+            tile (bkSpecial); OK (e.isSp (0) && val (bkSpecial) == "On" && k.expanded == 0); tile (bkLive); OK (e.liveSilent[0].load() == 0); tile (bkSpecial); OK (! e.isSp (0));
+            tile (bkScale); OK (e.followAuto.load() == 0 && e.followType.load() == 0); tile (bkScale); OK (e.followType.load() == 1); tile (bkScale); OK (e.followAuto.load() == 1);
+            tile (bkAssist); OK (e.isAs (0)); { const int p0 = e.asPct[0].load(); drag (bkAssist, 13); OK (e.asPct[0].load() == p0 - 10); } tile (bkCount); OK (e.pendingBlock() < 0); tile (bkAssist); OK (! e.isAs (0) && e.lo[0].load() == 36);
+            tile (bkCount); OK (e.pendingBlock() == 0); m.s88ZoneCancel(); paint(); if (k.expanded != 0) press (k.numRect[0].getCentre());
+            tile (bkCount + 3); OK (m.isActive (0) && k.armedBlock == 0); k.armedUntil = 0; tile (bkCount + 3); OK (m.isActive (0)); k.armedBlock = -1;   // πέρασαν τα 3 δλ: θέλει πάλι δύο
+            { int from = -1, to = -1; auto keep = k.onMoveBlock; k.onMoveBlock = [&] (int a, int b) { from = a; to = b; };
+              const auto other = [&] { return Point<float> ((k.spans[1].l + k.spans[1].r) * 0.5f, k.keysY + 50.0f); };
+              tile (bkCount + 2); OK (k.moveFrom == 0); tile (bkCount + 2); OK (k.moveFrom == -1); press (other()); OK (from == -1 && m.selected == 1);   // ακύρωση: το πλήκτρο απλώς διαλέγει block
+              m.selectBlock (0); paint(); press (k.numRect[0].getCentre()); tile (bkCount + 2); press (other()); OK (from == 0 && to == 1 && k.expanded == -1 && m.selected == 0); k.onMoveBlock = keep; }
+            m.swapBlockNumbers (0, 6); OK (m.isActive (0) && m.isActive (6) && m.s88PendCount() == 0);   // άλλο set: δεν γίνεται
+            { const int l0 = e.lo[0].load(), l1 = e.lo[1].load(); OK (l0 != l1); m.swapBlockNumbers (0, 1); OK (m.s88PendCount() == 0 && m.pendingSelect == 1 && m.loadingSlots.contains (0) && m.loadingSlots.contains (1)); pump (200); }   // τα ψεύτικα plugins δεν ξαναφορτώνουν
+            put (2, "Plug 3"); m.selectBlock (2); paint(); press (k.numRect[2].getCentre()); OK (k.expanded == 2); tile (bkCount + 3); tile (bkCount + 3); pump (60); OK (! m.isActive (2) && k.expanded == -1);
+            for (int w : { 900, 1100, 2000 }) { m.setSize (w, 860); pump (60); put (1, "Plug 2"); m.selectBlock (1); k.expanded = 1; paint(); OK (k.menuRect[0].getX() > 0 && k.menuRect[14].getRight() <= (float) k.getWidth()); }
+        }
         std::printf ("block: %d έλεγχοι, %d αποτυχίες\n", cnt, bad); std::fflush (stdout); _exit (bad ? 1 : 0);
     }
     if (mode == "list")   // η λίστα plugins του S88: τοίχος, τα αγαπημένα πρώτα
