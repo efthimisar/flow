@@ -2621,118 +2621,13 @@ private:
 };
 
 //==============================================================================
-// Κεφαλίδα του πάνελ plugin: τίτλος, CPU, κυκλάκια αλυσίδας FX και "M" για το master FX.
-class PanelHeader : public Component
+// Τι δείχνει τώρα το Flow: τα γράφει το MainComponent και τα ζωγραφίζει το LoopsView. Οι αλυσίδες των εφέ είναι στις ρυθμίσεις (Effects).
+struct PanelInfo
 {
-public:
-    explicit PanelHeader (Typeface::Ptr face) : typeface (face) {}
-
-    // δεδομένα που ορίζει το MainComponent
     bool midiActive = false;   // τελεία: το Flow ακούει MIDI
     String title, chordName, notice;
     Colour noticeColour { Colour (0xffe8837a) };
-    Colour accent { Colour (0xff9ad4a8) };
-    int numCircles = 0;       // πόσα FX έχει η αλυσίδα που φαίνεται
-    int activeCircle = -1;    // ποιο δείχνει ο editor
-    bool masterMode = false;
-    bool canAdd = true;
     float cpu = 0.0f;
-    bool showActions = false;          // κουμπιά αλλαγής / αφαίρεσης του plugin που φαίνεται
-    int64 armedUntilMs = 0;            // το κουμπί αφαίρεσης περιμένει δεύτερο πάτημα μέχρι αυτή τη στιγμή
-
-    std::function<void (int)> onCircle, onCircleMenu;
-    std::function<void()> onPlus, onMaster, onReplace, onRemove;
-
-    void paint (Graphics& g) override
-    {
-        const float h = (float) getHeight();
-
-        // δεξιά: M | + 3 2 1  (η σειρά: 1 2 3 + | M)
-        constexpr float D = 22.0f, gap = 5.0f;
-        const int n = numCircles;
-        const float total = (float) n * (D + gap) + (canAdd ? D : 0.0f) + 12.0f + 1.0f + 12.0f + D;
-        float x = (float) getWidth() - 12.0f - total;
-        const float y = (h - D) * 0.5f;
-
-        circles.clear();
-        auto disc = [&] (Rectangle<float> r, Colour fill, const String& txt, Colour tc)
-        {
-            g.setColour (fill);
-            g.fillEllipse (r);
-            g.setColour (tc);
-            g.setFont (hobby::makeFont (typeface, 13.0f));
-            g.drawText (txt, r, Justification::centred, false);
-        };
-        for (int i = 0; i < n; ++i)
-        {
-            const Rectangle<float> r (x, y, D, D);
-            circles.push_back (r);
-            const bool on = i == activeCircle;
-            const Colour col = masterMode ? hobby::kPeach : accent;
-            disc (r, on ? col.darker (0.45f) : col.withAlpha (0.35f), String (i + 1), on ? Colours::white : col.darker (0.6f));
-            x += D + gap;
-        }
-
-        plusRect = {};
-        if (canAdd)
-        {
-            plusRect = { x, y, D, D };
-            // ανάγλυφο «+», χωρίς κύκλο
-            const float pcx = plusRect.getCentreX(), pcy = plusRect.getCentreY();
-            auto plusAt = [&] (float dx, float dy, Colour c)
-            {
-                g.setColour (c);
-                g.fillRect (pcx + dx - 6.0f, pcy + dy - 1.0f, 12.0f, 2.0f);
-                g.fillRect (pcx + dx - 1.0f, pcy + dy - 6.0f, 2.0f, 12.0f);
-            };
-            plusAt (1.0f, 1.5f, Colours::white.withAlpha (0.9f));
-            plusAt (-0.8f, -0.8f, Colour (0xffcdc1b4));
-            plusAt (0.0f, 0.0f, Colour (0xff968a7e));
-            x += D;
-        }
-
-        x += 12.0f;
-        g.setColour (Colour (0xffc9bfb3));
-        g.fillRect (x, y + 2.0f, 1.0f, D - 4.0f);
-        x += 13.0f;
-
-        masterRect = { x, y, D, D };
-        {   // ανάγλυφο «M», χωρίς κύκλο (σκούρο όταν είναι ενεργό το master FX)
-            g.setFont (hobby::makeFont (typeface, 17.0f).boldened());
-            g.setColour (Colours::white.withAlpha (0.9f)); g.drawText ("M", masterRect.translated (1.0f, 1.5f), Justification::centred, false);
-            g.setColour (Colour (0xffcdc1b4)); g.drawText ("M", masterRect.translated (-0.8f, -0.8f), Justification::centred, false);
-            g.setColour (masterMode ? hobby::kPeach.darker (0.5f) : Colour (0xff968a7e)); g.drawText ("M", masterRect, Justification::centred, false);
-        }
-    }
-
-    // μόνο τα κυκλάκια, το + και το M πιάνουν κλικ: το υπόλοιπο (π, Flow) περνά στο πάνω παράθυρο
-    bool hitTest (int x, int y) override
-    {
-        const Point<float> p ((float) x, (float) y);
-        if (masterRect.expanded (3.0f).contains (p) || plusRect.expanded (3.0f).contains (p)) return true;
-        for (const auto& c : circles)
-            if (c.expanded (3.0f).contains (p)) return true;
-        return false;
-    }
-
-    void mouseDown (const MouseEvent& e) override
-    {
-        const auto p = e.position;
-        if (masterRect.expanded (3.0f).contains (p)) { if (onMaster) onMaster(); return; }
-        if (plusRect.expanded (3.0f).contains (p)) { if (onPlus) onPlus(); return; }
-        for (size_t i = 0; i < circles.size(); ++i)
-            if (circles[i].expanded (3.0f).contains (p))
-            {
-                if (e.mods.isPopupMenu()) { if (onCircleMenu) onCircleMenu ((int) i); }
-                else if (onCircle) onCircle ((int) i);
-                return;
-            }
-    }
-
-private:
-    Typeface::Ptr typeface;
-    std::vector<Rectangle<float>> circles;
-    Rectangle<float> plusRect, masterRect, replaceRect, removeRect;
 };
 
 

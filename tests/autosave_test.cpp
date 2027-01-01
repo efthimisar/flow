@@ -6,6 +6,7 @@
 //   autosave_test list   η λίστα plugins του S88: ο τοίχος
 //   autosave_test fx     οι οθόνες FX και MIDI FX του S88
 //   autosave_test rings  η οθόνη Orb Rings του S88
+//   autosave_test settings   οι ρυθμίσεις, το Light / Dark και οι αλυσίδες των εφέ
 //   autosave_test s88 <serum_default_state.bin>   οι οθόνες των plugins στο S88, από τα κουμπιά του (Serum 2, s88.json, plugin χωρίς οθόνες)
 // Θέλει JUCE_MODAL_LOOPS_PERMITTED=1. MainT.cpp = το Main.cpp χωρίς το START_JUCE_APPLICATION.
 #include <sstream>
@@ -222,6 +223,72 @@ int main (int argc, char** argv)
         go (37); OK (m.s88Chain == 0 && m.s88BlockOpen()); go (38); go (35); OK (m.s88Chain == 0 && e.pendingBlock() < 0); go (35); OK (e.pendingBlock() >= 0);   // Block: πίσω, και μετά νέο block
         std::printf ("fx: %d έλεγχοι, %d αποτυχίες\n", cnt, bad); std::fflush (stdout); _exit (bad ? 1 : 0);
     }
+    if (mode == "settings")   // οι ρυθμίσεις, το Light / Dark και οι αλυσίδες των εφέ, με πατήματα ποντικιού
+    {
+        { static DynamicLibrary x11 ("libX11.so.6"); using Fn = int (*) (void*, void*); if (auto* set = reinterpret_cast<Fn (*) (Fn)> (x11.getFunction ("XSetErrorHandler"))) set ([] (void*, void*) { return 0; }); }
+        auto put = [&] (int i, const char* n) { e.swapPlugin (i, std::unique_ptr<AudioPluginInstance> (new OwnPlug (n, { 1, 2 })), false); e.setZone (i, 36 + (i % 6) * 12, 47 + (i % 6) * 12); };
+        put (0, "Prisma Synth");
+        const File sets = m.setsDir(); sets.createDirectory(); m.currentSetName = "Sunday";
+        for (auto* q : { "Bells", "Slow four", "Improv 3", "Night drive", "Kalimba", "Sunday" }) { m.settingsScreen.host.saveSetNamed (q); }
+        put (1, "Wave Drum"); put (2, "Serum 2"); m.selectBlock (0);
+        auto fx = [&] (int t, const char* n) { e.addFx (t, std::unique_ptr<AudioPluginInstance> (new OwnPlug (n, { 1, 2 }))); };
+        for (auto* q : { "Echo Tape", "Hall", "Comp" }) fx (0, q);
+        fx (-2, "Comp"); fx (-1, "EQ"); fx (-1, "Limiter");
+        auto& s = m.settingsScreen; using S = SettingsScreen;
+        for (auto* n : { "Diva", "Spire", "Serum 2 FX", "Cthulhu" }) { PluginDescription d; d.name = n; d.pluginFormatName = "VST3"; d.fileOrIdentifier = n; m.knownPlugins.addType (d); }
+        m.setSize (1097, 782); pump (50);
+        m.setDark (true);
+        auto shot = [&] { pump (30); m.createComponentSnapshot (m.getLocalBounds()); };   // ζωγραφίζει τα πάντα
+        // πάτημα σε κουμπί: το κέντρο του, στην ίδια διαδρομή με το ποντίκι
+        auto click = [&] (int x, int y) { const Point<float> p ((float) x, (float) y); const MouseEvent ev (Desktop::getInstance().getMainMouseSource(), p, ModifierKeys::leftButtonModifier, 1.0f, 0, 0, 0, 0, &s, &s, Time::getCurrentTime(), p, Time::getCurrentTime(), 1, false); s.mouseDown (ev); s.mouseUp (ev); };
+        auto find = [&] (std::function<bool (juce::Rectangle<int>)> f) { juce::Image im (juce::Image::RGB, s.getWidth(), s.getHeight(), true); { Graphics g (im); s.paint (g); } std::vector<juce::Rectangle<int>> v; for (auto& h : s.hits) if (f (h.r)) v.push_back (h.r); return v; };
+        m.folderTile.onClick(); OK (s.isVisible() && s.page == S::Sets);
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            m.setSize (pass ? 880 : 1097, pass ? 662 : 782); pump (40);
+            for (int i = 0; i < 7; ++i) { auto nav = find ([] (auto r) { return r.getX() == 18; }); OK (nav.size() == 8); click (nav[(size_t) i].getCentreX(), nav[(size_t) i].getCentreY()); OK ((int) s.page == i); shot(); }
+        }
+        m.setSize (1097, 782); pump (30);
+        // Light / Dark από τη σελίδα View
+        OK (hobby::dark); auto th = find ([] (auto r) { return r.getWidth() == 212; }); OK (th.size() == 2); click (th[0].getCentreX(), th[0].getCentreY()); OK (! hobby::dark); OK (! m.properties.getUserSettings()->getBoolValue ("dark", true));
+        click (th[1].getCentreX(), th[1].getCentreY()); OK (m.properties.getUserSettings()->getBoolValue ("dark", false)); m.setDark (false);
+        // Effects: διάλεξε, μετακίνησε, σβήσε, και στις τρεις αλυσίδες
+        s.showPage (S::Effects); auto names = [&] (int t) { String r; for (int i = 0; i < e.numFx (t); ++i) r << e.getFx (t, i)->getName() << ","; return r; };
+        auto chips = [&] { return find ([] (auto r) { return r.getX() >= 226 && r.getHeight() == 42; }); }; auto acts = [&] { return find ([] (auto r) { return r.getX() >= 226 && r.getHeight() == 32; }); };
+        auto c = chips(); OK (c.size() == 11); auto hit = [&] (juce::Rectangle<int> r) { click (r.getCentreX(), r.getCentreY()); };
+        hit (c[2]); OK (s.fxSel == 0); shot(); auto a = acts(); OK (a.size() == 4); hit (a[2]); OK (s.fxMoving); c = chips(); hit (c[4]); OK (names (0) == "Hall,Comp,Echo Tape,"); OK (s.fxSel == 2);
+        a = acts(); hit (a[3]); OK (e.numFx (0) == 3); a = acts(); hit (a[3]); OK (names (0) == "Hall,Comp,"); OK (s.fxSel == -1);
+        c = chips(); hit (c[8]); OK (s.fxTarget == -1 && s.fxSel == 1); a = acts(); hit (a[2]); c = chips(); hit (c[7]); OK (names (-1) == "Limiter,EQ,");
+        c = chips(); hit (c[5]); a = acts(); OK (a.size() == 3); hit (a[2]); a = acts(); hit (a[2]); OK (e.numFx (-2) == 0);
+        c = chips(); hit (c[6]); hit (c[6]); pump (30); OK (m.panelMode == panelInstrument); OK (m.pluginWindows.size() == 1 || e.getFx (-1, 0)->hasEditor() == false);
+        for (int i = 0; i < 6; ++i) fx (0, "A rather long effect name"); shot(); OK (e.numFx (0) == 8);
+        c = chips(); hit (c[11]); OK (true); s.close(); m.folderTile.onClick(); s.showPage (S::Effects);
+        // το + ανοίγει τη λίστα των plugins πάνω στην οθόνη
+        c = chips(); hit (c.back()); pump (30); OK (! s.isVisible()); OK (m.loopsView.getList().isVisible()); m.loopsView.getList().close();
+        // χωρίς S88: VST, MIDI FX και FX από τα κουμπιά αριστερά και από το Effects (block 0: το instrument, κενή θέση MIDI FX)
+        s.close(); while (e.numFx (0) > 1) m.removeFxAt (0, e.numFx (0) - 1);
+        m.refreshAll(); OK (m.mfxTile.getRight() < m.fxTile.getX() && m.motionTile.getRight() < m.recTile.getX());
+        m.mfxTile.onClick(); pump (30); OK (m.loopsView.getList().isVisible()); m.loopsView.getList().close();
+        e.setMidiFx (0, std::unique_ptr<AudioPluginInstance> (new OwnPlug ("Stepic", { 1, 2 })));
+        m.mfxTile.onClick(); pump (30); OK (m.panelMode == panelMidiFx); m.fxTile.onClick(); pump (30); OK (m.panelMode == panelFx && ! s.isVisible());
+        m.vstTile.onClick(); pump (30); OK (m.panelMode == panelInstrument);
+        fx (0, "Hall"); m.fxTile.onClick(); OK (s.isVisible() && s.page == S::Effects);
+        c = chips(); hit (c[1]); OK (s.fxTarget == -3); a = acts(); OK (a.size() == 3); hit (a[2]); OK (e.getMidiFx (0) != nullptr); a = acts(); hit (a[2]); OK (e.getMidiFx (0) == nullptr);
+        c = chips(); hit (c[1]); pump (30); OK (! s.isVisible() && m.loopsView.getList().isVisible()); m.loopsView.getList().close();
+        m.fxTile.onClick(); c = chips(); hit (c[0]); OK (s.fxTarget == -4); a = acts(); hit (a[1]); pump (30); OK (m.loopsView.getList().isVisible()); m.loopsView.getList().close();
+        m.fxTile.onClick(); c = chips(); hit (c[0]); a = acts(); hit (a[2]); OK (e.getPlugin (0) != nullptr); a = acts(); hit (a[2]); pump (30); OK (e.getPlugin (0) == nullptr);
+        // Sets: όνομα, διπλό πάτημα στο New, BROWSE από το Jam
+        m.folderTile.onClick(); OK (s.page == S::Effects); s.showPage (S::Sets); s.setNaming (true); s.nameEditor.setText ("Fresh"); shot(); s.doSave(); OK (m.currentSetName == "Fresh" && ! s.naming); OK (s.sets().size() == 7);
+        s.twice ("new", s.host.newSet); OK (e.getPlugin (1) != nullptr);
+        s.close(); s.openLoad(); OK (s.isPicking()); const int p0 = s.pick; s.movePick (1); OK (s.pick == p0 + 1); for (int i = 0; i < 9; ++i) s.movePick (1); OK (s.pick == 6); m.setSize (880, 662); shot(); OK (s.scroll > 0); s.goBack(); OK (! s.isVisible() && ! s.isPicking());
+        s.open(); OK (! s.isPicking() && s.page == S::Sets);
+        // Control: διάλεξε πεντάλ· Panic· μικρότερο παράθυρο
+        s.host.pedalLearn (2); s.showPage (S::Control); shot(); OK (e.pedalLearn.load() == 2); e.cancelLearns();
+        s.showPage (S::OrbKnobs); shot(); s.goBack(); OK (s.page == S::Control && s.isVisible()); s.showPage (S::Smart); shot(); s.goBack(); OK (s.page == S::Sound);
+        m.setSize (MainComponent::minWinW(), MainComponent::minWinH()); s.showPage (S::Sound); shot(); OK (s.maxScroll > 0);
+        e.linear.clear(); std::printf ("settings: %d έλεγχοι, %d αποτυχίες\n", cnt, bad); std::fflush (stdout); _exit (bad ? 1 : 0);
+    }
+
     if (mode == "rings")   // η οθόνη Orb Rings του S88
     {
         {   // xvfb χωρίς window manager, όπως στο fx

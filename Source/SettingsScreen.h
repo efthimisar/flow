@@ -1,5 +1,5 @@
 #pragma once
-// Οθόνη ρυθμίσεων μέσα στο Flow: πλέγμα από πλακάκια και μία καρτέλα για το καθένα (χωρίς λίστες και χωρίς παράθυρα).
+// Οθόνη ρυθμίσεων μέσα στο Flow: αριστερά οι ομάδες, δίπλα το περιεχόμενό τους (χωρίς παράθυρα και χωρίς πράσινο).
 // Το Main δίνει τις λειτουργίες μέσω του Host· εδώ υπάρχει μόνο η εμφάνιση και τα κλικ.
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "HobbyStyle.h"
@@ -22,14 +22,20 @@ public:
     };
     struct SetInfo { juce::String name, date; juce::Image thumb; bool current = false; juce::File file; };
 
-    struct ToolItem { juce::String glyph, label, tip; juce::Colour colour; bool enabled = true, armed = false; std::function<void()> fn; };
     struct OrbKnob { bool bound = false; juce::String name; float value = 0.0f; };
 
     struct PluginRow { juce::String name, format, key; int type = -1; bool on = true; };   // type: 0 = VST, 1 = FX, 2 = MIDI FX, -1 = άγνωστο
 
+    struct FxChain { juce::String title; int target = 0; juce::Colour colour; juce::StringArray names; bool canAdd = true; };   // target: block, -1 Master, -2 Audio In, -3 MIDI FX, -4 VST (το instrument του block)
+
     struct Host
     {
-        std::function<std::vector<ToolItem>()> tools;          // εργαλεία του επιλεγμένου block
+        std::function<std::vector<FxChain>()> fxChains;        // Effects: το επιλεγμένο block, το Audio In, το Master
+        std::function<void (int)> fxAdd;
+        std::function<void (int, int)> fxOpen, fxSwap, fxDelete;
+        std::function<void (int, int, int)> fxMove;            // από, σε
+        std::function<bool()> darkGet;                         // Light / Dark
+        std::function<void (bool)> darkSet;
         std::function<std::vector<OrbKnob>()> orbKnobs;        // 16 αναθέσεις του orb
         std::function<void (int)> orbAssign, orbClear;
         std::function<int()> orbLearnSlot;   // θέση που περιμένει παράμετρο, αλλιώς -1         // θέση 0..15
@@ -98,69 +104,72 @@ public:
         nameEditor.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff36322f));
         nameEditor.setColour (juce::TextEditor::textColourId, juce::Colour (0xffe6e0d8));
         nameEditor.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff3e3a37));
-        nameEditor.setColour (juce::TextEditor::focusedOutlineColourId, hobby::kOn);
-        nameEditor.setColour (juce::CaretComponent::caretColourId, hobby::kOn);
-        nameEditor.setIndents (14, 10);
+        nameEditor.setColour (juce::TextEditor::focusedOutlineColourId, white());
+        nameEditor.setColour (juce::CaretComponent::caretColourId, white());
+        nameEditor.setIndents (14, 8);
         nameEditor.onReturnKey = [this] { doSave(); };
+        nameEditor.onEscapeKey = [this] { setNaming (false); };
     }
     ~SettingsScreen() override { stopTimer(); }
 
     Host host;
     std::function<void()> onChanged, onClose;
 
-    // η οθόνη Smart master ανοίγει απευθείας από το δικό της κουμπί (όχι από το πλέγμα των ρυθμίσεων)
-    void openSmart()
-    {
-        open();
-        direct = true; page = Smart;
-        repaint();
-    }
+    // οι ομάδες της αριστερής στήλης· Smart και OrbKnobs ανοίγουν μέσα από το Sound και το Control
+    enum Page { Sets = 0, Export, Effects, Sound, Control, Plugins, View, numGroups, Smart = numGroups, OrbKnobs };
+    Page page = Sets;   // το άνοιγμα ξαναδείχνει την τελευταία ομάδα
+
+    // η οθόνη Smart master ανοίγει απευθείας από το δικό της κουμπί
+    void openSmart() { open(); direct = true; page = Smart; repaint(); }
     // η λίστα των sets από το Maschine Jam: BROWSE ανοίγει / κλείνει, ο encoder διαλέγει, πάτημα φορτώνει
     int pick = -1;
     bool pickInView = false;
+    void openEffects() { showPage (Effects); }   // το κουμπί FX, όταν το block έχει πολλά εφέ
     void openLoad()
     {
-        open(); direct = true; page = Load; pick = 0;
-        const auto sets = host.listSets ? host.listSets() : std::vector<SetInfo>();
-        for (int i = 0; i < (int) sets.size(); ++i) if (sets[(size_t) i].current) pick = i;
+        open(); direct = true; page = Sets; pick = 0;
+        const auto& s = sets (true);
+        for (int i = 0; i < (int) s.size(); ++i) if (s[(size_t) i].current) pick = i;
         pickInView = true; repaint();
     }
-    bool isPicking() const { return isVisible() && page == Load && pick >= 0; }
+    bool isPicking() const { return isVisible() && page == Sets && pick >= 0; }
     void movePick (int d)
     {
-        const int n = host.listSets ? (int) host.listSets().size() : 0;
+        const int n = (int) sets().size();
         if (n > 0) { pick = juce::jlimit (0, n - 1, pick + d); pickInView = true; repaint(); }
     }
     void loadPick()
     {
-        const auto sets = host.listSets ? host.listSets() : std::vector<SetInfo>();
-        if (! juce::isPositiveAndBelow (pick, (int) sets.size())) return;
-        const auto f = sets[(size_t) pick].file;
+        const auto& s = sets (true);
+        if (! juce::isPositiveAndBelow (pick, (int) s.size())) return;
+        const auto f = s[(size_t) pick].file;
         close();
         if (host.loadSet) host.loadSet (f);
     }
     bool isSmartDirect() const { return isVisible() && direct && page == Smart; }
     void open()
     {
-        direct = false;
-        page = Home; pick = -1; selTile = -1; loadScroll = 0; saved = false; waitPanic = false;
-        nameEditor.setVisible (false);
+        if (direct || page >= numGroups) page = page == Smart ? Sound : page == OrbKnobs ? Control : page;
+        direct = false; pick = -1;
+        showPage (page);
+        sets (true);
         setVisible (true); toFront (false);
         startTimerHz (12);
-        repaint();
     }
     void close()
     {
-        stopTimer();
-        nameEditor.setVisible (false);
-        setVisible (false);
+        hideForPanel();
         if (onClose) onClose();
     }
-    void hideForPanel() { stopTimer(); nameEditor.setVisible (false); setVisible (false); }   // χωρίς onClose: επιστρέφει με open()
-    // Esc: πίσω στο πλέγμα, και από το πλέγμα κλείνει
-    bool goBack() { if (page == Home || direct) { close(); return true; } showPage (backPage()); return true; }
-
-    void resized() override { layoutEditor(); }
+    void hideForPanel() { stopTimer(); setNaming (false); setVisible (false); }   // χωρίς onClose: επιστρέφει με open()
+    // Esc: από το Smart και τα Orb knobs πίσω στην ομάδα τους, αλλιώς κλείνει
+    bool goBack()
+    {
+        if (naming) setNaming (false);
+        else if (direct || page < numGroups) close();
+        else showPage (page == Smart ? Sound : Control);
+        return true;
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -168,39 +177,53 @@ public:
         hits.clear();
         g.setColour (hobby::kScreen);
         g.fillRoundedRectangle (getLocalBounds().toFloat(), 14.0f);
+        clip = getLocalBounds();
 
-        static const char* titles[] = { "SETTINGS", "SAVE SET", "LOAD SET", "RESTORE LAST SESSION", "EXPORT", "MASTER OUTPUT", "PANIC", "ORB IMAGES", "LOOP RECORDING", "MIDI LEARN", "WINDOW SIZE", "SMART MASTER", "BLOCK TOOLS", "ORB KNOBS", "SETS", "VOLUME PEDALS", "MY PLUGINS" };
-        g.setColour (dim()); g.setFont (font (13.0f, true));
-        g.drawText (titles[(int) page], 40, 26, 500, 20, Justification::centredLeft, false);
-        {
-            const Rectangle<int> r (getWidth() - 40 - 26, 22, 26, 26);
-            g.setColour (hov (r) ? Colour (0xff4a4440) : Colour (0xff36322f));
-            g.fillEllipse (r.toFloat());
-            g.setColour (txt());
-            g.drawLine ((float) r.getX() + 8.0f, (float) r.getY() + 8.0f, (float) r.getRight() - 8.0f, (float) r.getBottom() - 8.0f, 2.0f);
-            g.drawLine ((float) r.getX() + 8.0f, (float) r.getBottom() - 8.0f, (float) r.getRight() - 8.0f, (float) r.getY() + 8.0f, 2.0f);
-            hits.push_back ({ r, [this] { if (page == Home || direct) close(); else showPage (backPage()); } });
+        {   // ✕: κλείνει (στο Smart και στα Orb knobs: πίσω)
+            const Rectangle<int> r (getWidth() - 22 - 32, 20, 32, 32);
+            g.setColour (hov (r) ? Colour (0xff4a4440) : Colour (0xff3b3633)); g.fillEllipse (r.toFloat());
+            g.setColour (txt()); cross (g, r.toFloat().getCentre(), 5.5f);
+            add (r.expanded (4), [this] { goBack(); });
         }
+        if (page == Smart)
+        {
+            g.setColour (dim()); g.setFont (font (16.0f));
+            g.drawText ("Smart master", 40, 24, 300, 22, Justification::centredLeft, false);
+            paintSmart (g);
+            return;
+        }
+        paintNav (g);
 
+        // το περιεχόμενο: κυλάει με τη ροδέλα όταν δεν χωράει
+        cx = 226; cw = getWidth() - 76 - cx;
+        const int top = 14, bottom = getHeight() - 12;
+        rowH = getHeight() < 420 ? 52 : 60;
+        clip = { cx - 6, top, cw + 12, bottom - top };
+        scroll = jlimit (0, jmax (0, maxScroll), scroll);
+        y = top - scroll; first = true;
+        g.saveState();
+        g.reduceClipRegion (clip);
         switch (page)
         {
-            case Home:   paintHome (g); break;
-            case Save:   paintSave (g); break;
-            case Load:   paintLoad (g); break;
-            case Restore: paintRestore (g); break;
-            case RecFolder: paintRecFolder (g); break;
-            case Master: paintMaster (g); break;
-            case Panic:  paintPanic (g); break;
-            case LoopRec: paintLoopRec (g); break;
-            case Learn:  paintLearn (g); break;
-            case WindowSize: paintWindowSize (g); break;
-            case Smart: paintSmart (g); break;
-            case Tools:  paintTools (g); break;
+            case Sets:     paintSets (g); break;
+            case Export:   paintExport (g); break;
+            case Effects:  paintEffects (g); break;
+            case Sound:    paintSound (g); break;
+            case Control:  paintControl (g); break;
+            case Plugins:  paintPlugins (g); break;
+            case View:     paintView (g); break;
             case OrbKnobs: paintOrbKnobs (g); break;
-            case Sets:   paintSets (g); break;
-            case Pedals: paintPedals (g); break;
-            case Plugins: paintPlugins (g); break;
+            default: break;
         }
+        g.restoreState();
+        const int newMax = jmax (0, y + scroll - bottom);
+        if (newMax != maxScroll) { maxScroll = newMax; if (scroll > maxScroll) repaint(); }
+        if (maxScroll > 0)   // λεπτή μπάρα: υπάρχει κι άλλο
+        {
+            const float H = (float) (bottom - top), h = H * H / (H + (float) maxScroll);
+            g.setColour (lineC()); g.fillRoundedRectangle ((float) (cx + cw + 12), (float) top + (H - h) * (float) scroll / (float) maxScroll, 4.0f, h, 2.0f);
+        }
+        clip = getLocalBounds();
     }
 
     void mouseMove (const juce::MouseEvent& e) override { mouse = e.getPosition(); repaint(); }
@@ -209,7 +232,7 @@ public:
     {
         mouse = e.getPosition();
         mouseHeld = true; repaint();
-        dialDrag = (page == Smart || (page == Home && selTile == 11)) && dialRect.contains (mouse) && host.smartAcceptSet != nullptr;
+        dialDrag = page == Smart && dialRect.contains (mouse) && host.smartAcceptSet != nullptr;
         dialY0 = e.getPosition().y; dialV0 = host.smartAcceptGet ? host.smartAcceptGet() : 0.0f; dialMoved = false;
     }
     void mouseDrag (const juce::MouseEvent& e) override
@@ -217,8 +240,7 @@ public:
         if (! dialDrag) return;
         const int dy = dialY0 - e.getPosition().y;
         if (std::abs (dy) > 2) dialMoved = true;
-        host.smartAcceptSet (juce::jlimit (0.0f, 1.0f, std::round ((dialV0 + (float) dy / 150.0f) * 20.0f) / 20.0f));
-        repaint();
+        setAccept (dialV0 + (float) dy / 150.0f);
     }
     void mouseUp (const juce::MouseEvent& e) override
     {
@@ -234,917 +256,481 @@ public:
     }
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override
     {
-        if (page != Load && page != Plugins) return;
-        loadScroll = juce::jlimit (0, juce::jmax (0, loadMaxScroll), loadScroll - (int) (w.deltaY * 220.0f));
+        if (page == Smart || naming) return;
+        scroll = juce::jlimit (0, juce::jmax (0, maxScroll), scroll - (int) (w.deltaY * 220.0f));
         repaint();
     }
 
 private:
-    enum Page { Home = 0, Save, Load, Restore, RecFolder, Master, Panic, OrbImages, LoopRec, Learn, WindowSize, Smart, Tools, OrbKnobs, Sets, Pedals, Plugins };
     struct Hit { juce::Rectangle<int> r; std::function<void()> fn; };
-    Page backPage() const { return (page == Save || page == Load || page == Restore) ? Sets : Home; }
+    struct Chip { juce::String text; bool on = false; std::function<void()> fn; bool enabled = true, red = false; juce::String sub; };
 
     static juce::Colour dim()  { return juce::Colour (0xff968e86); }
     static juce::Colour txt()  { return juce::Colour (0xffe6e0d8); }
     static juce::Colour card() { return juce::Colour (0xff2e2a28); }
-    static juce::Colour lineC(){ return juce::Colour (0xff3e3a37); }
+    static juce::Colour lineC(){ return juce::Colour (0xff47423e); }
+    static juce::Colour white(){ return juce::Colour (0xfff3f4f6); }
     juce::Font font (float h, bool bold = false) const { auto f = hobby::makeFont (typeface, h); return bold ? f.boldened() : f; }
-    bool hov (const juce::Rectangle<int>& r) const { return r.contains (mouse); }
+    bool hov (const juce::Rectangle<int>& r) const { return r.contains (mouse) && clip.contains (mouse); }
+    void add (juce::Rectangle<int> r, std::function<void()> fn) { r = r.getIntersection (clip); if (! r.isEmpty()) hits.push_back ({ r, std::move (fn) }); }
+    static void cross (juce::Graphics& g, juce::Point<float> c, float a)
+    {
+        g.drawLine (c.x - a, c.y - a, c.x + a, c.y + a, 2.0f);
+        g.drawLine (c.x - a, c.y + a, c.x + a, c.y - a, 2.0f);
+    }
+    // πάτημα δύο φορές: το πρώτο «οπλίζει» για 3 δευτερόλεπτα
+    bool armed (const juce::String& id) const { return armId == id && juce::Time::getMillisecondCounter() < armUntil; }
+    void twice (const juce::String& id, const std::function<void()>& doIt)
+    {
+        if (armed (id)) { armId = {}; if (doIt) doIt(); }
+        else { armId = id; armUntil = juce::Time::getMillisecondCounter() + 3000; }
+        repaint();
+    }
 
     void showPage (Page p)
     {
-        page = p; loadScroll = 0; saved = false; waitPanic = false;
-        nameEditor.setVisible (p == Save);
-        if (p == Save)
-        {
-            nameEditor.setText (host.currentSetName ? host.currentSetName() : juce::String(), false);
-            if (nameEditor.getText().trim().isEmpty() || nameEditor.getText() == juce::String::fromUTF8 ("\xe2\x80\x93")) nameEditor.setText ("Set", false);
-            layoutEditor();
-            nameEditor.grabKeyboardFocus();
-            nameEditor.selectAll();
-        }
+        page = p; scroll = 0; maxScroll = 0; armId = {}; fxSel = -1; fxMoving = false;
+        setNaming (false);
         repaint();
     }
-    void layoutEditor() { nameEditor.setBounds (40, 98, juce::jmin (520, getWidth() - 80 - 200), 42); }
 
-    // ---------- στοιχεία ----------
-    void pill (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& t, bool main, bool enabled, std::function<void()> fn)
+    // ---------- αριστερή στήλη ----------
+    void navIcon (juce::Graphics& g, int i, juce::Point<float> c, juce::Colour col)
     {
         using namespace juce;
-        const bool h = enabled && hov (r);
-        g.setColour (main ? Colour (h ? 0xff315040 : 0xff284234) : Colour (h ? 0xff423d39 : 0xff36322f));
-        g.fillRoundedRectangle (r.toFloat(), (float) r.getHeight() * 0.5f);
-        g.setColour (main ? hobby::kOn : lineC());
-        g.drawRoundedRectangle (r.toFloat().reduced (1.0f), (float) r.getHeight() * 0.5f, main ? 2.0f : 1.0f);
-        g.setColour (! enabled ? dim().withAlpha (0.5f) : main ? hobby::kOn : txt());
-        g.setFont (font (14.0f, true));
-        g.drawText (t, r, Justification::centred, false);
-        if (enabled) hits.push_back ({ r, std::move (fn) });
-    }
-    void note (juce::Graphics& g, const juce::String& t, int y)
-    {
-        g.setColour (juce::Colour (0xff786f67)); g.setFont (font (11.0f));
-        g.drawText (t, 40, y, getWidth() - 80, 16, juce::Justification::centredLeft, false);
-    }
-    void toggleSwitch (juce::Graphics& g, juce::Rectangle<float> sw, bool on)
-    {
-        g.setColour (on ? juce::Colour (0xff284234) : juce::Colour (0xff3e3a37));
-        g.fillRoundedRectangle (sw, sw.getHeight() * 0.5f);
-        g.setColour (on ? hobby::kOn : dim());
-        const float d = sw.getHeight() - 4.0f;
-        g.fillEllipse (on ? sw.getRight() - d - 2.0f : sw.getX() + 2.0f, sw.getY() + 2.0f, d, d);
-    }
-
-    void drawIcon (juce::Graphics& g, int kind, juce::Point<float> c, juce::Colour col)
-    {
-        using namespace juce;
+        Path p; const PathStrokeType st (1.7f, PathStrokeType::curved, PathStrokeType::rounded);
         g.setColour (col);
-        Path p;
-        const PathStrokeType st (2.2f, PathStrokeType::curved, PathStrokeType::rounded);
-        switch (kind)
+        switch (i)
         {
-            case 0: drawSymbol (g, Symbol::Sliders, c, 30.0f, col); break;
-            case 1: // save: βέλος κάτω προς δίσκο
-                p.startNewSubPath (c.x, c.y - 11.0f); p.lineTo (c.x, c.y + 3.0f);
-                p.startNewSubPath (c.x - 7.0f, c.y - 3.0f); p.lineTo (c.x, c.y + 5.0f); p.lineTo (c.x + 7.0f, c.y - 3.0f);
-                p.startNewSubPath (c.x - 11.0f, c.y + 11.0f); p.lineTo (c.x + 11.0f, c.y + 11.0f);
-                g.strokePath (p, st); break;
-            case 2: // load: βέλος πάνω
-                p.startNewSubPath (c.x, c.y + 4.0f); p.lineTo (c.x, c.y - 9.0f);
-                p.startNewSubPath (c.x - 7.0f, c.y - 3.0f); p.lineTo (c.x, c.y - 11.0f); p.lineTo (c.x + 7.0f, c.y - 3.0f);
-                p.startNewSubPath (c.x - 11.0f, c.y + 11.0f); p.lineTo (c.x + 11.0f, c.y + 11.0f);
-                g.strokePath (p, st); break;
-            case 3: // restore: κυκλικό βέλος
-                p.addCentredArc (c.x, c.y, 10.0f, 10.0f, 0.0f, degreesToRadians (40.0f), degreesToRadians (330.0f), true);
-                g.strokePath (p, st);
-                { Path a; a.startNewSubPath (c.x + 10.0f, c.y - 11.0f); a.lineTo (c.x + 10.0f, c.y - 2.0f); a.lineTo (c.x + 2.0f, c.y - 6.0f); a.closeSubPath(); g.fillPath (a); }
+            case Sets:
+                p.startNewSubPath (c.x - 6.0f, c.y - 7.5f); p.lineTo (c.x + 2.0f, c.y - 7.5f); p.lineTo (c.x + 6.0f, c.y - 3.5f); p.lineTo (c.x + 6.0f, c.y + 7.5f); p.lineTo (c.x - 6.0f, c.y + 7.5f); p.closeSubPath();
+                p.startNewSubPath (c.x - 2.5f, c.y + 1.5f); p.lineTo (c.x + 2.5f, c.y + 1.5f); p.startNewSubPath (c.x, c.y - 1.0f); p.lineTo (c.x, c.y + 4.0f);
                 break;
-            case 4: drawSymbol (g, Symbol::Folder, c, 30.0f, col); break;
-            case 5: drawSymbol (g, Symbol::Speaker, c, 30.0f, col); break;
-            case 6: g.setFont (font (30.0f, true)); g.drawText (juce::String::fromUTF8 ("\xe2\x88\x9e"), Rectangle<float> (c.x - 20.0f, c.y - 18.0f, 40.0f, 36.0f), Justification::centred, false); break;
-            case 7: g.setColour (col); g.setFont (font (30.0f, true)); g.drawText ("!", Rectangle<float> (c.x - 20.0f, c.y - 18.0f, 40.0f, 36.0f), Justification::centred, false); break;
-            case 9: g.setFont (font (22.0f, true)); g.drawText (juce::String::fromUTF8 ("\xe2\x96\xb6|"), Rectangle<float> (c.x - 24.0f, c.y - 16.0f, 48.0f, 32.0f), Justification::centred, false); break;
-            case 10: g.setFont (font (28.0f, true)); g.drawText (juce::String::fromUTF8 ("\xe2\x97\x8e"), Rectangle<float> (c.x - 20.0f, c.y - 18.0f, 40.0f, 36.0f), Justification::centred, false); break;
-            case 8: drawSymbol (g, Symbol::Window, c, 30.0f, col); break;
-            case 11: // smart master: τρεις ομόκεντροι δακτύλιοι
-                for (int k = 0; k < 3; ++k)
-                {
-                    Path a; a.addCentredArc (c.x, c.y, 6.0f + 5.0f * (float) k, 6.0f + 5.0f * (float) k, 0.0f, degreesToRadians (-130.0f), degreesToRadians (130.0f - 30.0f * (float) k), true);
-                    g.strokePath (a, st);
-                }
+            case Export:
+                p.startNewSubPath (c.x, c.y + 2.5f); p.lineTo (c.x, c.y - 7.5f); p.startNewSubPath (c.x - 3.5f, c.y - 4.5f); p.lineTo (c.x, c.y - 8.0f); p.lineTo (c.x + 3.5f, c.y - 4.5f);
+                p.startNewSubPath (c.x - 4.5f, c.y - 1.0f); p.lineTo (c.x - 7.0f, c.y - 1.0f); p.lineTo (c.x - 7.0f, c.y + 7.5f); p.lineTo (c.x + 7.0f, c.y + 7.5f); p.lineTo (c.x + 7.0f, c.y - 1.0f); p.lineTo (c.x + 4.5f, c.y - 1.0f);
                 break;
-            case 12: g.setFont (font (24.0f, true)); g.drawText (juce::String::fromUTF8 ("\xe2\x86\x92"), Rectangle<float> (c.x - 20.0f, c.y - 16.0f, 40.0f, 32.0f), Justification::centred, false); break;   // Follow
-            case 13: g.setFont (font (22.0f, true)); g.drawText ("iPad", Rectangle<float> (c.x - 26.0f, c.y - 14.0f, 52.0f, 28.0f), Justification::centred, false); break;
-            case 30: // new: κενή σελίδα με +
-                p.addRoundedRectangle (c.x - 9.0f, c.y - 12.0f, 18.0f, 24.0f, 3.0f);
-                p.startNewSubPath (c.x - 4.0f, c.y); p.lineTo (c.x + 4.0f, c.y);
-                p.startNewSubPath (c.x, c.y - 4.0f); p.lineTo (c.x, c.y + 4.0f);
-                g.strokePath (p, st); break;
-            case 16: g.setFont (font (28.0f, true)); g.drawText (juce::String::fromUTF8 ("\xe2\x86\xbb"), Rectangle<float> (c.x - 20.0f, c.y - 18.0f, 40.0f, 36.0f), Justification::centred, false); break;
-            case 14: g.setFont (font (24.0f, true)); g.drawText (juce::String::fromUTF8 ("\xe2\x87\x84"), Rectangle<float> (c.x - 22.0f, c.y - 16.0f, 44.0f, 32.0f), Justification::centred, false); break;
-            case 17: g.setFont (font (26.0f, true)); g.drawText ("?", Rectangle<float> (c.x - 20.0f, c.y - 18.0f, 40.0f, 36.0f), Justification::centred, false); break;
-            case 18:   // σάρωση: κυκλικό βέλος γύρω από μεγεθυντικό φακό
-            {
-                Path a; a.addCentredArc (c.x, c.y, 12.0f, 12.0f, 0.0f, MathConstants<float>::pi * 0.35f, MathConstants<float>::pi * 1.75f, true);
-                g.strokePath (a, st);
-                const float ax = c.x + 12.0f * std::cos (MathConstants<float>::pi * 0.35f - MathConstants<float>::halfPi), ay = c.y + 12.0f * std::sin (MathConstants<float>::pi * 0.35f - MathConstants<float>::halfPi);
-                juce::ignoreUnused (ax, ay);
-                Path h2; h2.startNewSubPath (c.x + 12.0f, c.y - 1.0f); h2.lineTo (c.x + 12.0f, c.y - 8.0f); h2.startNewSubPath (c.x + 12.0f, c.y - 1.0f); h2.lineTo (c.x + 5.0f, c.y - 1.0f);
-                g.strokePath (h2, st);
-                g.drawEllipse (c.x - 5.5f, c.y - 5.5f, 9.0f, 9.0f, 2.0f);
-                Path m; m.startNewSubPath (c.x + 1.5f, c.y + 1.5f); m.lineTo (c.x + 6.0f, c.y + 6.0f);
-                g.strokePath (m, st);
+            case Effects:
+                p.startNewSubPath (c.x - 7.5f, c.y - 4.0f); p.lineTo (c.x + 1.2f, c.y - 4.0f); p.startNewSubPath (c.x + 5.5f, c.y - 4.0f); p.lineTo (c.x + 7.5f, c.y - 4.0f); p.addEllipse (c.x + 1.2f, c.y - 6.1f, 4.2f, 4.2f);
+                p.startNewSubPath (c.x - 7.5f, c.y + 4.0f); p.lineTo (c.x - 5.5f, c.y + 4.0f); p.startNewSubPath (c.x - 1.2f, c.y + 4.0f); p.lineTo (c.x + 7.5f, c.y + 4.0f); p.addEllipse (c.x - 5.4f, c.y + 1.9f, 4.2f, 4.2f);
                 break;
-            }
-            case 20:   // expression pedal: βάση, κεκλιμένη πλάκα, μεντεσές, καλώδιο
-            {
-                Path b1; b1.addRectangle (c.x - 13.0f, c.y + 5.0f, 26.0f, 4.0f); g.fillPath (b1);
-                Path t; t.startNewSubPath (c.x - 13.0f, c.y + 3.0f); t.lineTo (c.x + 13.0f, c.y - 9.0f); t.lineTo (c.x + 13.0f, c.y - 5.0f); t.lineTo (c.x - 13.0f, c.y + 7.0f); t.closeSubPath(); g.fillPath (t);
-                g.fillEllipse (c.x - 15.0f, c.y + 2.0f, 6.0f, 6.0f);
-                Path cb; cb.startNewSubPath (c.x + 13.0f, c.y + 7.0f); cb.lineTo (c.x + 17.0f, c.y + 7.0f); cb.lineTo (c.x + 17.0f, c.y - 1.0f);
-                g.strokePath (cb, PathStrokeType (2.0f));
+            case Sound: drawSymbol (g, Symbol::Speaker, c, 20.0f, col); return;
+            case Control: p.addEllipse (c.x - 7.2f, c.y - 7.2f, 14.4f, 14.4f); p.startNewSubPath (c); p.lineTo (c.x + 3.4f, c.y - 3.8f); break;
+            case Plugins: for (int k = 0; k < 4; ++k) p.addRoundedRectangle (c.x - 7.3f + (float) (k % 2) * 8.2f, c.y - 7.3f + (float) (k / 2) * 8.2f, 6.4f, 6.4f, 1.6f); break;
+            case View:
+                p.addEllipse (c.x - 7.2f, c.y - 7.2f, 14.4f, 14.4f);
+                { Path h; h.addPieSegment (c.x - 7.2f, c.y - 7.2f, 14.4f, 14.4f, 0.0f, MathConstants<float>::pi, 0.0f); g.fillPath (h); }
                 break;
-            }
-            case 22: // export: βέλος που βγαίνει από το κουτί
-                p.startNewSubPath (c.x, c.y + 4.0f); p.lineTo (c.x, c.y - 12.0f);
-                p.startNewSubPath (c.x - 6.0f, c.y - 6.5f); p.lineTo (c.x, c.y - 12.5f); p.lineTo (c.x + 6.0f, c.y - 6.5f);
-                p.startNewSubPath (c.x - 6.0f, c.y - 1.0f); p.lineTo (c.x - 11.0f, c.y - 1.0f); p.lineTo (c.x - 11.0f, c.y + 11.0f); p.lineTo (c.x + 11.0f, c.y + 11.0f); p.lineTo (c.x + 11.0f, c.y - 1.0f); p.lineTo (c.x + 6.0f, c.y - 1.0f);
-                g.strokePath (p, st); break;
-            case 21: for (int i = 0; i < 3; ++i) g.fillEllipse (c.x - 16.0f + (float) i * 12.0f, c.y - 4.0f, 8.0f, 8.0f); break;   // τρεις τελείες: τα plugins που διαλέγω
-            case 15: g.drawEllipse (c.x - 11.0f, c.y - 11.0f, 22.0f, 22.0f, 2.2f); g.fillEllipse (c.x - 3.0f, c.y - 3.0f, 6.0f, 6.0f); break;
-            default: break;
+            default: g.setFont (font (20.0f, true)); g.drawText ("!", Rectangle<float> (c.x - 10.0f, c.y - 12.0f, 20.0f, 24.0f), Justification::centred, false); return;   // Panic
         }
+        g.strokePath (p, st);
     }
-
-    // ---------- αρχική: πλέγμα ----------
-    void paintHome (juce::Graphics& g)
+    void paintNav (juce::Graphics& g)
     {
         using namespace juce;
-        struct Tile { int icon; String title; bool hot, dimmed; std::function<void()> fn; bool card = false; int cardId = -1; };
-        const bool linkAv = host.linkAvailable && host.linkAvailable();
-        const bool linkOn = host.linkGet && host.linkGet();
-        const bool hasSet = host.currentSetName && host.currentSetName().isNotEmpty() && host.currentSetName() != juce::String::fromUTF8 ("\xe2\x80\x93");
-        std::vector<Tile> tiles {
-            { 1, "Sets", false, false, [this] { showPage (Sets); } },
-            { 9, "Loop recording", false, false, [this] { showPage (LoopRec); } },
-            { 15, "Orb knobs", false, false, {}, true, 13 },
-            { 11, "Smart master", false, false, {}, true, 11 },
-            { 22, "Export", false, false, [this] { showPage (RecFolder); } },
-            { 8, "Window size", false, false, [this] { showPage (WindowSize); } },
-            { 10, "MIDI learn", false, false, [this] { showPage (Learn); } },
-            { 0, "Audio & MIDI", false, false, [this] { if (host.openAudio) host.openAudio(); } },
-            { 5, "Audio in", false, false, [this] { showPage (Master); } },
-            { 6, "Ableton Link", linkOn, ! linkAv, [this, linkAv] { if (linkAv && host.linkToggle) host.linkToggle(); } },
-            { 17, "Help", host.helpGet && host.helpGet(), false, [this] { if (host.helpToggle) host.helpToggle(); repaint(); } },
-            { 7, "Panic", false, false, [this] { showPage (Panic); } },
-            { 20, "Volume pedals", false, false, [this] { showPage (Pedals); } },
-            { 21, "My plugins", false, false, [this] { showPage (Plugins); } },
-            { 18, "Scan plugins", host.scanBusy && host.scanBusy(), false, [this] { if (host.scanPlugins) host.scanPlugins(); repaint(); } },
-        };
-        (void) hasSet;
-        // κύκλοι στη μέση· το περιεχόμενο του επιλεγμένου ανοίγει αριστερά και δεξιά
-        const int W = getWidth(), H = getHeight();
-        dialRect = {};
-        const int cols = W >= 1000 ? 5 : 4;
-        const int pitch = 68;
-        const int rows = ((int) tiles.size() + cols - 1) / cols;
-        const int rp = jlimit (62, 96, (H - 90) / rows);
-        const int d = jmin (56, rp - 24);
-        const int cardW = jlimit (210, 340, (W - 80 - cols * pitch - 28) / 2);
-        const int gx0 = W / 2 - (cols * pitch) / 2;
-        for (int i = 0; i < (int) tiles.size(); ++i)
+        static const char* names[numGroups] { "Sets", "Export", "Effects", "Sound", "Control", "Plugins", "View" };
+        const int H = getHeight(), pitch = jlimit (22, 47, (H - 34) / (numGroups + 1)), h = jmin (42, pitch - 2);
+        const int shown = page == OrbKnobs ? (int) Control : (int) page;
+        for (int i = 0; i <= numGroups; ++i)
         {
-            auto& t = tiles[(size_t) i];
-            const int ccx = gx0 + (i % cols) * pitch + pitch / 2, ccy = 74 + (i / cols) * rp;
-            const Rectangle<int> r (ccx - d / 2, ccy - d / 2, d, d);
-            const bool isSel = t.card && t.cardId == selTile;
-            const bool h = hov (r);
-            g.setColour (isSel ? Colour (0xff4a4642) : h ? Colour (0xff36322f) : card());
-            g.fillEllipse (r.toFloat());
-            g.setColour (isSel || t.hot ? Colour (0xfff3f4f6) : lineC());
-            g.drawEllipse (r.toFloat().reduced (1.0f), isSel ? 2.4f : t.hot ? 2.0f : 1.2f);
-            Colour ink = t.dimmed ? dim().withAlpha (0.5f) : (t.hot || isSel || h) ? Colour (0xfff3f4f6) : dim();
-            if (t.icon == 7 && mouseHeld && h) ink = Colour (0xfff26b6b);   // Panic: στιγμιαία κόκκινο όταν πατιέται
-            drawIcon (g, t.icon, { (float) ccx, (float) ccy }, ink);
-            g.setColour (isSel ? txt() : t.dimmed ? dim().withAlpha (0.6f) : dim()); g.setFont (font (11.0f, true));
-            g.drawText (t.title, ccx - pitch / 2, r.getBottom() + 3, pitch, 16, Justification::centred, true);
-            hits.push_back ({ r.expanded (4), t.card ? std::function<void()> ([this, id = t.cardId] { selTile = id; repaint(); }) : t.fn });
-        }
-        const Rectangle<int> L (40, 44, cardW, H - 44 - 24), R (W - 40 - cardW, 44, cardW, H - 44 - 24);
-        std::vector<Rectangle<int>> shown;
-        if (selTile == 11) shown = { R };
-        for (auto c : shown)
-        {
-            g.setColour (card()); g.fillRoundedRectangle (c.toFloat(), 18.0f);
-            g.setColour (lineC()); g.drawRoundedRectangle (c.toFloat().reduced (0.5f), 18.0f, 1.0f);
-        }
-        if (selTile == 11) cardsSmart (g, L, R);
-        else if (selTile == 13) cardsOrb (g, L, R);
-    }
-
-    juce::Rectangle<int> cardHeader (juce::Graphics& g, juce::Rectangle<int> c, const juce::String& t)
-    {
-        g.setColour (txt()); g.setFont (font (16.0f, true));
-        g.drawText (t, c.getX() + 20, c.getY() + 14, c.getWidth() - 40, 22, juce::Justification::centredLeft, false);
-        return c.reduced (20, 0).withTrimmedTop (46).withTrimmedBottom (14);
-    }
-    void smallPill (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& t, bool sel, std::function<void()> fn)
-    {
-        using namespace juce;
-        const bool hv = hov (r);
-        g.setColour (sel ? Colour (0xff4a4642) : hv ? Colour (0xff423d39) : Colour (0xff36322f)); g.fillRoundedRectangle (r.toFloat(), (float) r.getHeight() * 0.5f);
-        g.setColour (sel ? Colour (0xfff3f4f6) : lineC()); g.drawRoundedRectangle (r.toFloat().reduced (0.5f), (float) r.getHeight() * 0.5f, sel ? 1.8f : 1.0f);
-        g.setColour (sel ? txt() : dim()); g.setFont (font (13.0f, true));
-        g.drawText (t, r, Justification::centred, true);
-        hits.push_back ({ r, std::move (fn) });
-    }
-
-    void cardsSmart (juce::Graphics& g, juce::Rectangle<int> L, juce::Rectangle<int> R)
-    {
-        using namespace juce;
-        const bool on = host.smartOnGet && host.smartOnGet() != 0;
-        const float acc = host.smartAcceptGet ? host.smartAcceptGet() : 0.6f;
-        (void) L;
-        // δεξιά: ανά block
-        auto rc = cardHeader (g, R, "Per block");
-        {   // ένταση του Smart: λίγο στα χαμηλά ποσοστά, πολύ στο 100%
-            const int pct = (int) std::lround (acc * 100.0f);
-            const int bx = R.getRight() - 20 - 150, by = R.getY() + 10;
-            smallPill (g, { bx, by, 40, 28 }, juce::String::fromUTF8 ("\xe2\x88\x92"), false, [this, acc] { if (host.smartAcceptSet) host.smartAcceptSet (juce::jlimit (0.0f, 1.0f, std::round ((acc - 0.05f) * 20.0f) / 20.0f)); repaint(); });
-            g.setColour (txt()); g.setFont (font (14.0f, true));
-            g.drawText (juce::String (pct) + "%", bx + 40, by, 70, 28, Justification::centred, false);
-            smallPill (g, { bx + 110, by, 40, 28 }, "+", false, [this, acc] { if (host.smartAcceptSet) host.smartAcceptSet (juce::jlimit (0.0f, 1.0f, std::round ((acc + 0.05f) * 20.0f) / 20.0f)); repaint(); });
-        }
-        const auto blocks = host.smartBlocks ? host.smartBlocks() : std::vector<SmartBlock>();
-        static const char* typeNames[] = { "Smart", "Bass", "Keys", "Pad", "Lead", "Strings", "Drums", "FX", "Arp" };
-        int y = rc.getY();
-        const int rowH = 40;
-        bool any = false;
-        for (int b = 0; b < (int) blocks.size(); ++b)
-        {
-            const auto& B = blocks[(size_t) b];
-            if (! B.active || y + rowH > rc.getBottom() + 6) continue;
-            const int eff = B.type != 0 ? B.type : B.autoType;   // ο τύπος που ισχύει: δικός σου ή αυτός που βρήκε το Smart
-            any = true;
-            g.setColour (Colour (0xff3a3632)); g.fillEllipse ((float) rc.getX(), (float) y + 5.0f, 28.0f, 28.0f);
-            g.setColour (txt()); g.setFont (font (13.0f, true)); g.drawText (String (b + 1), rc.getX(), y + 5, 28, 28, Justification::centred, false);
-            smallPill (g, { rc.getX() + 36, y + 5, 86, 28 }, typeNames[jlimit (0, 8, B.type)], B.type != 0, [this, b, t = B.type] { if (host.smartTypeSet) host.smartTypeSet (b, (t + 1) % 9); repaint(); });
-            float na[6]; for (int k = 0; k < 6; ++k) na[k] = on && eff != 0 ? B.need[k] : 0.0f;
-            const String corr = on && eff != 0 ? hobby::smartCorrectionText (na, B.needW, acc) : String();
-            bool applied = B.appW < 0.98f; for (int k = 0; k < 6; ++k) if (B.app[k] > 0.2f) applied = true;
-            String msg = ! on ? "off" : eff == 0 ? "listening\xe2\x80\xa6" : corr.isNotEmpty() ? corr : applied ? "correcting" : "in range";
-            if (on && B.type == 0 && eff != 0) msg = String ("auto: ") + typeNames[jlimit (0, 8, eff)] + (corr.isNotEmpty() ? String (" \xc2\xb7 ") + corr : String());
-            g.setColour (corr.isNotEmpty() ? Colour (0xffebb45a) : dim()); g.setFont (font (11.5f));
-            g.drawText (msg, rc.getX() + 130, y + 5, rc.getWidth() - 130, 28, Justification::centredLeft, true);
-            y += rowH;
-        }
-        if (! any) { g.setColour (dim()); g.setFont (font (13.0f)); g.drawText ("No block has an instrument yet.", rc.getX(), rc.getY(), rc.getWidth(), 20, Justification::centredLeft, false); }
-    }
-
-    void toolCircles (juce::Graphics& g, juce::Rectangle<int> c, const std::vector<ToolItem>& items, int from, int to)
-    {
-        using namespace juce;
-        const int d = 58, cols = jmax (1, c.getWidth() / (d + 14));
-        const int gx = c.getX() + (c.getWidth() - (jmin (cols, to - from) * (d + 14) - 14)) / 2;
-        for (int i = from; i < to; ++i)
-        {
-            const auto& it = items[(size_t) i];
-            const int k = i - from;
-            const Rectangle<int> r (gx + (k % cols) * (d + 14), c.getY() + (k / cols) * (d + 40), d, d);
-            const bool hv = it.enabled && hov (r);
-            g.setColour (hv ? Colour (0xff423d39) : Colour (0xff36322f)); g.fillEllipse (r.toFloat());
-            g.setColour (it.armed ? hobby::kRed : it.enabled ? it.colour : lineC()); g.drawEllipse (r.toFloat().reduced (1.0f), it.armed ? 3.0f : 1.6f);
-            g.setColour (it.enabled ? (it.armed ? hobby::kRed : it.colour) : dim().withAlpha (0.4f)); g.setFont (font (22.0f, true));
-            g.drawText (it.glyph, r, Justification::centred, false);
-            g.setColour (dim()); g.setFont (font (11.0f));
-            g.drawFittedText (it.armed ? String ("press again") : it.label, r.getX() - 10, r.getBottom() + 3, d + 20, 30, Justification::centredTop, 2);
-            if (it.enabled) hits.push_back ({ r, [this, fn = it.fn] { if (fn) fn(); repaint(); } });
-        }
-    }
-    void cardsTools (juce::Graphics& g, juce::Rectangle<int> L, juce::Rectangle<int> R)
-    {
-        const auto items = host.tools ? host.tools() : std::vector<ToolItem>();
-        auto c = cardHeader (g, L, "Block tools");
-        auto rc = cardHeader (g, R, "Remove");
-        if (items.empty()) { g.setColour (dim()); g.setFont (font (13.0f)); g.drawText ("Select a block first.", c.getX(), c.getY(), c.getWidth(), 20, juce::Justification::centredLeft, false); return; }
-        const int n = (int) items.size();
-        toolCircles (g, c, items, 0, jmin (n, 4));        // ⇄ VST, ⇄ MIDI FX, ✕ MIDI FX, + FX
-        toolCircles (g, rc, items, jmin (n, 4), n);       // ✕ FX, SP, ✕ block
-        g.setColour (dim()); g.setFont (font (11.0f));
-        g.drawFittedText ("Removing needs two presses.", rc.getX(), rc.getBottom() - 20, rc.getWidth(), 18, juce::Justification::centredLeft, 1);
-    }
-
-    void cardsOrb (juce::Graphics& g, juce::Rectangle<int> L, juce::Rectangle<int> R)
-    {
-        using namespace juce;
-        const auto ks = host.orbKnobs ? host.orbKnobs() : std::vector<OrbKnob>();
-        if (ks.size() < 16) return;
-        const int gap = 12;
-        const int ch = (L.getHeight() - gap) / 2;
-        for (int cc = 0; cc < 4; ++cc)
-        {
-            const auto& side = cc < 2 ? L : R;
-            const Rectangle<int> cr (side.getX(), side.getY() + (cc % 2) * (ch + gap), side.getWidth(), ch);
-            g.setColour (card()); g.fillRoundedRectangle (cr.toFloat(), 16.0f);
-            g.setColour (lineC()); g.drawRoundedRectangle (cr.toFloat().reduced (0.5f), 16.0f, 1.0f);
-            g.setColour (Colour (0xff9a948b)); g.drawEllipse ((float) cr.getX() + 16.0f, (float) cr.getY() + 15.0f, 13.0f, 13.0f, 2.2f);
-            g.setColour (txt()); g.setFont (font (14.0f, true)); g.drawText ("Ring " + String (cc + 1), cr.getX() + 38, cr.getY() + 11, 120, 20, Justification::centredLeft, false);
-            const int rowH = jlimit (22, 30, (ch - 46 - 8) / 4);
-            int y = cr.getY() + 40;
-            for (int r = 0; r < 1; ++r)
+            const bool panic = i == numGroups, sel = i == shown;
+            const Rectangle<int> r (18, panic ? H - 16 - h : 18 + i * pitch, 168, h);
+            const bool hv = hov (r), red = panic && hv && mouseHeld;
+            if (sel || panic || hv) { g.setColour (sel || hv ? Colour (0xff4a4642) : Colour (0xff36322f)); g.fillRoundedRectangle (r.toFloat(), (float) h * 0.5f); }
+            if (sel) { g.setColour (white()); g.drawRoundedRectangle (r.toFloat().reduced (1.0f), (float) h * 0.5f - 1.0f, 1.8f); }
+            const Colour ink = red ? hobby::kRed : sel ? white() : Colour (0xffaaa198);
+            navIcon (g, i, { (float) r.getX() + 25.0f, (float) r.getCentreY() }, ink);
+            g.setColour (ink); g.setFont (font (jmin (16.0f, (float) h * 0.62f)));
+            g.drawText (panic ? "Panic" : names[i], r.withTrimmedLeft (48), Justification::centredLeft, false);
+            add (r, [this, i, panic]
             {
-                const int slot = cc * 4 + r;
-                const Rectangle<int> row (cr.getX() + 14, y, cr.getWidth() - 28, rowH - 4);
-                const auto& k = ks[(size_t) slot];
-                g.setColour (hov (row) ? Colour (0xff423d39) : Colour (0xff36322f)); g.fillRoundedRectangle (row.toFloat(), 8.0f);
-                g.setFont (font (12.0f));
-                if (k.bound)
-                {
-                    g.setColour (txt()); g.drawText (k.name, row.withTrimmedLeft (8).withTrimmedRight (74), Justification::centredLeft, true);
-                    g.setColour (dim()); g.drawText (String (roundToInt (jlimit (0.0f, 1.0f, k.value) * 100.0f)) + "%", row.withTrimmedRight (30), Justification::centredRight, false);
-                    g.setColour (hov (row) ? hobby::kRed : dim()); g.drawText (String::fromUTF8 ("\xe2\x9c\x95"), row.withTrimmedRight (8), Justification::centredRight, false);
-                    hits.push_back ({ row, [this, slot] { if (host.orbClear) host.orbClear (slot); repaint(); } });
-                }
-                else
-                {
-                    const bool lrn = host.orbLearnSlot && host.orbLearnSlot() == slot;
-                    g.setColour (lrn ? Colour (0xffe8e2d8) : dim().withAlpha (0.7f)); g.drawText (lrn ? String ("Move a parameter in a plugin window") : String::fromUTF8 ("+  learn"), row.withTrimmedLeft (10), Justification::centredLeft, true);
-                    hits.push_back ({ row, [this, slot] { if (host.orbAssign) host.orbAssign (slot); repaint(); } });
-                }
-                y += rowH;
-            }
+                if (panic) { if (host.panicNow) host.panicNow(); return; }
+                direct = false; pick = -1; showPage ((Page) i);
+            });
         }
     }
 
-    // ---------- εργαλεία του block ----------
-    void paintTools (juce::Graphics& g)
+    // ---------- γραμμές και κουμπιά ----------
+    int chipW (const Chip& c) const
+    {
+        if (c.sub.isNotEmpty()) return 56;
+        return juce::jmax (78, juce::roundToInt (juce::GlyphArrangement::getStringWidth (font (14.5f), c.text)) + 30);
+    }
+    void chip (juce::Graphics& g, juce::Rectangle<int> r, const Chip& c)
     {
         using namespace juce;
-        const auto items = host.tools ? host.tools() : std::vector<ToolItem>();
-        if (items.empty()) { note (g, "Select a block first.", 80); return; }
-        const int d = 78, gap = 34, x0 = 40, y0 = 90;
-        int x = x0, y = y0;
-        for (auto& it : items)
+        const bool hv = c.enabled && hov (r);
+        const float rad = (float) r.getHeight() * 0.5f;
+        g.setColour (c.red ? Colour (0xff6a2f2f) : c.on ? Colour (0xff4a4642) : hv ? Colour (0xff423d39) : Colour (0xff36322f)); g.fillRoundedRectangle (r.toFloat(), rad);
+        g.setColour (c.red ? hobby::kRed : c.on ? white() : lineC()); g.drawRoundedRectangle (r.toFloat().reduced (c.on ? 0.9f : 0.5f), rad - 0.5f, c.on || c.red ? 1.8f : 1.0f);
+        g.setColour (! c.enabled ? dim().withAlpha (0.45f) : c.red ? hobby::kRed : c.on ? white() : Colour (0xffb9b0a7)); g.setFont (font (14.5f));
+        if (c.sub.isNotEmpty())
         {
-            if (x + d > getWidth() - 40) { x = x0; y += d + 46; }
-            const Rectangle<int> r (x, y, d, d);
-            const bool hv = it.enabled && hov (r);
-            g.setColour (hv ? Colour (0xff36322f) : card()); g.fillEllipse (r.toFloat());
-            g.setColour (it.armed ? hobby::kRed : it.enabled ? it.colour : lineC()); g.drawEllipse (r.toFloat().reduced (1.0f), it.armed ? 3.0f : 1.6f);
-            g.setColour (it.enabled ? (it.armed ? hobby::kRed : it.colour) : dim().withAlpha (0.4f)); g.setFont (font (28.0f, true));
-            g.drawText (it.glyph, r, Justification::centred, false);
-            g.setColour (dim()); g.setFont (font (12.0f));
-            g.drawFittedText (it.armed ? String ("press again") : it.label, x - 14, r.getBottom() + 6, d + 28, 32, Justification::centredTop, 2);
-            if (it.enabled) hits.push_back ({ r, [this, fn = it.fn] { if (fn) fn(); repaint(); } });
-            x += d + gap;
+            g.drawText (c.text, r.withTrimmedBottom (r.getHeight() / 2 - 2), Justification::centredBottom, false);
+            g.setFont (font (11.0f)); g.setColour (c.on ? white() : dim());
+            g.drawText (c.sub, r.withTrimmedTop (r.getHeight() / 2 + 1), Justification::centredTop, false);
         }
-        note (g, "Instrument, MIDI FX and FX of the selected block. Removing needs two presses.", getHeight() - 28);
+        else g.drawText (c.text, r, Justification::centred, true);
+        if (c.enabled) add (r, [this, fn = c.fn] { if (fn) fn(); repaint(); });
     }
-
-    // ---------- αναθέσεις orb ----------
-    void paintOrbKnobs (juce::Graphics& g)
+    // μία γραμμή: τίτλος και μικρή εξήγηση αριστερά, κουμπιά δεξιά. Όταν δεν χωράνε δίπλα, τα κουμπιά πάνε από κάτω.
+    juce::Rectangle<int> row (juce::Graphics& g, const juce::String& title, const juce::String& desc, const std::vector<Chip>& chips, float titleSize = 16.0f)
     {
         using namespace juce;
-        const auto ks = host.orbKnobs ? host.orbKnobs() : std::vector<OrbKnob>();
-        if (ks.size() < 16) return;
-        static const Colour ringC[4] { Colour (0xff9a948b), Colour (0xff9a948b), Colour (0xff9a948b), Colour (0xff9a948b) };
-        const int colW = (getWidth() - 80) / 2, rowH = 24;
-        for (int c = 0; c < 4; ++c)
+        if (! first) { g.setColour (Colour (0xff3e3a37)); g.fillRect (cx, y, cw, 1); }
+        first = false;
+        const int gap = 8; int total = -gap, ch = 36;
+        for (auto& c : chips) { total += chipW (c) + gap; if (c.sub.isNotEmpty()) ch = 44; }
+        const int textW = jmax (150, roundToInt (GlyphArrangement::getStringWidth (font (13.0f), desc)) + 12);
+        const bool below = total > cw - jmin (textW, 230);
+        const Rectangle<int> t (cx, y, below || chips.empty() ? cw : cw - total - 14, rowH);
+        g.setColour (txt()); g.setFont (font (titleSize));
+        if (desc.isEmpty()) g.drawText (title, t, Justification::centredLeft, true);
+        else
         {
-            const int bx = 40 + (c % 2) * colW, by = 76 + (c / 2) * (rowH + 60);
-            g.setColour (ringC[c]); g.drawEllipse ((float) bx, (float) by + 4.0f, 14.0f, 14.0f, 2.4f);
-            g.setColour (dim()); g.setFont (font (12.0f, true));
-            g.drawText ("Ring " + String (c + 1), bx + 22, by, 120, 22, Justification::centredLeft, false);
-            for (int r = 0; r < 1; ++r)
-            {
-                const int slot = c * 4 + r;
-                const Rectangle<int> row (bx, by + 26 + r * rowH, colW - 24, rowH - 2);
-                const auto& k = ks[(size_t) slot];
-                g.setColour (hov (row) ? Colour (0xff36322f) : card()); g.fillRoundedRectangle (row.toFloat(), 8.0f);
-                g.setFont (font (13.0f));
-                if (k.bound)
-                {
-                    g.setColour (txt()); g.drawText (k.name, row.withTrimmedLeft (10).withTrimmedRight (110), Justification::centredLeft, true);
-                    g.setColour (dim()); g.drawText (String (roundToInt (jlimit (0.0f, 1.0f, k.value) * 100.0f)) + "%", row.withTrimmedRight (44), Justification::centredRight, false);
-                    g.setColour (hov (row) ? hobby::kRed : dim()); g.drawText (String::fromUTF8 ("\xe2\x9c\x95"), row.withTrimmedRight (12), Justification::centredRight, false);
-                    hits.push_back ({ row, [this, slot] { if (host.orbClear) host.orbClear (slot); repaint(); } });
-                }
-                else
-                {
-                    const bool lrn = host.orbLearnSlot && host.orbLearnSlot() == slot;
-                        g.setColour (lrn ? Colour (0xffe8e2d8) : dim().withAlpha (0.7f)); g.drawText (lrn ? String ("Move a parameter in a plugin window") : String::fromUTF8 ("+  learn"), row.withTrimmedLeft (10), Justification::centredLeft, true);
-                    hits.push_back ({ row, [this, slot] { if (host.orbAssign) host.orbAssign (slot); repaint(); } });
-                }
-            }
+            g.drawText (title, t.withHeight (20).withY (t.getCentreY() - 20), Justification::centredLeft, true);
+            g.setColour (dim()); g.setFont (font (13.0f));
+            g.drawText (desc, t.withHeight (17).withY (t.getCentreY() + 2), Justification::centredLeft, true);
         }
-        note (g, "Press + learn, then touch a parameter of the plugin. The ring around the orb does the same.", getHeight() - 28);
+        int x = below ? cx : cx + cw - total;
+        const int yy = below ? y + rowH - 4 : y + (rowH - ch) / 2;
+        for (auto& c : chips) { const int w = chipW (c); chip (g, { x, yy, w, ch }, c); x += w + gap; }
+        y += below ? rowH + ch + 8 : rowH;
+        return t;
     }
-
-    // ---------- Sets: Update, Save, Load, Restore ----------
-    void paintSets (juce::Graphics& g)
+    std::vector<Chip> choice (const std::vector<juce::String>& names, int sel, std::function<void (int)> set)
     {
-        using namespace juce;
-        const int W = getWidth(), H = getHeight();
-        const String cur = host.currentSetName ? host.currentSetName() : String();
-        const bool hasSet = cur.isNotEmpty() && cur != String::fromUTF8 ("\xe2\x80\x93");
-        const int cw = jmin (400, (W - 80 - 14) / 2);
-        const int x0 = W / 2 - cw - 7;
-        const Rectangle<int> strip (x0, 66, cw * 2 + 14, 40);
-        g.setColour (card()); g.fillRoundedRectangle (strip.toFloat(), 12.0f);
-        g.setColour (dim()); g.setFont (font (12.0f));
-        g.drawText ("Current set", strip.getX() + 16, strip.getY(), 140, strip.getHeight(), Justification::centredLeft, false);
-        g.setColour (txt()); g.setFont (font (14.0f, true));
-        g.drawText (hasSet ? cur : String ("(not saved yet)"), strip.getX() + 120, strip.getY(), strip.getWidth() - 136, strip.getHeight(), Justification::centredRight, true);
-        struct Item { int icon; const char* title; const char* line; bool enabled; std::function<void()> fn; };
-        const String info = host.sessionInfo ? host.sessionInfo() : String();
-        const Item items[] = {
-            { 16, "Update", "Overwrite the current set", hasSet,
-              [this, cur] { if (host.saveSetNamed) { host.saveSetNamed (cur); close(); } } },
-            { 1, "Save", "Save as a new set", true, [this] { showPage (Save); } },
-            { 2, "Load", "Open a saved set", true, [this] { showPage (Load); } },
-            { 3, "Restore", "Back to the last session", info.isNotEmpty(), [this] { showPage (Restore); } },
-            { 30, "New", "Start an empty set", true, [this] {
-                  if (newArmed && Time::getMillisecondCounter() < newArmedAt) { newArmed = false; if (host.newSet) host.newSet(); close(); }
-                  else { newArmed = true; newArmedAt = Time::getMillisecondCounter() + 3000; repaint(); } } },
-        };
-        const int ch = jlimit (70, 120, (H - 66 - 40 - 14 - 50) / 3);
-        for (int i = 0; i < 5; ++i)
-        {
-            const auto& it = items[i];
-            const Rectangle<int> c (x0 + (i % 2) * (cw + 14), 120 + (i / 2) * (ch + 14), cw, ch);
-            const bool h = it.enabled && hov (c);
-            const bool armedNew = i == 4 && newArmed && Time::getMillisecondCounter() < newArmedAt;
-            g.setColour (armedNew ? Colour (0xff6a2f2f) : h ? Colour (0xff36322f) : card()); g.fillRoundedRectangle (c.toFloat(), 16.0f);
-            g.setColour (armedNew ? hobby::kRed : lineC()); g.drawRoundedRectangle (c.toFloat().reduced (0.5f), 16.0f, 1.0f);
-            const Colour ink = armedNew ? hobby::kRed : it.enabled ? txt() : dim().withAlpha (0.5f);
-            g.setColour (Colour (0xff3a3633)); g.fillEllipse ((float) c.getX() + 18.0f, (float) c.getCentreY() - 26.0f, 52.0f, 52.0f);
-            drawIcon (g, it.icon, { (float) c.getX() + 44.0f, (float) c.getCentreY() }, ink);
-            g.setColour (ink); g.setFont (font (16.0f, true));
-            g.drawText (it.title, c.getX() + 84, c.getCentreY() - 22, c.getWidth() - 96, 20, Justification::centredLeft, false);
-            g.setColour (dim()); g.setFont (font (12.0f));
-            g.drawText (armedNew ? "press again to clear everything" : it.line, c.getX() + 84, c.getCentreY() + 2, c.getWidth() - 96, 18, Justification::centredLeft, true);
-            if (it.enabled) hits.push_back ({ c, it.fn });
-        }
+        std::vector<Chip> v;
+        for (int i = 0; i < (int) names.size(); ++i) v.push_back ({ names[(size_t) i], i == sel, [this, set, i] { if (set) set (i); if (onChanged) onChanged(); } });
+        return v;
     }
+    std::vector<Chip> offOn (bool on, std::function<void (int)> set) { return choice ({ "Off", "On" }, on ? 1 : 0, std::move (set)); }
 
-    // ---------- save ----------
+    // ---------- Sets ----------
+    const std::vector<SetInfo>& sets (bool now = false)   // η λίστα διαβάζεται από τον δίσκο το πολύ μία φορά το δευτερόλεπτο
+    {
+        const auto t = juce::Time::getMillisecondCounter();
+        if (now || t - setsAt > 1000) { setsAt = t; setList = host.listSets ? host.listSets() : std::vector<SetInfo>(); }
+        return setList;
+    }
+    void setNaming (bool on)
+    {
+        naming = on; nameEditor.setVisible (on);
+        if (! on) return;
+        scroll = 0;
+        const auto n = currentSet();
+        nameEditor.setText (n.isEmpty() ? juce::String ("Set") : n, false);
+        nameEditor.setBounds (226, 14 + ((getHeight() < 420 ? 52 : 60) - 36) / 2, juce::jlimit (120, 300, getWidth() - 302 - 290), 36);
+        nameEditor.grabKeyboardFocus(); nameEditor.selectAll();
+    }
+    juce::String currentSet() const
+    {
+        const auto n = host.currentSetName ? host.currentSetName() : juce::String();
+        return n == juce::String::fromUTF8 ("\xe2\x80\x93") ? juce::String() : n;
+    }
     void doSave()
     {
         const auto name = nameEditor.getText().trim();
         if (name.isEmpty()) return;
         if (host.saveSetNamed) host.saveSetNamed (name);
-        saved = true;
-        repaint();
+        savedAt = juce::Time::getMillisecondCounter() + 3000;
+        setNaming (false); sets (true); repaint();
     }
-    void paintSave (juce::Graphics& g)
-    {
-        using namespace juce;
-        g.setColour (dim()); g.setFont (font (12.0f, true));
-        g.drawText ("Name", 40, 78, 300, 16, Justification::centredLeft, false);
-        g.drawText ("Replace an existing set", 40, 166, 400, 16, Justification::centredLeft, false);
-        const auto sets = host.listSets ? host.listSets() : std::vector<SetInfo>();
-        int x = 40, y = 188;
-        for (int i = 0; i < (int) sets.size() && i < 12; ++i)
-        {
-            const Rectangle<int> r (x, y, 150, 40);
-            if (x + 150 > 40 + juce::jmin (520, getWidth() - 280)) { x = 40; y += 48; }
-            const Rectangle<int> rr (x, y, 150, 40);
-            g.setColour (hov (rr) ? Colour (0xff36322f) : card());
-            g.fillRoundedRectangle (rr.toFloat(), 10.0f);
-            g.setColour (lineC()); g.drawRoundedRectangle (rr.toFloat().reduced (0.5f), 10.0f, 1.0f);
-            g.setColour (txt()); g.setFont (font (13.0f));
-            g.drawText (sets[(size_t) i].name, rr.reduced (12, 0), Justification::centredLeft, true);
-            const String n = sets[(size_t) i].name;
-            hits.push_back ({ rr, [this, n] { nameEditor.setText (n, false); repaint(); } });
-            x += 158; (void) r;
-        }
-        const int by = juce::jmax (y + 70, 300);
-        if (saved)
-        {
-            g.setColour (hobby::kOn); g.setFont (font (14.0f, true));
-            g.drawText (juce::String::fromUTF8 ("Saved \xe2\x9c\x93"), 580, by, 140, 46, Justification::centredLeft, false);
-        }
-        pill (g, { 40, by, 170, 46 }, "Save", true, nameEditor.getText().trim().isNotEmpty(), [this] { doSave(); });
-        pill (g, { 226, by, 130, 46 }, "Cancel", false, true, [this] { showPage (Sets); });
-        pill (g, { 372, by, 190, 46 }, "Save elsewhere...", false, true, [this] { if (host.saveElsewhere) host.saveElsewhere(); close(); });
-        // μικρογραφία
-        const int s = 190, ox = getWidth() - 40 - s - 20, oy = 100;
-        const auto img = host.orbImage ? host.orbImage() : Image();
-        g.saveState();
-        Path c; c.addEllipse ((float) ox, (float) oy, (float) s, (float) s);
-        g.reduceClipRegion (c);
-        if (img.isValid()) g.drawImage (img, Rectangle<float> ((float) ox, (float) oy, (float) s, (float) s), RectanglePlacement::centred | RectanglePlacement::fillDestination);
-        else { g.setColour (Colour (0xff1e1b19)); g.fillEllipse ((float) ox, (float) oy, (float) s, (float) s); }
-        g.restoreState();
-        g.setColour (Colour (0xff4a423b)); g.drawEllipse ((float) ox, (float) oy, (float) s, (float) s, 2.0f);
-        g.setColour (dim()); g.setFont (font (11.0f));
-        g.drawText ("The orb image is the thumbnail", ox - 20, oy + s + 8, s + 40, 16, Justification::centred, false);
-        note (g, "Saves into the Flow sets folder. \"Save elsewhere...\" opens the system file window.", getHeight() - 28);
-    }
+    void resized() override { if (naming) setNaming (true); }
 
-    // ---------- load ----------
-    void paintLoad (juce::Graphics& g)
+    void paintSets (juce::Graphics& g)
     {
         using namespace juce;
-        const auto sets = host.listSets ? host.listSets() : std::vector<SetInfo>();
-        const int cols = 5, gap = 16, x0 = 40, top = 70, bottom = getHeight() - 74;
-        const int cw = (getWidth() - 2 * x0 - (cols - 1) * gap) / cols, ch = 150;
-        const int rows = ((int) sets.size() + cols - 1) / cols;
-        loadMaxScroll = jmax (0, rows * (ch + gap) - (bottom - top));
-        if (pickInView && pick >= 0) { const int y = pick / cols * (ch + gap), view = bottom - top; loadScroll = y < loadScroll ? y : y + ch > loadScroll + view ? y + ch - view : loadScroll; pickInView = false; }
-        loadScroll = jlimit (0, loadMaxScroll, loadScroll);
-        g.saveState();
-        g.reduceClipRegion (Rectangle<int> (0, top, getWidth(), bottom - top));
-        if (sets.empty())
+        const auto cur = currentSet();
+        const auto& all = sets();
+        if (naming)
+            row (g, {}, {}, { { "Save", true, [this] { doSave(); } }, { "Elsewhere", false, [this] { if (host.saveElsewhere) host.saveElsewhere(); close(); } }, { "Cancel", false, [this] { setNaming (false); } } });
+        else
         {
-            g.setColour (dim()); g.setFont (font (14.0f));
-            g.drawText ("No saved sets yet.", x0, top + 10, 400, 24, Justification::centredLeft, false);
+            const bool just = Time::getMillisecondCounter() < savedAt, newA = armed ("new");
+            row (g, cur.isEmpty() ? String ("New set") : cur, newA ? "Press again to clear everything" : just ? "Saved" : cur.isEmpty() ? "Not saved yet" : "Current set",
+                 { { "Save", just, [this, cur] { if (cur.isEmpty()) { setNaming (true); return; } if (host.saveSetNamed) host.saveSetNamed (cur); savedAt = Time::getMillisecondCounter() + 3000; sets (true); } },
+                   { "Save as", false, [this] { setNaming (true); } },
+                   { "New", false, [this] { twice ("new", [this] { if (host.newSet) host.newSet(); close(); }); }, true, newA } }, 19.0f);
         }
-        for (int i = 0; i < (int) sets.size(); ++i)
+
+        const int cols = cw >= 640 ? 3 : 2, gap = 12, w = (cw - (cols - 1) * gap) / cols, h = 76;
+        g.setColour (Colour (0xff3e3a37)); g.fillRect (cx, y, cw, 1);
+        y += 14;
+        if (pickInView && pick >= 0)
         {
-            const auto& s = sets[(size_t) i];
-            const Rectangle<int> r (x0 + (i % cols) * (cw + gap), top + (i / cols) * (ch + gap) - loadScroll, cw, ch);
-            if (r.getBottom() < top || r.getY() > bottom) continue;
-            const bool h = hov (r) && mouse.y >= top && mouse.y <= bottom;
-            g.setColour (h || i == pick ? Colour (0xff36322f) : card());
-            g.fillRoundedRectangle (r.toFloat(), 14.0f);
-            g.setColour (i == pick ? Colours::white : s.current ? hobby::kOn : lineC());
-            g.drawRoundedRectangle (r.toFloat().reduced (1.0f), 14.0f, i == pick || s.current ? 2.0f : 1.0f);
-            const float d = 76.0f;
-            const Rectangle<float> th ((float) r.getCentreX() - d * 0.5f, (float) r.getY() + 14.0f, d, d);
-            g.saveState();
-            Path c; c.addEllipse (th); g.reduceClipRegion (c);
-            if (s.thumb.isValid()) g.drawImage (s.thumb, th, RectanglePlacement::centred | RectanglePlacement::fillDestination);
-            else { g.setColour (Colour (0xff1e1b19)); g.fillEllipse (th); }
-            g.restoreState();
-            g.setColour (Colour (0xffe8e0d6)); g.drawEllipse (th, 2.0f);
-            g.setColour (txt()); g.setFont (font (13.0f, true));
-            g.drawText (s.name, r.getX() + 8, r.getY() + 98, cw - 16, 18, Justification::centred, true);
-            g.setColour (dim()); g.setFont (font (11.0f));
-            g.drawText (s.current ? String ("now") : s.date, r.getX() + 8, r.getY() + 120, cw - 16, 16, Justification::centred, false);
-            if (mouse.y >= top && mouse.y <= bottom) {}
-            const auto f = s.file;
-            hits.push_back ({ r.getIntersection (Rectangle<int> (0, top, getWidth(), bottom - top)), [this, f] { if (host.loadSet) host.loadSet (f); close(); } });
-            if (h)   // ✕ πάνω δεξιά όταν πας το ποντίκι στην κάρτα: 1ο πάτημα οπλίζει (κόκκινο), 2ο το στέλνει στον κάδο
+            const int py = y + scroll + pick / cols * (h + gap), hi = getHeight() - 26;
+            scroll = jmax (0, py - scroll < 14 + rowH ? py - 14 - rowH : py + h - scroll > hi ? py + h - hi : scroll);
+            pickInView = false; repaint();
+        }
+        if (all.empty()) { g.setColour (dim()); g.setFont (font (14.0f)); g.drawText ("No saved sets yet", cx, y, cw, 30, Justification::centredLeft, false); y += 42; }
+        for (int i = 0; i < (int) all.size(); ++i)
+        {
+            const auto& s = all[(size_t) i];
+            const Rectangle<int> r (cx + (i % cols) * (w + gap), y + (i / cols) * (h + gap), w, h);
+            if (! r.intersects (clip)) continue;
+            const bool hv = hov (r), on = pick >= 0 ? i == pick : s.current;
+            g.setColour (hv || i == pick ? Colour (0xff423d39) : card()); g.fillRoundedRectangle (r.toFloat(), 14.0f);
+            g.setColour (on ? white() : lineC()); g.drawRoundedRectangle (r.toFloat().reduced (1.0f), 13.0f, on ? 1.8f : 1.0f);
+            const Rectangle<float> th ((float) r.getX() + 11.0f, (float) r.getY() + 11.0f, 54.0f, 54.0f);
+            {
+                const Graphics::ScopedSaveState ss (g);
+                Path c; c.addEllipse (th); g.reduceClipRegion (c);
+                if (s.thumb.isValid()) g.drawImage (s.thumb, th, RectanglePlacement::centred | RectanglePlacement::fillDestination);
+                else { g.setColour (Colour (0xff1e1b19)); g.fillEllipse (th); }
+            }
+            const String id = "del" + s.file.getFullPathName(); const bool del = armed (id);
+            g.setColour (txt()); g.setFont (font (15.5f));
+            g.drawText (s.name, r.getX() + 78, r.getCentreY() - 19, w - 78 - (hv ? 40 : 10), 20, Justification::centredLeft, true);
+            g.setColour (del ? hobby::kRed : dim()); g.setFont (font (13.0f));
+            g.drawText (del ? String ("Press again to delete") : s.current ? String ("Now") : s.date, r.getX() + 78, r.getCentreY() + 2, w - 84, 17, Justification::centredLeft, true);
+            add (r, [this, f = s.file] { close(); if (host.loadSet) host.loadSet (f); });
+            if (hv || del)   // ✕ όταν πας το ποντίκι στην κάρτα: το δεύτερο πάτημα το στέλνει στον κάδο
             {
                 const Rectangle<int> xr (r.getRight() - 34, r.getY() + 8, 26, 26);
-                const bool armed = delArmed == f.getFullPathName() && Time::getMillisecondCounter() < delArmedAt;
-                g.setColour (armed ? Colour (0xff6a2f2f) : hov (xr) ? Colour (0xff4a4440) : Colour (0xff3a3632)); g.fillEllipse (xr.toFloat());
-                g.setColour (armed ? hobby::kRed : txt());
-                g.drawLine ((float) xr.getX() + 8.0f, (float) xr.getY() + 8.0f, (float) xr.getRight() - 8.0f, (float) xr.getBottom() - 8.0f, 2.0f);
-                g.drawLine ((float) xr.getX() + 8.0f, (float) xr.getBottom() - 8.0f, (float) xr.getRight() - 8.0f, (float) xr.getY() + 8.0f, 2.0f);
-                if (armed) { g.setFont (font (11.0f, true)); g.setColour (hobby::kRed); g.drawText ("press again to delete", r.getX() + 8, r.getY() + 136, cw - 16, 14, Justification::centred, false); }
-                hits.push_back ({ xr.expanded (3), [this, f, armed]
-                {
-                    if (armed) { delArmed = {}; if (host.deleteSet) host.deleteSet (f); }
-                    else { delArmed = f.getFullPathName(); delArmedAt = juce::Time::getMillisecondCounter() + 3000; }
-                    repaint();
-                } });
+                g.setColour (del ? Colour (0xff6a2f2f) : hov (xr) ? Colour (0xff5a534e) : Colour (0xff3a3632)); g.fillEllipse (xr.toFloat());
+                g.setColour (del ? hobby::kRed : txt()); cross (g, xr.toFloat().getCentre(), 4.5f);
+                add (xr.expanded (3), [this, id, f = s.file] { twice (id, [this, f] { if (host.deleteSet) host.deleteSet (f); sets (true); }); });
             }
         }
-        g.restoreState();
-        pill (g, { getWidth() - 40 - 190, getHeight() - 64, 190, 40 }, "Other file...", false, true, [this] { if (host.loadElsewhere) host.loadElsewhere(); close(); });
-        note (g, pick >= 0 ? "Turn the encoder to choose, press it to load. BROWSE closes." : "Press a set to load it. Scroll for more.", getHeight() - 52);
+        y += ((int) all.size() + cols - 1) / cols * (h + gap) + 4;
+        const auto info = host.sessionInfo ? host.sessionInfo() : String();
+        const bool res = armed ("restore");
+        row (g, "Last session", res ? String ("Press again: it replaces what is open now") : info.isEmpty() ? String ("There is none") : info.replace ("  ", ", "),
+             { { "Restore", false, [this] { twice ("restore", [this] { if (host.restoreSession) host.restoreSession(); close(); }); }, info.isNotEmpty(), res } });
+        row (g, "Set from another folder", {}, { { "Open", false, [this] { if (host.loadElsewhere) host.loadElsewhere(); close(); } } });
     }
 
-    // ---------- restore ----------
-    void paintRestore (juce::Graphics& g)
-    {
-        using namespace juce;
-        const String info = host.sessionInfo ? host.sessionInfo() : String();
-        const Rectangle<int> r (40, 78, juce::jmin (560, getWidth() - 80), 150);
-        g.setColour (card()); g.fillRoundedRectangle (r.toFloat(), 16.0f);
-        g.setColour (lineC()); g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 16.0f, 1.0f);
-        drawIcon (g, 3, { (float) r.getX() + 62.0f, (float) r.getCentreY() }, info.isEmpty() ? dim() : txt());
-        g.setColour (dim()); g.setFont (font (13.0f, true));
-        g.drawText ("Last session", r.getX() + 120, r.getY() + 34, 380, 20, Justification::centredLeft, false);
-        g.setColour (txt()); g.setFont (font (info.isEmpty() ? 16.0f : 17.0f, true));
-        g.drawText (info.isEmpty() ? String ("There is no previous session") : info.upToFirstOccurrenceOf ("  ", false, false), r.getX() + 120, r.getY() + 62, 400, 26, Justification::centredLeft, true);
-        g.setColour (dim()); g.setFont (font (12.0f));
-        g.drawText (info.contains ("  ") ? info.fromFirstOccurrenceOf ("  ", false, false).trim() : String(), r.getX() + 120, r.getY() + 94, 400, 20, Justification::centredLeft, true);
-        pill (g, { 40, 250, 200, 48 }, "Restore", true, info.isNotEmpty(), [this] { if (host.restoreSession) host.restoreSession(); close(); });
-        pill (g, { 256, 250, 130, 48 }, "Cancel", false, true, [this] { showPage (Sets); });
-        note (g, "Restores the state Flow had the last time it was running.", getHeight() - 28);
-    }
-
-    // ---------- rec folder ----------
-    void paintRecFolder (juce::Graphics& g)   // το κομμάτι του Linear σε WAV, μόνο όταν το ζητήσεις, και σε ποιον φάκελο
+    // ---------- Export: το κομμάτι του Linear, μόνο όταν το ζητήσεις ----------
+    void paintExport (juce::Graphics& g)
     {
         using namespace juce;
         const auto ex = host.exportInfo ? host.exportInfo() : Host::Export();
-        const int W = getWidth(), H = getHeight(), w = jmin (820, W - 80);
-        const bool tight = H < 420;
-        auto head = [&] (const String& t, int y) { g.setColour (dim()); g.setFont (font (12.0f, true)); g.drawText (t, 40, y, 300, 16, Justification::centredLeft, false); };
-        auto box = [&] (Rectangle<int> r) { g.setColour (Colour (0xff36322f)); g.fillRoundedRectangle (r.toFloat(), 10.0f); g.setColour (lineC()); g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 10.0f, 1.0f); };
         auto clock = [] (double s) { const int n = (int) s; return String (n / 60) + ":" + String (n % 60).paddedLeft ('0', 2); };
-
-        // το κομμάτι
-        int y = tight ? 58 : 66;
-        head ("Linear", y); y += 20;
-        const Rectangle<int> row (40, y, w - 196, 46), btn (40 + w - 184, y, 184, 46), b1 = btn.withWidth (87), b2 = btn.withTrimmedLeft (97);
         const bool have = ex.seconds > 0.0, busy = ex.progress >= 0.0;
-        box (row);
         if (busy)
         {
-            g.saveState(); Path clip; clip.addRoundedRectangle (row.toFloat(), 10.0f); g.reduceClipRegion (clip);
-            g.setColour (Colour (0xff5a5550)); g.fillRect (row.toFloat().withWidth ((float) row.getWidth() * (float) ex.progress)); g.restoreState();
+            const auto t = row (g, clock (ex.seconds * ex.progress) + " / " + clock (ex.seconds), "Plays once. Keys and pedals are silent until it ends", { { "Cancel", false, host.exportCancel } });
+            const Rectangle<float> bar ((float) cx, (float) t.getBottom() - 5.0f, (float) cw, 4.0f);
+            g.setColour (Colour (0xff3e3a37)); g.fillRoundedRectangle (bar, 2.0f);
+            g.setColour (white()); g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * (float) jlimit (0.0, 1.0, ex.progress)), 2.0f);
         }
-        g.setColour (have ? txt() : dim()); g.setFont (font (15.0f, true));
-        const auto in = row.reduced (16, 0);
-        g.drawText (! have ? String ("Nothing recorded yet") : busy ? clock (ex.seconds * ex.progress) + " / " + clock (ex.seconds) : clock (ex.seconds), in, Justification::centredLeft, false);
-        if (! busy && ex.done.isNotEmpty())
-        {
-            const bool h = host.exportShow && hov (row);
-            g.setColour (h ? txt() : dim()); g.setFont (font (13.0f));
-            g.drawText (String::fromUTF8 ("\xe2\x9c\x93  ") + ex.done, in.withTrimmedLeft (70), Justification::centredRight, true);
-            if (host.exportShow) hits.push_back ({ row, [this] { host.exportShow(); } });
-        }
-        if (busy) smallPill (g, btn, "Cancel", false, [this] { if (host.exportCancel) host.exportCancel(); repaint(); });
-        else for (int i = 0; i < 2; ++i)
-        {
-            const auto& r = i == 0 ? b1 : b2; const String t = i == 0 ? "WAV" : "MP3";
-            if (have) smallPill (g, r, t, true, [this, i] { if (host.exportStart) host.exportStart (i == 1); repaint(); });
-            else pill (g, r, t, false, false, {});
-        }
-        y += 52;
-        note (g, busy ? "Plays once from the start and writes what you hear. Keys and pedals are silent until it ends." : "WAV 24 bit or MP3 320 kbps, with your edits, curves and Audio In. Takes as long as the piece lasts.", y);
+        else row (g, "Piece in Linear", have ? clock (ex.seconds) + ", with your edits, curves and Audio In" : String ("Nothing recorded yet"),
+                  { { "WAV", false, [this] { if (host.exportStart) host.exportStart (false); }, have }, { "MP3", false, [this] { if (host.exportStart) host.exportStart (true); }, have } });
+        if (! busy && ex.done.isNotEmpty()) row (g, "Last file", ex.done, { { "Show", false, host.exportShow } });
 
-        // ο φάκελος
         const File cur = host.recFolder ? host.recFolder() : File();
-        y += tight ? 24 : 36;
-        head ("Folder", y); y += 20;
-        const Rectangle<int> r (40, y, w, 40);
-        box (r);
-        drawSymbol (g, Symbol::Folder, { (float) r.getX() + 26.0f, (float) r.getCentreY() }, 20.0f, txt());
-        String path = cur.getFullPathName();
         const auto home = File::getSpecialLocation (File::userHomeDirectory).getFullPathName();
+        String path = cur.getFullPathName();
         if (home.isNotEmpty() && path.startsWith (home)) path = "~" + path.substring (home.length());
-        g.setColour (txt()); g.setFont (font (14.0f));
-        g.drawText (path, r.withTrimmedLeft (48).withTrimmedRight (12), Justification::centredLeft, true);
-        y += 48;
-        struct Q { String name; File f; };
-        const std::vector<Q> q {
-            { "Music/Flow", File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Flow") },
-            { "Desktop", File::getSpecialLocation (File::userDesktopDirectory) },
-            { "Documents", File::getSpecialLocation (File::userDocumentsDirectory) },
-            { "Downloads", File::getSpecialLocation (File::userHomeDirectory).getChildFile ("Downloads") },
-            { "Other...", File() },
-        };
-        const int pw = (w - 40) / 5;
-        for (int i = 0; i < 5; ++i)
+        const std::pair<const char*, File> q[] { { "Music/Flow", File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Flow") },
+                                                 { "Desktop", File::getSpecialLocation (File::userDesktopDirectory) },
+                                                 { "Documents", File::getSpecialLocation (File::userDocumentsDirectory) },
+                                                 { "Downloads", File::getSpecialLocation (File::userHomeDirectory).getChildFile ("Downloads") } };
+        std::vector<Chip> c; bool known = false;
+        for (auto& e : q) { const bool on = e.second == cur; known |= on; c.push_back ({ e.first, on, [this, f = e.second] { if (host.setRecFolder) host.setRecFolder (f); if (onChanged) onChanged(); } }); }
+        c.push_back ({ "Other", ! known, host.chooseRecFolder });
+        row (g, "Folder", path, c);
+    }
+
+    // ---------- Effects: οι αλυσίδες του επιλεγμένου block, του Audio In και του Master ----------
+    int fxTarget = 0, fxSel = -1;
+    bool fxMoving = false;
+    void paintEffects (juce::Graphics& g)
+    {
+        using namespace juce;
+        const auto chains = host.fxChains ? host.fxChains() : std::vector<FxChain>();
+        for (auto& c : chains)
         {
-            const auto& e = q[(size_t) i];
-            smallPill (g, { 40 + i * (pw + 10), y, pw, 38 }, e.name, i < 4 && e.f == cur, [this, i, f = e.f]
+            const int n = c.names.size(), x0 = cx + 138, right = cx + cw, h = 42;
+            const bool mine = c.target == fxTarget;
+            if (mine && fxSel >= n) { fxSel = -1; fxMoving = false; }
+            if (! first) { g.setColour (Colour (0xff3e3a37)); g.fillRect (cx, y, cw, 1); }
+            first = false;
+            y += rowH > 55 ? 16 : 9;
+            g.setColour (c.colour); g.fillEllipse ((float) cx, (float) y + 15.5f, 11.0f, 11.0f);
+            g.setColour (c.canAdd || n > 0 ? txt() : dim()); g.setFont (font (16.0f)); g.drawText (c.title, cx + 22, y, 112, h, Justification::centredLeft, true);
+            int x = x0;
+            auto place = [&] (int w) { if (x > x0 && x + w > right) { x = x0; y += h + 8; } const Rectangle<int> r (x, y, w, h); x += w + 8; return r; };
+            for (int i = 0; i < n; ++i)
             {
-                if (i == 4) { if (host.chooseRecFolder) host.chooseRecFolder(); return; }
-                if (host.setRecFolder) host.setRecFolder (f);
-                if (onChanged) onChanged();
-                repaint();
-            });
+                const bool sel = mine && fxSel == i, goal = mine && fxMoving && ! sel;
+                const int w = jmin (right - x0, 46 + 18 + roundToInt (GlyphArrangement::getStringWidth (font (14.5f), c.names[i])));
+                const auto r = place (w); const bool hv = hov (r);
+                g.setColour (sel ? Colour (0xff4a4642) : hv ? Colour (0xff423d39) : Colour (0xff36322f)); g.fillRoundedRectangle (r.toFloat(), 21.0f);
+                g.setColour (sel || (goal && hv) ? white() : goal ? dim() : lineC()); g.drawRoundedRectangle (r.toFloat().reduced (0.9f), 20.0f, sel || goal ? 1.8f : 1.0f);
+                const Rectangle<float> d ((float) r.getX() + 8.0f, (float) r.getY() + 8.0f, 26.0f, 26.0f);
+                g.setColour (Colour (0xff55504b)); g.fillEllipse (d);
+                g.setColour (white()); g.setFont (font (13.0f)); g.drawText (String (i + 1), d, Justification::centred, false);
+                g.setColour (sel ? white() : txt()); g.setFont (font (14.5f)); g.drawText (c.names[i], r.withTrimmedLeft (42).withTrimmedRight (12), Justification::centredLeft, true);
+                add (r, [this, t = c.target, i, sel, goal]   // πάτημα: διαλέγει· δεύτερο πάτημα: ανοίγει το παράθυρό του· στο Move: η νέα θέση
+                {
+                    armId = {};
+                    if (goal) { if (host.fxMove) host.fxMove (t, fxSel, i); fxSel = i; fxMoving = false; }
+                    else if (sel && ! fxMoving) { if (host.fxOpen) host.fxOpen (t, i); }
+                    else { fxTarget = t; fxSel = i; fxMoving = false; }
+                    repaint();
+                });
+            }
+            if (c.canAdd)
+            {
+                const auto r = place (h); const bool hv = hov (r);
+                g.setColour (hv ? Colour (0xff423d39) : Colour (0xff2c2826)); g.fillEllipse (r.toFloat());
+                g.setColour (lineC()); g.drawEllipse (r.toFloat().reduced (0.5f), 1.0f);
+                const auto m = r.toFloat().getCentre();
+                g.setColour (Colour (0xffb9b0a7)); g.fillRect (m.x - 6.0f, m.y - 1.0f, 12.0f, 2.0f); g.fillRect (m.x - 1.0f, m.y - 6.0f, 2.0f, 12.0f);
+                add (r, [this, t = c.target] { close(); if (host.fxAdd) host.fxAdd (t); });   // η λίστα των plugins ανοίγει στην ίδια οθόνη
+            }
+            else if (n == 0) { g.setColour (dim()); g.setFont (font (13.0f)); g.drawText ("No plugin here yet", x0, y, right - x0, h, Justification::centredLeft, false); }
+            y += h + 10;
+            if (mine && fxSel >= 0)
+            {
+                const String id = "fx" + String (c.target) + "/" + String (fxSel);
+                x = x0;
+                const int i = fxSel, t = c.target;
+                const Chip a[] { { "Open", false, [this, t, i] { if (host.fxOpen) host.fxOpen (t, i); } },
+                                 { "Swap", false, [this, t, i] { close(); if (host.fxSwap) host.fxSwap (t, i); } },
+                                 { "Move", fxMoving, [this] { fxMoving = ! fxMoving; }, n > 1 },
+                                 { armed (id) ? "Press again" : t == -4 ? "Delete block" : "Delete", false, [this, id, t, i] { twice (id, [this, t, i] { fxSel = -1; if (host.fxDelete) host.fxDelete (t, i); }); }, true, armed (id) } };
+                for (auto& q : a) { const int w = chipW (q); chip (g, { x, y, w, 32 }, q); x += w + 8; }
+                if (fxMoving) { g.setColour (dim()); g.setFont (font (13.0f)); g.drawText ("Press its new place", x + 4, y, right - x, 32, Justification::centredLeft, true); }
+                y += 32 + 12;
+            }
+            y += rowH > 55 ? 6 : 0;
         }
     }
 
-    // ---------- master output ----------
-    void paintMaster (juce::Graphics& g)
+    // ---------- Sound ----------
+    void setAccept (float v) { if (host.smartAcceptSet) host.smartAcceptSet (juce::jlimit (0.0f, 1.0f, std::round (v * 20.0f) / 20.0f)); repaint(); }
+    void paintSound (juce::Graphics& g)
     {
         using namespace juce;
-        const String cc = host.masterCcText ? host.masterCcText() : String();
-        g.setColour (dim()); g.setFont (font (12.0f, true));
-        g.drawText ("Master volume knob", 40, 74, 300, 16, Justification::centredLeft, false);
-        pill (g, { 40, 96, 260, 46 }, cc.isEmpty() ? "Assign knob (MIDI learn)" : "Knob: " + cc, cc.isNotEmpty(), true, [this] { if (host.masterAssign) host.masterAssign(); });
-        if (cc.isNotEmpty())
-            pill (g, { 40, 152, 260, 40 }, "Remove assignment", false, true, [this] { if (host.masterRemove) host.masterRemove(); repaint(); });
-        chipRow (g, 40, 206, "Audio in", "The sound arriving at the audio device (e.g. iPad) is added to the master", { "Off", "On" },
-                 host.audioInGet ? host.audioInGet() : 0, [this] (int v) { if (host.audioInSet) host.audioInSet (v); });
-        chipRow (g, 40, 298, "Input pair", "Which pair of device inputs", { "1-2", "3-4", "5-6", "7-8" },
-                 host.audioInPairGet ? host.audioInPairGet() : 0, [this] (int v) { if (host.audioInPairSet) host.audioInPairSet (v); });
-        chipRow (g, 40, 390, "Input level", "", { "25%", "50%", "75%", "100%" },
-                 host.audioInLevelGet ? host.audioInLevelGet() : 2, [this] (int v) { if (host.audioInLevelSet) host.audioInLevelSet (v); });
-        if (host.audioInInfo)
-        {
-            g.setColour (dim()); g.setFont (font (12.0f));
-            g.drawText (host.audioInInfo(), 40, 500, getWidth() - 80, 18, Justification::centredLeft, false);
-        }
-        note (g, "Move the knob on your keyboard after pressing Assign.", getHeight() - 28);
+        row (g, "Audio and MIDI", host.audioSummary && host.audioSummary().isNotEmpty() ? host.audioSummary() : String ("Output, buffer, keyboards"), { { "Open", false, host.openAudio } });
+        const bool in = host.audioInGet && host.audioInGet() != 0;
+        row (g, "Audio In", host.audioInInfo ? host.audioInInfo() : String ("Sound from the device, e.g. iPad"), offOn (in, host.audioInSet));
+        row (g, "Input pair", {}, choice ({ "1-2", "3-4", "5-6", "7-8" }, host.audioInPairGet ? host.audioInPairGet() : 0, host.audioInPairSet));
+        row (g, "Input level", {}, choice ({ "25%", "50%", "75%", "100%" }, host.audioInLevelGet ? host.audioInLevelGet() : 2, host.audioInLevelSet));
+        const bool on = host.smartOnGet && host.smartOnGet() != 0;
+        const float acc = host.smartAcceptGet ? host.smartAcceptGet() : 0.6f;
+        auto c = offOn (on, host.smartOnSet);
+        c.insert (c.begin(), { "Open", false, [this] { showPage (Smart); } });
+        row (g, "Smart master", "Strength " + String (roundToInt (acc * 100.0f)) + "%", c);
+        const bool av = host.linkAvailable && host.linkAvailable(), link = host.linkGet && host.linkGet();
+        auto l = offOn (link, [this, link] (int v) { if ((v != 0) != link && host.linkToggle) host.linkToggle(); });
+        for (auto& q : l) q.enabled = av;
+        row (g, "Ableton Link", av ? String() : String ("Not in this version"), l);
     }
 
-    // ---------- volume pedals ----------
-    void paintPedals (juce::Graphics& g)
+    // ---------- Control ----------
+    void paintControl (juce::Graphics& g)
     {
         using namespace juce;
-        const int W = getWidth();
-        g.setColour (dim()); g.setFont (font (13.0f));
-        g.drawText ("Pedal 1 controls block 1, pedal 2 block 2, and so on. Default: CC 20 to 25 on any channel.", 40, 52, W - 80, 20, Justification::centredLeft, false);
+        row (g, "Pedals and keys", "Press a button of Flow, then the pedal. Esc cancels", { { "Assign", false, [this] { if (host.learnStart) host.learnStart (1); close(); } }, { "Remove", false, [this] { if (host.learnStart) host.learnStart (2); close(); } } });
+
         const int waiting = host.pedalLearning ? host.pedalLearning() : -1;
+        std::vector<Chip> p; int learnt = -1;
         for (int i = 0; i < 6; ++i)
         {
-            const int y = 84 + i * 52, cc = host.pedalCcGet ? host.pedalCcGet (i) : -1;
-            const Rectangle<int> row (40, y, W - 80, 44);
-            g.setColour (card()); g.fillRoundedRectangle (row.toFloat(), 12.0f);
-            g.setColour (txt()); g.setFont (font (16.0f, true));
-            g.drawText ("Pedal " + String (i + 1), row.getX() + 18, y, 110, 44, Justification::centredLeft, false);
-            g.setColour (dim()); g.setFont (font (16.0f));
-            g.drawText (String::fromUTF8 ("\xe2\x86\x92") + " Block " + String (i + 1), row.getX() + 130, y, 130, 44, Justification::centredLeft, false);
-            const bool w = waiting == i;
-            g.setColour (w ? Colour (0xfff0be3c) : cc < 0 ? dim().withAlpha (0.6f) : dim());
-            g.drawText (w ? String ("move the pedal...") : cc < 0 ? String ("not set") : "CC " + String (cc), row.getX() + 290, y, 200, 44, Justification::centredLeft, false);
-            const Rectangle<int> lr (row.getRight() - 100, y + 7, 30, 30), cr (row.getRight() - 50, y + 7, 30, 30);
-            g.setColour (Colours::black); g.fillEllipse (lr.toFloat());
-            if (w) { g.setColour (Colour (0xffe07050)); g.drawEllipse (lr.toFloat().reduced (1.0f), 2.0f); }
-            g.setColour (Colours::white); g.fillEllipse (lr.toFloat().reduced (11.0f));
-            hits.push_back ({ lr.expanded (4), [this, i] { if (host.pedalLearn) host.pedalLearn (i); repaint(); } });
-            g.setColour (Colours::black); g.fillEllipse (cr.toFloat());
-            if (cc >= 0)
-            {
-                const auto m = cr.toFloat().getCentre();
-                g.setColour (Colours::white);
-                g.drawLine (m.x - 5.0f, m.y - 5.0f, m.x + 5.0f, m.y + 5.0f, 2.0f);
-                g.drawLine (m.x - 5.0f, m.y + 5.0f, m.x + 5.0f, m.y - 5.0f, 2.0f);
-                hits.push_back ({ cr.expanded (4), [this, i] { if (host.pedalClear) host.pedalClear (i); repaint(); } });
-            }
+            const int cc = host.pedalCcGet ? host.pedalCcGet (i) : -1;
+            if (waiting == i) learnt = cc;
+            p.push_back ({ String (i + 1), waiting == i, [this, i] { if (host.pedalLearn) host.pedalLearn (i); }, true, false, cc < 0 ? String ("none") : "CC " + String (cc) });
         }
-        note (g, "Press the circle, then move the pedal. The cross clears it.", getHeight() - 28);
+        row (g, "Volume pedals", waiting >= 0 ? "Move pedal " + String (waiting + 1) + ", or press it again to leave it" : "Press a number, then move the pedal", p);
+        if (waiting >= 0 && learnt >= 0) row (g, "Pedal " + String (waiting + 1), "Block " + String (waiting + 1) + ", CC " + String (learnt), { { "Clear", false, [this, waiting] { if (host.pedalClear) host.pedalClear (waiting); } } });
+
+        const auto cc = host.masterCcText ? host.masterCcText() : String();
+        row (g, "Master volume knob", cc.isEmpty() ? String ("Press Assign, then move the knob") : cc,
+             { { "Assign", false, host.masterAssign }, { "Remove", false, host.masterRemove, cc.isNotEmpty() } });
+        const auto pc = host.panicCodeText ? host.panicCodeText() : String();
+        row (g, "Panic pedal", pc.isEmpty() ? String ("Press Assign, then the pedal or key") : pc,
+             { { "Assign", false, host.panicAssign }, { "Remove", false, [this] { if (host.panicRemove) host.panicRemove(); if (onChanged) onChanged(); }, pc.isNotEmpty() } });
+        const int ms = host.tapMsGet ? host.tapMsGet() : 500;
+        row (g, "Pedal press wait", "For double presses", choice ({ "0.5 s", "0.7 s", "1.0 s" }, ms < 600 ? 0 : ms < 900 ? 1 : 2, [this] (int v) { if (host.tapMsSet) host.tapMsSet (v == 0 ? 500 : v == 1 ? 700 : 1000); }));
+        row (g, "Note quantize", {}, choice ({ "Off", "1/8", "1/16" }, host.snapQGet ? host.snapQGet() : 0, host.snapQSet));
+        const auto ks = host.orbKnobs ? host.orbKnobs() : std::vector<OrbKnob>();
+        int n = 0; for (int r = 0; r < 4; ++r) if ((size_t) r * 4 < ks.size() && ks[(size_t) r * 4].bound) ++n;
+        row (g, "Orb knobs", String (n) + " of 4 assigned", { { "Open", false, [this] { showPage (OrbKnobs); } } });
+    }
+    void paintOrbKnobs (juce::Graphics& g)   // ο πρώτος knob κάθε δαχτυλιδιού του orb
+    {
+        using namespace juce;
+        const auto ks = host.orbKnobs ? host.orbKnobs() : std::vector<OrbKnob>();
+        for (int r = 0; r < 4; ++r)
+        {
+            const int slot = r * 4;
+            if (slot >= (int) ks.size()) break;
+            const auto& k = ks[(size_t) slot];
+            const bool lrn = host.orbLearnSlot && host.orbLearnSlot() == slot;
+            row (g, "Ring " + String (r + 1), lrn ? String ("Move a parameter in a plugin window") : k.bound ? k.name + ", " + String (roundToInt (jlimit (0.0f, 1.0f, k.value) * 100.0f)) + "%" : String ("Free"),
+                 { { "Assign", lrn, [this, slot] { if (host.orbAssign) host.orbAssign (slot); } }, { "Remove", false, [this, slot] { if (host.orbClear) host.orbClear (slot); }, k.bound } });
+        }
     }
 
-    // ---------- My plugins: ποια plugins φαίνονται στις λίστες ----------
+    // ---------- Plugins: ποια φαίνονται στις λίστες ----------
     void paintPlugins (juce::Graphics& g)
     {
         using namespace juce;
-        const int W = getWidth(), H = getHeight();
-        const bool au = host.auGet && host.auGet();
+        const bool busy = host.scanBusy && host.scanBusy();
+        row (g, "Show in the lists", {}, { { "All", false, [this] { if (host.pluginAllSet) host.pluginAllSet (true); } }, { "None", false, [this] { if (host.pluginAllSet) host.pluginAllSet (false); } },
+                                           { busy ? "Scanning" : "Scan", busy, host.scanPlugins, ! busy } });
+        row (g, "Audio Units", "The built-in Apple plugins", offOn (host.auGet && host.auGet(), [this] (int v) { if (host.auSet) host.auSet (v != 0); }));
+        g.setColour (Colour (0xff3e3a37)); g.fillRect (cx, y, cw, 1);
+        y += 10;
         const auto rows = host.plugins ? host.plugins() : std::vector<PluginRow>();
-        g.setColour (dim()); g.setFont (font (13.0f));
-        g.drawText ("Only the plugins marked here appear in the VST, MIDI FX and FX lists.", 40, 50, W - 80, 20, Justification::centredLeft, false);
-        auto dot = [&] (Rectangle<int> r, bool on)
-        {
-            g.setColour (Colours::black); g.fillEllipse (r.toFloat());
-            if (on) { g.setColour (Colours::white); g.fillEllipse (r.toFloat().reduced (r.getWidth() * 0.34f)); }
-        };
-        const Rectangle<int> auRow (40, 78, W - 80, 40);
-        g.setColour (card()); g.fillRoundedRectangle (auRow.toFloat(), 12.0f);
-        g.setColour (txt()); g.setFont (font (15.0f, true));
-        g.drawText ("Audio Units (AU)", auRow.getX() + 18, auRow.getY(), 180, 40, Justification::centredLeft, false);
-        g.setColour (dim()); g.setFont (font (13.0f));
-        g.drawText ("the built-in Apple plugins (AUDelay, AUReverb2...)", auRow.getX() + 200, auRow.getY(), W - 420, 40, Justification::centredLeft, false);
-        const Rectangle<int> auDot (auRow.getRight() - 46, auRow.getY() + 8, 24, 24);
-        dot (auDot, au);
-        hits.push_back ({ auRow, [this, au] { if (host.auSet) host.auSet (! au); repaint(); } });
-
-        pill (g, { 40, 126, 90, 32 }, "All", false, true, [this] { if (host.pluginAllSet) host.pluginAllSet (true); repaint(); });
-        pill (g, { 138, 126, 90, 32 }, "None", false, true, [this] { if (host.pluginAllSet) host.pluginAllSet (false); repaint(); });
-
-        const int top = 168, bottom = H - 30, rowH = 38;
-        loadMaxScroll = jmax (0, (int) rows.size() * rowH - (bottom - top));
-        loadScroll = jlimit (0, loadMaxScroll, loadScroll);
-        g.saveState();
-        g.reduceClipRegion (Rectangle<int> (0, top, W, bottom - top));
         static const char* types[3] { "VST", "FX", "MIDI FX" };
-        for (int i = 0; i < (int) rows.size(); ++i)
+        for (auto& r : rows)
         {
-            const auto& r = rows[(size_t) i];
-            const int y = top + i * rowH - loadScroll;
-            if (y + rowH < top || y > bottom) continue;
-            const Rectangle<int> rr (40, y, W - 80, rowH - 6);
-            g.setColour (card()); g.fillRoundedRectangle (rr.toFloat(), 10.0f);
+            const Rectangle<int> rr (cx, y, cw, 36);
+            y += 41;
+            if (! rr.intersects (clip)) continue;
+            g.setColour (hov (rr) ? Colour (0xff36322f) : card()); g.fillRoundedRectangle (rr.toFloat(), 10.0f);
             g.setColour (r.on ? txt() : dim().withAlpha (0.6f)); g.setFont (font (15.0f));
-            g.drawText (r.name, rr.getX() + 16, rr.getY(), W / 2 - 80, rr.getHeight(), Justification::centredLeft, true);
-            g.setColour (dim()); g.setFont (font (12.0f));
-            g.drawText (r.type >= 0 && r.type < 3 ? String (types[r.type]) : String(), W / 2 + 20, rr.getY(), 90, rr.getHeight(), Justification::centredLeft, false);
-            g.drawText (r.format, W / 2 + 120, rr.getY(), 90, rr.getHeight(), Justification::centredLeft, false);
-            const Rectangle<int> dr (rr.getRight() - 40, rr.getCentreY() - 12, 24, 24);
-            dot (dr, r.on);
-            hits.push_back ({ rr.getIntersection (Rectangle<int> (0, top, W, bottom - top)), [this, key = r.key, on = r.on] { if (host.pluginOnSet) host.pluginOnSet (key, ! on); repaint(); } });
+            g.drawText (r.name, rr.withTrimmedLeft (15).withTrimmedRight (190), Justification::centredLeft, true);
+            g.setColour (dim()); g.setFont (font (13.0f));
+            g.drawText (String (r.type >= 0 && r.type < 3 ? types[r.type] : "") + (r.format == "AudioUnit" ? "  AU" : ""), rr.getRight() - 175, rr.getY(), 110, 36, Justification::centredLeft, false);
+            const Rectangle<float> d ((float) rr.getRight() - 36.0f, (float) rr.getY() + 8.0f, 20.0f, 20.0f);
+            g.setColour (Colour (0xff111111)); g.fillEllipse (d);
+            if (r.on) { g.setColour (white()); g.fillEllipse (d.reduced (6.0f)); }
+            add (rr, [this, key = r.key, on = r.on] { if (host.pluginOnSet) host.pluginOnSet (key, ! on); repaint(); });
         }
-        g.restoreState();
-        if (rows.empty()) { g.setColour (dim()); g.setFont (font (14.0f)); g.drawText ("No plugins yet. Use Scan plugins first.", 40, top + 10, 400, 24, Justification::centredLeft, false); }
+        if (rows.empty()) { g.setColour (dim()); g.setFont (font (14.0f)); g.drawText ("No plugins yet. Press Scan", cx, y, cw, 30, Justification::centredLeft, false); y += 40; }
     }
 
-    // ---------- panic ----------
-    void paintPanic (juce::Graphics& g)
+    // ---------- View ----------
+    void paintView (juce::Graphics& g)
     {
         using namespace juce;
-        const String cc = host.panicCodeText ? host.panicCodeText() : String();
-        pill (g, { 40, 84, 320, 56 }, "Silence stuck notes (Esc)", true, true, [this] { if (host.panicNow) host.panicNow(); });
-        g.setColour (dim()); g.setFont (font (12.0f, true));
-        g.drawText ("Assigned pedal or key", 40, 172, 300, 16, Justification::centredLeft, false);
-        g.setColour (txt()); g.setFont (font (16.0f, true));
-        if (waitPanic && cc != ccAtAssign) waitPanic = false;
-        g.drawText (waitPanic ? String ("Press the pedal or key now...") : cc.isEmpty() ? String ("none") : cc, 40, 192, 400, 26, Justification::centredLeft, false);
-        pill (g, { 40, 234, 300, 46 }, "Assign (MIDI learn)", false, true, [this, cc] { if (host.panicAssign) host.panicAssign(); ccAtAssign = cc; waitPanic = true; repaint(); });
-        pill (g, { 356, 234, 200, 46 }, "Remove assignment", false, cc.isNotEmpty(), [this] { if (host.panicRemove) host.panicRemove(); if (onChanged) onChanged(); repaint(); });
-        note (g, "After Assign, press the pedal or key you want to use for Panic.", getHeight() - 28);
-    }
-
-
-    // ---------- loop recording ----------
-    void chipRow (juce::Graphics& g, int x, int y, const juce::String& label, const juce::String& desc,
-                  const std::vector<juce::String>& opts, int sel, std::function<void (int)> setFn)
-    {
-        using namespace juce;
-        g.setColour (txt()); g.setFont (font (14.0f, true));
-        g.drawText (label, x, y, 360, 20, Justification::centredLeft, false);
-        g.setColour (dim()); g.setFont (font (11.0f));
-        g.drawText (desc, x, y + 22, 400, 16, Justification::centredLeft, false);
-        for (int i = 0; i < (int) opts.size(); ++i)
+        const bool dark = host.darkGet && host.darkGet(), tight = getHeight() < 420;
+        const int tw = tight ? 150 : 212, th = tight ? 86 : 132;
+        g.setColour (txt()); g.setFont (font (16.0f)); g.drawText ("Colour", cx, y + 6, 200, 24, Justification::centredLeft, false);
+        for (int i = 0; i < 2; ++i)   // μικρογραφία του παραθύρου
         {
-            const Rectangle<int> r (x + i * 118, y + 46, 108, 40);
-            const bool on = i == sel;
-            g.setColour (on ? Colour (0xff284234) : (hov (r) ? Colour (0xff423d39) : Colour (0xff36322f)));
-            g.fillRoundedRectangle (r.toFloat(), 20.0f);
-            g.setColour (on ? hobby::kOn : lineC());
-            g.drawRoundedRectangle (r.toFloat().reduced (1.0f), 20.0f, on ? 2.0f : 1.0f);
-            g.setColour (on ? hobby::kOn : txt()); g.setFont (font (14.0f, true));
-            g.drawText (opts[(size_t) i], r, Justification::centred, false);
-            hits.push_back ({ r, [this, setFn, i] { setFn (i); if (onChanged) onChanged(); repaint(); } });
+            const Rectangle<int> r (cx + cw - 3 - (2 - i) * tw - (1 - i) * 18, y + 8, tw, th);
+            const bool on = dark == (i == 1);
+            const auto f = r.toFloat();
+            g.setGradientFill (ColourGradient (hobby::bodyTop (i == 1), 0.0f, f.getY(), hobby::bodyBottom (i == 1), 0.0f, f.getBottom(), false)); g.fillRoundedRectangle (f, 13.0f);
+            if (on || hov (r)) { g.setColour (on ? white() : dim()); g.drawRoundedRectangle (f.expanded (4.0f), 16.0f, 2.0f); }
+            g.setColour (hobby::kScreen);
+            g.fillRoundedRectangle (f.getX() + 9.0f, f.getY() + (float) th * 0.15f, (float) tw - 18.0f, (float) th * 0.41f, 5.0f);
+            for (int k = 0; k < 3; ++k) g.fillRoundedRectangle (f.getX() + 12.0f + (float) k * (float) th * 0.145f, f.getY() + (float) th * 0.62f, (float) th * 0.106f, (float) th * 0.106f, 3.0f);
+            g.fillRoundedRectangle (f.getX() + 9.0f, f.getY() + (float) th * 0.79f, (float) tw - 18.0f, (float) th * 0.13f, 4.0f);
+            g.setColour (on ? white() : Colour (0xffb9b0a7)); g.setFont (font (15.0f));
+            g.drawText (i == 1 ? "Dark" : "Light", r.getX(), r.getBottom() + 8, tw, 20, Justification::centred, false);
+            add (r.withHeight (th + 30), [this, i] { if (host.darkSet) host.darkSet (i == 1); repaint(); });
         }
-    }
-    void paintLoopRec (juce::Graphics& g)
-    {
-        const int x1 = 40, x2 = juce::jmax (440, getWidth() / 2 + 10);
-        const int tapMs = host.tapMsGet ? host.tapMsGet() : 500;
-        chipRow (g, x1, 76, "Pedal press wait", "Time window for repeated pedal presses", { "0.5 s", "0.7 s", "1.0 s" },
-                 tapMs < 600 ? 0 : tapMs < 900 ? 1 : 2, [this] (int v) { if (host.tapMsSet) host.tapMsSet (v == 0 ? 500 : v == 1 ? 700 : 1000); });
-        chipRow (g, x2, 76, "Note quantize", "The notes you play snap to the grid", { "Off", "1/8", "1/16" },
-                 host.snapQGet ? host.snapQGet() : 0, [this] (int v) { if (host.snapQSet) host.snapQSet (v); });
+        y += th + 46; first = false;
+        auto w = choice ({ "Compact", "Default", "Large", "Free" }, host.windowSizeGet ? host.windowSizeGet() : 1, host.windowSizeSet);
+        for (int i = 0; i < 4; ++i) w[(size_t) i].enabled = ! host.windowSizeFits || host.windowSizeFits (i);
+        row (g, "Window size", "Free: drag the edges", w);
+        const bool help = host.helpGet && host.helpGet();
+        row (g, "Help", "Tips at the bottom of the window", offOn (help, [this, help] (int v) { if ((v != 0) != help && host.helpToggle) host.helpToggle(); }));
     }
 
-    // ---------- window size ----------
-    void paintWindowSize (juce::Graphics& g)
-    {
-        using namespace juce;
-        struct Opt { const char* name; const char* dim; };
-        const Opt opts[] = { { "Compact", "880 x 690" }, { "Default", "1097 x 810" }, { "Large", "1280 x 940" }, { "Free", "drag the edges" } };
-        const int cur = host.windowSizeGet ? host.windowSizeGet() : 1;
-        const int gap = 16, x0 = 40, y0 = 84;
-        const int tw = juce::jmin (230, (getWidth() - 2 * x0 - 3 * gap) / 4);
-        for (int i = 0; i < 4; ++i)
-        {
-            const bool fits = ! host.windowSizeFits || host.windowSizeFits (i);
-            const bool on = i == cur;
-            const Rectangle<int> r (x0 + i * (tw + gap), y0, tw, 110);
-            g.setColour (hov (r) && fits ? Colour (0xff36322f) : card());
-            g.fillRoundedRectangle (r.toFloat(), 16.0f);
-            g.setColour (on ? hobby::kOn : lineC());
-            g.drawRoundedRectangle (r.toFloat().reduced (1.0f), 16.0f, on ? 2.0f : 1.0f);
-            g.setColour (fits ? (on ? hobby::kOn : txt()) : dim().withAlpha (0.5f));
-            g.setFont (font (16.0f, true));
-            g.drawText (opts[i].name, r.getX(), r.getY() + 26, r.getWidth(), 24, Justification::centred, false);
-            g.setColour (dim().withAlpha (fits ? 1.0f : 0.5f)); g.setFont (font (13.0f));
-            g.drawText (fits ? String (opts[i].dim) : String ("does not fit this display"), r.getX() + 6, r.getY() + 58, r.getWidth() - 12, 20, Justification::centred, false);
-            if (fits) hits.push_back ({ r, [this, i] { if (host.windowSizeSet) host.windowSizeSet (i); repaint(); } });
-        }
-        g.setColour (dim()); g.setFont (font (12.0f));
-        g.drawFittedText ("Outer window size, including the title bar. Only Free lets you resize the window by dragging.",
-                          40, y0 + 130, juce::jmin (720, getWidth() - 80), 40, Justification::topLeft, 2);
-    }
-
-    // ---------- midi learn ----------
-    void paintLearn (juce::Graphics& g)
-    {
-        using namespace juce;
-        pill (g, { 40, 84, 330, 56 }, "Assign a pedal or key", true, true, [this] { if (host.learnStart) host.learnStart (1); close(); });
-        {
-            const Rectangle<int> r (390, 84, 300, 56);
-            const bool h = hov (r);
-            g.setColour (h ? Colour (0xff5a3a3a) : Colour (0xff4a3232)); g.fillRoundedRectangle (r.toFloat(), 28.0f);
-            g.setColour (Colour (0xfff26b6b)); g.drawRoundedRectangle (r.toFloat().reduced (1.0f), 28.0f, 2.0f);
-            g.setFont (font (14.0f, true));
-            g.drawText ("Remove an assignment", r, Justification::centred, false);
-            hits.push_back ({ r, [this] { if (host.learnStart) host.learnStart (2); close(); } });
-        }
-        g.setColour (dim()); g.setFont (font (12.0f));
-        g.drawFittedText ("After you press one of them, this screen closes. Press the button on the screen you want to control, then the pedal or key. Esc cancels.",
-                          40, 168, juce::jmin (640, getWidth() - 80), 40, Justification::topLeft, 3);
-    }
-
-    // ---------- smart master ----------
-    static void ringArc (juce::Graphics& g, float cx, float cy, float r, float thick, float v, juce::Colour c, float lim, bool over)
-    {
-        using namespace juce;
-        const float full = degreesToRadians (270.0f);
-        // το addCentredArc μετράει τις γωνίες από την κορυφή (12:00), δεξιόστροφα· 135° από τη θέση «κάτω αριστερά»
-        const float start = degreesToRadians (-135.0f);
-        auto pth = [&] (float frac)
-        {
-            Path p; p.addCentredArc (cx, cy, r, r, 0.0f, start, start + full * frac, true); return p;
-        };
-        PathStrokeType st (thick, PathStrokeType::curved, PathStrokeType::rounded);
-        g.setColour (Colour (0xff343130));
-        g.strokePath (pth (1.0f), st);
-        if (v > 0.003f) { g.setColour (over ? Colour (0xffebb45a) : c); g.strokePath (pth (juce::jlimit (0.0f, 1.0f, v)), st); }
-        if (lim < 0.999f)
-        {
-            const float a = start + full * lim;
-            const float dx = std::sin (a), dy = -std::cos (a);
-            g.setColour (Colour (0xffe6e0d8));
-            g.drawLine (cx + dx * (r - thick * 0.5f - 2.0f), cy + dy * (r - thick * 0.5f - 2.0f), cx + dx * (r + thick * 0.5f + 2.0f), cy + dy * (r + thick * 0.5f + 2.0f), 1.6f);
-        }
-    }
-
+    // ---------- Smart master ----------
     void paintSmart (juce::Graphics& g)
     {
         using namespace juce;
-        const Colour amber (0xffebb45a), ok = hobby::kOn;
+        const Colour amber (0xffebb45a), ok (0xfff3f4f6);
         const int W = getWidth(), H = getHeight();
         const bool on = host.smartOnGet && host.smartOnGet() != 0;
         const float acc = host.smartAcceptGet ? host.smartAcceptGet() : 0.6f;
@@ -1170,7 +756,7 @@ private:
         g.drawText (String ((int) std::round (acc * 100.0f)) + " %", strip.getX() + sh + 330, strip.getY(), 100, sh, Justification::centredLeft, false);
         {
             const Rectangle<int> o (strip.getRight() - 160, strip.getY() + (sh - 40) / 2, 150, 40);
-            g.setColour (on ? Colour (0xff3c5a46) : Colour (0xff2a2725)); g.fillRoundedRectangle (o.toFloat(), 20.0f);
+            g.setColour (on ? Colour (0xff4a4642) : Colour (0xff2a2725)); g.fillRoundedRectangle (o.toFloat(), 20.0f);
             g.setColour (on ? ok : lineC()); g.drawRoundedRectangle (o.toFloat().reduced (1.0f), 20.0f, on ? 2.0f : 1.0f);
             g.setColour (on ? txt() : dim()); g.setFont (font (14.0f, true));
             g.drawText (on ? "On" : "Off", o, Justification::centred, false);
@@ -1211,7 +797,7 @@ private:
             // τύπος ήχου: ένα κουμπί που αλλάζει με κάθε πάτημα
             const Rectangle<int> tp (c.getX() + 10, y, cw - 20, 26);
             const bool typed = B.type != 0;
-            g.setColour (typed ? Colour (0xff3c5a46) : Colour (0xff242220)); g.fillRoundedRectangle (tp.toFloat(), 13.0f);
+            g.setColour (typed ? Colour (0xff4a4642) : Colour (0xff242220)); g.fillRoundedRectangle (tp.toFloat(), 13.0f);
             g.setColour (typed ? ok : lineC()); g.drawRoundedRectangle (tp.toFloat().reduced (0.5f), 13.0f, typed ? 1.6f : 1.0f);
             g.setColour (typed ? txt() : dim()); g.setFont (font (12.5f, true));
             g.drawText (String (b + 1) + "  " + String (typeNames[jlimit (0, 8, B.type)]), tp, Justification::centred, false);
@@ -1265,23 +851,19 @@ private:
         }
     }
 
-    void timerCallback() override { if (isVisible()) repaint(); }
+    void timerCallback() override { repaint(); }
 
     juce::Typeface::Ptr typeface;
     juce::TextEditor nameEditor;
     std::vector<Hit> hits;
+    std::vector<SetInfo> setList;
+    juce::Rectangle<int> clip, dialRect;
     juce::Point<int> mouse { -1, -1 };
-    bool mouseHeld = false;   // κουμπί ποντικιού πατημένο (το Panic γίνεται κόκκινο όσο πατιέται)
-    bool direct = false;
-    juce::Rectangle<int> dialRect;
+    juce::String armId;
+    juce::uint32 armUntil = 0, setsAt = 0, savedAt = 0;
+    int cx = 226, cw = 600, y = 0, rowH = 60, scroll = 0, maxScroll = 0;
+    bool first = true, naming = false, direct = false, mouseHeld = false;
     bool dialDrag = false, dialMoved = false;
     int dialY0 = 0;
     float dialV0 = 0.0f;
-    Page page = Home;
-    int loadScroll = 0, loadMaxScroll = 0;
-    int selTile = -1;   // -1: sto anoigma fainontai mono ta tiles
-    bool newArmed = false; juce::uint32 newArmedAt = 0;   // «New»: οπλισμένο για 3 δλ
-    juce::String delArmed; juce::uint32 delArmedAt = 0;   // ✕ διαγραφής set: οπλισμένο για 3 δλ
-    bool saved = false, waitPanic = false;
-    juce::String ccAtAssign;
 };

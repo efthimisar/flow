@@ -28,50 +28,52 @@ namespace hobby
 
     void drawBody (juce::Graphics& g, juce::Rectangle<int> b)
     {
-        g.setGradientFill (juce::ColourGradient (kBodyTop, 0.0f, (float) b.getY(), kBodyBottom, 0.0f, (float) b.getBottom(), false));
+        g.setGradientFill (juce::ColourGradient (bodyTop(), 0.0f, (float) b.getY(), bodyBottom(), 0.0f, (float) b.getBottom(), false));
         g.fillRect (b);
     }
 
-    void drawBrandMark (juce::Graphics& g, const juce::Typeface::Ptr& typeface, int windowWidth)
+    // ανάγλυφο: φως, σκιά και από πάνω το ίδιο το σχήμα
+    struct Emboss { float x, y; juce::Colour c; };
+    static std::array<Emboss, 3> emboss()
     {
-        const auto f = makeFont (typeface, 16.0f).boldened();
-        const juce::String chars[3] = { juce::String (juce::CharPointer_UTF8 ("\xcf\x80")), "/", "-" };
-        const float gap = 6.0f;
-        float w[3], total = gap * 2.0f;
-        for (int i = 0; i < 3; ++i) { juce::GlyphArrangement ga; ga.addLineOfText (f, chars[i], 0.0f, 0.0f); w[i] = ga.getBoundingBox (0, -1, true).getWidth(); total += w[i]; }
-        g.setFont (f);
-        for (int pass = 0; pass < 3; ++pass)
+        if (dark) return { { { 0.0f, 1.5f, juce::Colour (0xff1d1a18) }, { 0.0f, -0.8f, juce::Colour (0xff5e564f) }, { 0.0f, 0.0f, juce::Colour (0xffc9beb1) } } };
+        return { { { 1.0f, 1.5f, juce::Colours::white.withAlpha (0.9f) }, { -0.8f, -0.8f, juce::Colour (0xffcdc1b4) }, { 0.0f, 0.0f, juce::Colour (0xff968a7e) } } };
+    }
+
+    void drawBrandMark (juce::Graphics& g, int windowWidth)
+    {
+        // γεωμετρία του icon.png: κέντρο 512, ακτίνες 277 (με κενό 14° πάνω), 209, 143, 77 και τελεία
+        const float k = 28.0f / 600.0f, cx = (float) windowWidth * 0.5f, cy = kBrandY + 8.0f, pi = juce::MathConstants<float>::pi;
+        struct Arc { float r, w, a; }; static const Arc half[3] { { 209.0f, 28.0f, 0.9f }, { 143.0f, 28.0f, 0.7f }, { 77.0f, 28.0f, 0.5f } };
+        for (auto& e : emboss())
         {
-            float x = ((float) windowWidth - total) * 0.5f;
-            for (int i = 0; i < 3; ++i)
+            const float x = cx + e.x, y = cy + e.y, gap = 0.1225f;
+            juce::Path ring; ring.addCentredArc (x, y, 277.0f * k, 277.0f * k, 0.0f, gap, 2.0f * pi - gap, true);
+            g.setColour (e.c); g.strokePath (ring, juce::PathStrokeType (46.0f * k));
+            for (auto& h : half)
             {
-                const float ox = pass == 0 ? 1.0f : pass == 1 ? -0.8f : 0.0f, oy = pass == 0 ? 1.5f : pass == 1 ? -0.8f : 0.0f;
-                const juce::Rectangle<float> r (x + ox, kBrandY + oy, w[i] + 2.0f, 16.0f);
-                g.setColour (pass == 0 ? juce::Colours::white.withAlpha (0.9f)
-                                       : pass == 1 ? juce::Colour (0xffcdc1b4) : juce::Colour (0xff968a7e));   // όπως το + και το M
-                g.drawText (chars[i], r, juce::Justification::centredLeft, false);
-                x += w[i] + gap;
+                juce::Path p; p.addCentredArc (x, y, h.r * k, h.r * k, 0.0f, 0.0f, pi, true);
+                g.setColour (e.c.withMultipliedAlpha (h.a)); g.strokePath (p, juce::PathStrokeType (h.w * k));
             }
+            g.setColour (e.c); g.fillEllipse (x - 18.0f * k, y - 18.0f * k, 36.0f * k, 36.0f * k);
         }
     }
 
-    void drawEmbossedText (juce::Graphics& g, const juce::Typeface::Ptr& typeface, const juce::String& text, float x)
+    void drawEmbossedText (juce::Graphics& g, const juce::Typeface::Ptr& typeface, const juce::String& text, float x, bool toRight)
     {
         const auto f = makeFont (typeface, 16.0f).boldened();
         g.setFont (f);
-        for (int pass = 0; pass < 3; ++pass)
+        std::vector<float> w; float total = 0.0f;   // γράμμα-γράμμα, με +1.2 px απόσταση
+        for (int i = 0; i < text.length(); ++i) { w.push_back (juce::GlyphArrangement::getStringWidth (f, text.substring (i, i + 1)) + 1.2f); total += w.back(); }
+        if (toRight) x -= total - 1.2f;
+        for (auto& e : emboss())
         {
-            const float ox = pass == 0 ? 1.0f : pass == 1 ? -0.8f : 0.0f, oy = pass == 0 ? 1.5f : pass == 1 ? -0.8f : 0.0f;
-            g.setColour (pass == 0 ? juce::Colours::white.withAlpha (0.9f)
-                                   : pass == 1 ? juce::Colour (0xffcdc1b4) : juce::Colour (0xff968a7e));   // όπως το + και το M
-            float cx = x + ox;   // γράμμα-γράμμα, με +1.5 px απόσταση
+            g.setColour (e.c);
+            float cx = x + e.x;
             for (int i = 0; i < text.length(); ++i)
             {
-                const auto ch = text.substring (i, i + 1);
-                juce::GlyphArrangement ga; ga.addLineOfText (f, ch, 0.0f, 0.0f);
-                const float cw = ga.getBoundingBox (0, -1, true).getWidth();
-                g.drawText (ch, juce::Rectangle<float> (cx, kBrandY + oy, cw + 4.0f, 16.0f), juce::Justification::centredLeft, false);
-                cx += cw + 1.5f;
+                g.drawText (text.substring (i, i + 1), juce::Rectangle<float> (cx, kBrandY + e.y, w[(size_t) i] + 4.0f, 16.0f), juce::Justification::centredLeft, false);
+                cx += w[(size_t) i];
             }
         }
     }
@@ -163,16 +165,16 @@ namespace hobby
     {
         juce::Path bp;
         bp.addRoundedRectangle (bezel, 17.0f);
-        drawShadowCached (g, juce::DropShadow (juce::Colour (0xff503c28).withAlpha (0.28f), 6, { 0, 3 }), bp, 0);
+        drawShadowCached (g, juce::DropShadow (dark ? juce::Colours::black.withAlpha (0.45f) : juce::Colour (0xff503c28).withAlpha (0.28f), 6, { 0, 3 }), bp, 0);
 
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xfffbf8f3), bezel.getX(), bezel.getY(),
-                                                 juce::Colour (0xffcfc3b4), bezel.getRight(), bezel.getBottom(), false));
+        g.setGradientFill (juce::ColourGradient (juce::Colour (dark ? 0xff6b635c : 0xfffbf8f3), bezel.getX(), bezel.getY(),
+                                                 juce::Colour (dark ? 0xff2c2825 : 0xffcfc3b4), bezel.getRight(), bezel.getBottom(), false));
         g.fillPath (bp);
-        g.setColour (juce::Colours::white.withAlpha (0.9f));
+        g.setColour (juce::Colours::white.withAlpha (dark ? 0.12f : 0.9f));
         g.drawLine (bezel.getX() + 12.0f, bezel.getY() + 0.5f, bezel.getRight() - 12.0f, bezel.getY() + 0.5f, 1.0f);
 
         // λευκή άκρη κάτω από την οθόνη, μετά η οθόνη και η εσωτερική σκιά της
-        g.setColour (juce::Colours::white.withAlpha (0.9f));
+        g.setColour (juce::Colours::white.withAlpha (dark ? 0.10f : 0.9f));
         g.fillRoundedRectangle (screen.translated (0.0f, 1.0f), 12.0f);
         g.setColour (screenColour);
         g.fillRoundedRectangle (screen, 12.0f);
@@ -189,6 +191,27 @@ namespace hobby
         g.fillRect (screen);
         g.restoreState();
     }
+}
+
+#if JUCE_MAC
+ #include <objc/message.h>
+ #include <objc/runtime.h>
+#endif
+void hobby::darkTitleBar (void* nativeView, bool on)
+{
+   #if JUCE_MAC
+    if (nativeView == nullptr) return;
+    auto call  = reinterpret_cast<id (*) (id, SEL)> (objc_msgSend);
+    auto call1 = reinterpret_cast<id (*) (id, SEL, id)> (objc_msgSend);
+    auto str   = reinterpret_cast<id (*) (id, SEL, const char*)> (objc_msgSend);
+    const id window = call ((id) nativeView, sel_registerName ("window"));
+    if (window == nullptr) return;
+    const id name = str ((id) objc_getClass ("NSString"), sel_registerName ("stringWithUTF8String:"), on ? "NSAppearanceNameDarkAqua" : "NSAppearanceNameAqua");
+    const id look = call1 ((id) objc_getClass ("NSAppearance"), sel_registerName ("appearanceNamed:"), name);
+    if (look != nullptr) reinterpret_cast<void (*) (id, SEL, id)> (objc_msgSend) (window, sel_registerName ("setAppearance:"), look);
+   #else
+    juce::ignoreUnused (nativeView, on);
+   #endif
 }
 
 // ---------------------------------------------------------------- σύμβολα
@@ -541,12 +564,14 @@ void ValueTile::paintButton (juce::Graphics& g, bool, bool isDown)
     const float dy = isDown ? 1.0f : 0.0f;
     const auto r = getLocalBounds().toFloat().reduced (0.5f);
 
-    g.setGradientFill (juce::ColourGradient (juce::Colour (isDown ? 0xff3d3733 : 0xff46403b), 0.0f, r.getY(),
-                                             juce::Colour (isDown ? 0xff24211f : 0xff2a2623), 0.0f, r.getBottom(), false));
+    g.setGradientFill (juce::ColourGradient (juce::Colour (hobby::dark ? (isDown ? 0xff2c2825 : 0xff35302c) : isDown ? 0xff3d3733 : 0xff46403b), 0.0f, r.getY(),
+                                             juce::Colour (hobby::dark ? (isDown ? 0xff1c1917 : 0xff231f1d) : isDown ? 0xff24211f : 0xff2a2623), 0.0f, r.getBottom(), false));
     const float corner = round ? r.getWidth() * 0.5f : 9.0f;
     g.fillRoundedRectangle (r, corner);
     g.setColour (juce::Colours::white.withAlpha (isDown ? 0.08f : 0.18f));
     g.drawLine (r.getX() + (round ? 14.0f : 7.0f), r.getY() + 1.5f, r.getRight() - (round ? 14.0f : 7.0f), r.getY() + 1.5f, 1.0f);
+
+    if (hobby::dark) { g.setColour (juce::Colours::white.withAlpha (0.12f)); g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.0f); }
 
     juce::Colour iconColour = hobby::kIconGrey;
     if (isOnOff) iconColour = index == 1 ? hobby::kOn : hobby::kOff;

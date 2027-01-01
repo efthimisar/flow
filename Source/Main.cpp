@@ -38,8 +38,10 @@ public:
         : typeface (hobby::loadTypeface()),
           loopsView (engine, selected, typeface),
           keyboardView (engine, selected, message, typeface),
-          header (typeface),
           blockTile (Symbol::Block, typeface),
+          vstTile (Symbol::Vst, typeface),
+          mfxTile (Symbol::Thru, typeface),
+          fxTile (Symbol::Fx, typeface),
           audioInTile (Symbol::Speaker, typeface),
           holdTile (Symbol::Hold, typeface),
           chordTile (Symbol::Chord, typeface),
@@ -60,6 +62,7 @@ public:
         if (auto* us = properties.getUserSettings())
         {
             helpOn = us->getBoolValue ("helpOn", true);
+            hobby::dark = us->getBoolValue ("dark", false);
             if (! helpOn) tooltipWindow.setMillisecondsBeforeTipAppears (2000000000);
         }
 
@@ -76,7 +79,10 @@ public:
             t->setRound (true);
 
         blockTile.setTooltip (gr ("Block: loads a new plugin into a new block. Right-click: ★ special block (the selected block always plays live on top of the others, without a loop. White strip above the keys: drag = position, ends = range) and on/off pedal"));
-        audioInTile.setTooltip (gr ("Audio in: sound arriving at the audio device (e.g. iPad). The circles 1, 2, 3 and the + are in the panel header. On/Off, input pair and level are in Settings > Audio in"));
+        vstTile.setTooltip (gr ("VST: opens / closes the instrument window. Empty block: opens the plugin list. Change or delete it in Settings > Effects"));
+        mfxTile.setTooltip (gr ("MIDI FX: MIDI effect (e.g. Stepic) before the instrument, opens / closes its window. If there is none, opens the plugin list"));
+        fxTile.setTooltip (gr ("FX: the audio effects after the instrument. None: opens the plugin list. One: opens / closes its window. More: opens the chain in Settings > Effects"));
+        audioInTile.setTooltip (gr ("Audio in: sound arriving at the audio device (e.g. iPad). Its effects are in Settings > Effects. On/Off, input pair and level are in Settings > Sound"));
         folderTile.setTooltip (gr ("Settings: sets, audio and MIDI, master volume, Rec Audio folder, Link, Panic"));
         recTile.setTooltip ("Rec MIDI loop: " + gr ("records the loop of the selected block (the number inside the circle). It waits for the next bar; press again = the loop closes at 1, 2, 4, 8 or 16 bars and plays. If the block already has a loop, it records in the next empty slot below. Right-click: quantize and pedal"));
         undoTile.setTooltip (gr ("Delete loop: one press deletes the loop of the selected block, a quick double press deletes only the last layer of an old loop"));
@@ -86,7 +92,6 @@ public:
 
         addAndMakeVisible (loopsView);
         addAndMakeVisible (keyboardView);
-        addAndMakeVisible (header);
         addChildComponent (audioPanel);
         audioPanel.onChanged = [this] { saveNow(); };
         audioPanel.onMessage = [this] (const String& m) { setMessage (m); };
@@ -100,6 +105,9 @@ public:
         setupJam();
 
         blockTile.onClick = [this] { if (learnClick (flow::ctlSpecial)) return; startZoneFirst(); };   // zones first: το Block ορίζει πάντα πρώτα τη ζώνη, μετά το VST βάζει plugin στη ζώνη
+        vstTile.onClick = [this] { onVstClick(); };
+        mfxTile.onClick = [this] { onMidiFxClick(); };
+        fxTile.onClick = [this] { onFxClick(); };
         audioInTile.onClick = [this] { onAudioInClick(); };
 
         holdTile.onClick = [this] { cycleHold (selected); };
@@ -235,26 +243,6 @@ public:
         };
         blockTile.onRightClick = [this] { showBlockMenu(); };
 
-        header.onCircle = [this] (int i)
-        {
-            const bool same = (panelMode == panelFx || panelMode == panelMaster || panelMode == panelInput) && panelIndex == i;
-            if (panelMode != panelMaster && panelMode != panelInput) panelMode = panelFx;
-            panelIndex = i;
-            updateEditor();
-            toggleWindowForPanel (same);
-        };
-        header.onCircleMenu = [this] (int i) { showCircleMenu (i); };
-        header.onPlus = [this] { addFxTo (chainTarget()); };
-        header.onMaster = [this]
-        {
-            const bool toMaster = panelMode != panelMaster;
-            panelMode = toMaster ? panelMaster : panelInstrument;
-            panelIndex = 0;
-            updateEditor();
-            if (toMaster) toggleWindowForPanel (false);
-            refreshAll();
-        };
-
         auto* settings = properties.getUserSettings();
 
         for (int i = 0; i < flow::numControls; ++i)
@@ -378,8 +366,9 @@ public:
     void paint (Graphics& g) override
     {
         hobby::drawBody (g, getLocalBounds());
-        hobby::drawBrandMark (g, typeface, getWidth());
-        hobby::drawEmbossedText (g, typeface, "flow", (float) sideM + 8.0f);
+        hobby::drawBrandMark (g, getWidth());
+        hobby::drawEmbossedText (g, typeface, "Prisma Audio", (float) sideM + 8.0f);
+        hobby::drawEmbossedText (g, typeface, "Flow Studio", (float) (getWidth() - sideM) - 8.0f, true);
 
         hobby::drawBezel (g, loopsBezel.toFloat(), loopsBezel.reduced (5).toFloat(), hobby::kScreen, 18.0f);
         hobby::drawBezel (g, keysBezel.toFloat(), keysBezel.reduced (5).toFloat(), hobby::kScreen, 18.0f);
@@ -419,9 +408,9 @@ public:
 
 private:
     //==========================================================================
-    std::array<ValueTile*, 8> tiles()   // ο μετρονόμος δεν υπάρχει πια: το δαχτυλίδι του loop δείχνει τον ρυθμό
+    std::array<ValueTile*, 11> tiles()   // ο μετρονόμος δεν υπάρχει πια: το δαχτυλίδι του loop δείχνει τον ρυθμό
     {
-        return { &blockTile, &audioInTile, &motionTile, &recTile, &undoTile, &stopTile, &tapeTile, &folderTile };
+        return { &blockTile, &vstTile, &mfxTile, &fxTile, &audioInTile, &motionTile, &recTile, &undoTile, &stopTile, &tapeTile, &folderTile };
     }
 
     bool isActive (int b) const { return b >= 0 && b < flow::numBlocks && engine.active[(size_t) b].load() != 0; }
@@ -640,14 +629,6 @@ private:
         }
     }
 
-    String emptyPanelText() const
-    {
-        if (panelMode == panelMaster) return gr ("Master FX: press + to load an effect on the final mix");
-        if (panelMode == panelInput)  return gr ("Audio in: press + to load an effect on the incoming sound");
-        if (! isActive (selected))    return gr ("Press Block to load the first plugin");
-        return gr ("This plugin has no editor");
-    }
-
     //==========================================================================
     // γεωμετρία παραθύρου: μία στήλη (κεφαλίδα, οθόνη loops, κουμπιά, πλήκτρα). Τα plugin ανοίγουν σε δικά τους παράθυρα.
     static constexpr int topH = 14, botH = 14, gapPx = 8, sideM = 11, headerBarH = 34;
@@ -686,10 +667,9 @@ private:
         audioPanel.setBounds (loopsBezel.reduced (5));
         settingsScreen.setBounds (loopsBezel.reduced (5));
 
-        header.setBounds (pluginBezel.getX() + 5, pluginBezel.getY(), pluginBezel.getWidth() - 10, headerH);
         hobby::kBrandY = (float) pluginBezel.getY() + (float) headerH * 0.5f - 8.0f;
 
-        // τρεις ομάδες: αριστερά 3 τετράγωνα (Block, Audio in, Rec motion· τα VST, MIDI FX, FX είναι στο S88). Στη μέση τα 4 στρογγυλά (στο κέντρο του ελεύθερου χώρου). Δεξιά μετρονόμος και ρυθμίσεις.
+        // τρεις ομάδες: αριστερά 6 τετράγωνα (Block, VST, MIDI FX, FX, Audio in, Rec motion: όλα γίνονται και χωρίς S88). Στη μέση τα 4 στρογγυλά (στο κέντρο του ελεύθερου χώρου). Δεξιά μετρονόμος και ρυθμίσεις.
         const auto strip = stripBezel.reduced (5);
         const int ty = strip.getY() + 5;
         const int leftX = strip.getX() + 14;
@@ -699,7 +679,7 @@ private:
         const int midX = leftEnd + jmax (4, (rightStart - leftEnd - midW) / 2);
 
         int x = leftX;
-        for (auto* t : { &blockTile, &audioInTile, &motionTile })
+        for (auto* t : { &blockTile, &vstTile, &mfxTile, &fxTile, &audioInTile, &motionTile })
         {
             t->setBounds (x, ty, 52, 52);
             x += 60;
@@ -738,6 +718,23 @@ public:   // τα χρησιμοποιεί το MainWindow
     }
 
     void raisePlugins() { keepPluginsInFront(); for (auto& kv : pluginWindows) if (kv.second != nullptr) kv.second->toFront (false); }
+
+    void setDark (bool on)   // Settings > View
+    {
+        hobby::dark = on;
+        if (auto* us = properties.getUserSettings()) { us->setValue ("dark", on); us->saveIfNeeded(); }
+        applyLook();
+        repaint();
+        for (auto* t : tiles()) t->repaint();
+    }
+    void applyLook()   // το παράθυρο γύρω από το Flow· ξανά μετά από κάθε νέο native παράθυρο (όλη η οθόνη ⇄ παράθυρο)
+    {
+        if (auto* w = dynamic_cast<DocumentWindow*> (getTopLevelComponent()))
+        {
+            w->setBackgroundColour (hobby::bodyBottom());
+            if (auto* p = w->getPeer()) hobby::darkTitleBar (p->getNativeHandle(), hobby::dark);
+        }
+    }
 private:
 
     void refreshSize()
@@ -784,7 +781,7 @@ private:
     struct PluginWindow : public DocumentWindow
     {
         PluginWindow (MainComponent& o, AudioPluginInstance* p, const String& title, AudioProcessorEditor* e, const String& key)
-            : DocumentWindow (title, hobby::kBodyBottom, DocumentWindow::closeButton | DocumentWindow::minimiseButton),
+            : DocumentWindow (title, hobby::bodyBottom(), DocumentWindow::closeButton | DocumentWindow::minimiseButton),
               owner (o), plugin (p), posKey (key)
         {
             setUsingNativeTitleBar (true);
@@ -1080,45 +1077,90 @@ private:
         }
         loopsView.getList().close();   // αν είχε μείνει ανοιχτή η λίστα επιλογής MIDI FX / FX χωρίς επιλογή, το VST γυρίζει στην οθόνη του instrument
         const bool same = panelMode == panelInstrument;
-        if (panelMode == panelMaster) header.onMaster();   // επιστροφή από το master
+        if (panelMode == panelMaster) leaveMaster();   // επιστροφή από το master
         panelMode = panelInstrument;
         updateEditor();
         toggleWindowForPanel (same);
     }
 
-    int chainTarget() const { return panelMode == panelMaster ? -1 : panelMode == panelInput ? -2 : selected; }
+    void leaveMaster() { panelMode = panelInstrument; panelIndex = 0; updateEditor(); refreshAll(); }
 
-    void onAudioInClick()
+    // Settings > Effects. target: block, -1 Master, -2 Audio In, chainVst / chainMfx = το instrument και το MIDI FX του επιλεγμένου block (μία θέση)
+    enum { chainMfx = -3, chainVst = -4 };
+    bool chainOk (int target) const { return target < 0 || isActive (target); }
+    void openFxAt (int target, int i)
+    {
+        if (! chainOk (target) || ! isPositiveAndBelow (i, engine.numFx (target))) return;
+        if (target >= 0 && target != selected) selectBlock (target);
+        panelMode = target == -1 ? panelMaster : target == -2 ? panelInput : panelFx;
+        panelIndex = i;
+        updateEditor();
+        toggleWindowForPanel (true);
+        if (target < 0) leaveMaster();   // το παράθυρο μένει, το Flow συνεχίζει να δείχνει το block
+    }
+    void moveFxTo (int target, int from, int to)
+    {
+        if (! chainOk (target)) return;
+        const int n = engine.numFx (target);
+        if (isPositiveAndBelow (from, n) && isPositiveAndBelow (to, n))
+            for (int k = from; k != to; k += to > from ? 1 : -1) moveFxAt (target, k, to > from ? 1 : -1);
+    }
+    std::vector<SettingsScreen::FxChain> fxChains()
+    {
+        std::vector<SettingsScreen::FxChain> v;
+        const bool on = isActive (selected);
+        for (int t : { (int) chainVst, (int) chainMfx, selected, -2, -1 })
+        {
+            SettingsScreen::FxChain c;
+            const bool own = t >= 0 || t <= chainMfx;   // του block
+            c.target = t;
+            c.title = t == chainVst ? "Block " + String (selected + 1) : t == chainMfx ? String ("MIDI FX") : t >= 0 ? String ("FX") : t == -2 ? String ("Audio In") : String ("Master");
+            c.colour = own ? (on ? blockLight (selected) : hobby::kIconGrey) : Colour (t == -2 ? 0xff8fa7bb : 0xfff3f4f6);
+            if (t <= chainMfx)
+            {
+                if (auto* p = ! on ? nullptr : t == chainVst ? engine.getPlugin (selected) : engine.getMidiFx (selected)) c.names.add (p->getName());
+                c.canAdd = c.names.isEmpty() && (on || t == chainVst);
+            }
+            else
+            {
+                if (chainOk (t)) for (int k = 0; k < engine.numFx (t); ++k) if (auto* p = engine.getFx (t, k)) c.names.add (p->getName());
+                c.canAdd = chainOk (t) && engine.numFx (t) < maxFxPerChain;
+            }
+            v.push_back (std::move (c));
+        }
+        return v;
+    }
+
+    void onAudioInClick()   // το πρώτο εφέ της εισόδου: ανοίγει, και με δεύτερο πάτημα κλείνει
     {
         loopsView.getList().close();
-        if (engine.numFx (-2) > 0)
-        {
-            const bool same = panelMode == panelInput;
-            panelMode = panelInput;
-            panelIndex = jlimit (0, engine.numFx (-2) - 1, panelIndex);
-            updateEditor();
-            toggleWindowForPanel (same);
-            refreshAll();
-        }
+        if (engine.numFx (-2) > 0) openFxAt (-2, 0);
         else addFxTo (-2);
     }
 
-    void onFxClick()
+    void onMidiFxClick()
     {
         if (! isActive (selected)) { setMessage (gr ("Load an instrument (VST) first")); return; }
-        if (engine.numFx (selected) > 0)
-        {
-            loopsView.getList().close();
-            const bool same = panelMode == panelFx;
-            panelMode = panelFx;
-            panelIndex = jlimit (0, engine.numFx (selected) - 1, panelIndex);
-            updateEditor();
-            toggleWindowForPanel (same);
-        }
-        else
-        {
-            addFxTo (selected);
-        }
+        loopsView.getList().close();
+        if (engine.getMidiFx (selected) == nullptr) { loadMidiFxInto (selected); return; }
+        const bool same = panelMode == panelMidiFx;
+        panelMode = panelMidiFx;
+        updateEditor();
+        toggleWindowForPanel (same);
+    }
+
+    void onFxClick()   // κανένα εφέ: η λίστα· ένα: το παράθυρό του· περισσότερα: όλη η σειρά στο Settings > Effects
+    {
+        if (! isActive (selected)) { setMessage (gr ("Load an instrument (VST) first")); return; }
+        loopsView.getList().close();
+        const int n = engine.numFx (selected);
+        if (n == 0) { addFxTo (selected); return; }
+        if (n > 1) { openSettingsScreen(); settingsScreen.openEffects(); return; }
+        const bool same = panelMode == panelFx;
+        panelMode = panelFx;
+        panelIndex = 0;
+        updateEditor();
+        toggleWindowForPanel (same);
     }
 
     // φωτάκια εργαλείων στη λωρίδα κάτω, ανάλογα με το κουμπί που δείχνει τώρα: VST ⇄ ✕, MIDI FX ⇄ ✕, FX + ✕. Το ✕ θέλει δύο πατήματα.
@@ -2279,7 +2321,7 @@ private:
         {
             case -1: s88FxSet (fxOpen); break;
             case fxOpen:   // το παράθυρο του εφέ στον Mac: ανοίγει, και με δεύτερο πάτημα κλείνει
-                if (panelMode == panelMaster) header.onMaster();
+                if (panelMode == panelMaster) leaveMaster();
                 panelMode = s88Chain == 2 ? panelMidiFx : panelFx;
                 panelIndex = s88Chain == 2 ? 0 : i;
                 updateEditor();
@@ -2617,7 +2659,7 @@ private:
     {
         if (s88RingLearning (r)) { stopKnobLearn(); setMessage (gr ("Assignment cancelled")); return; }
         if (! isActive (selected)) { setMessage (gr ("Load an instrument (VST) first")); return; }
-        if (panelMode == panelMaster) header.onMaster();
+        if (panelMode == panelMaster) leaveMaster();
         panelMode = panelInstrument;   // το παράθυρο του plugin μπροστά, για να κουνήσεις το χειριστήριο
         updateEditor();
         toggleWindowForPanel (false);
@@ -3769,25 +3811,6 @@ private:
         loopsView.setToolLamps (std::move (l));
     }
 
-    void showCircleMenu (int i)
-    {
-        const int target = chainTarget();
-        const int n = engine.numFx (target);
-        PopupMenu menu;
-        menu.addItem (1, gr ("\xe2\x9c\x95"));
-        menu.addItem (2, gr ("\xe2\x97\x80"), i > 0);
-        menu.addItem (3, gr ("\xe2\x96\xb6"), i < n - 1);
-
-        menu.showMenuAsync (PopupMenu::Options().withTargetComponent (&header),
-                            [safe = SafePointer<MainComponent> (this), i, target] (int result)
-        {
-            if (safe == nullptr) return;
-            if (result == 1) safe->removeFxAt (target, i);
-            if (result == 2) safe->moveFxAt (target, i, -1);
-            if (result == 3) safe->moveFxAt (target, i, +1);
-        });
-    }
-
     //==========================================================================
     // φόρτωση plugins
     // λίστα plugins από τη σάρωση των φακέλων (VST3, AU). kind: 0 = instruments, 1 = effects, 2 = MIDI FX (effects)
@@ -4240,6 +4263,7 @@ private:
                 panelIndex = engine.numFx (target) - 1;
                 updateEditor();
                 toggleWindowForPanel (false);
+                if (target < 0) leaveMaster();
                 refreshAll();
                 saveAfterLoad();
             });
@@ -4257,14 +4281,14 @@ private:
         saveNow (true);
     }
 
-    void swapFxAt (int block, AudioPluginInstance* was)   // άλλο εφέ στην ίδια θέση· το παλιό φεύγει μόνο όταν φορτώσει το καινούριο
+    void swapFxAt (int block, AudioPluginInstance* was)   // block όπως στο addFxTo   // άλλο εφέ στην ίδια θέση· το παλιό φεύγει μόνο όταν φορτώσει το καινούριο
     {
         pickPlugin (gr ("FX: choose an effect"), 1, block, [this, block, was] (const PluginDescription& d)
         {
             loadAux (d, MemoryBlock(), "f" + String (block) + "_swap", [this, block, was] (PluginPtr p)
             {
                 int at = -1;
-                for (int k = 0; isActive (block) && k < engine.numFx (block); ++k) if (engine.getFx (block, k) == was) at = k;
+                for (int k = 0; chainOk (block) && k < engine.numFx (block); ++k) if (engine.getFx (block, k) == was) at = k;
                 if (at < 0) return;   // σβήστηκε όσο φόρτωνε
                 closeEditor();
                 auto old = engine.removeFx (block, at);
@@ -4272,10 +4296,11 @@ private:
                 old.reset();
                 engine.addFx (block, std::move (p));
                 for (int k = engine.numFx (block) - 1; k > at; --k) engine.moveFx (block, k, -1);
-                selected = block; engine.selectedBlock = block;
-                panelMode = panelFx; panelIndex = at;
+                if (block >= 0) { selected = block; engine.selectedBlock = block; }
+                panelMode = block == -1 ? panelMaster : block == -2 ? panelInput : panelFx; panelIndex = at;
                 updateEditor();
                 toggleWindowForPanel (false);
+                if (block < 0) leaveMaster();
                 refreshAll();
                 saveAfterLoad();
             });
@@ -4676,7 +4701,7 @@ private:
     //==========================================================================
     void refreshSmartTile()
     {
-        const Colour white (0xfff3f4f6), dim = hobby::kIconGrey.withAlpha (0.4f);
+        const Colour white (0xfff3f4f6), dim = hobby::kIconGrey.withAlpha (hobby::dark ? 0.55f : 0.4f);
         motionTile.setIconColour (orbRecArmed ? hobby::kRed : dim);
         folderTile.setIconColour (settingsScreen.isVisible() ? white : dim);
         smartTile.setIconColour (settingsScreen.isSmartDirect() ? white : dim);
@@ -4881,21 +4906,14 @@ private:
         h.windowSizeFits = [this] (int v) { return windowSizeFits (v); };
         h.snapQGet = [this] { return engine.snapQ.load(); };
         h.snapQSet = [this] (int v) { engine.snapQ = v; saveNow(); };
-        h.tools = [this]
-        {
-            std::vector<SettingsScreen::ToolItem> l;
-            if (! isActive (selected)) return l;
-            const bool hasFx = engine.getMidiFx (selected) != nullptr;
-            const String swap = String::fromUTF8 ("\xe2\x87\x84"), cross = String::fromUTF8 ("\xe2\x9c\x95");
-            l.push_back ({ swap, "Instrument (VST)", {}, hobby::kOn, true, false, [this] { replaceInstrument(); } });
-            l.push_back ({ swap, "MIDI FX: load", {}, hobby::kLilac, true, false, [this] { loadMidiFxInto (selected); } });
-            l.push_back ({ cross, "MIDI FX: remove", {}, hobby::kLilac, hasFx, armedNow (1), [this] { pressDelete (1, [this] { removeMidiFx (selected); }); } });
-            l.push_back ({ "+", "FX: add", {}, hobby::kPeach, engine.numFx (selected) < maxFxPerChain, false, [this] { addFxTo (selected); } });
-            l.push_back ({ cross, "FX: clear all", {}, hobby::kPeach, engine.numFx (selected) > 0, armedNow (2), [this] { pressDelete (2, [this] { clearFx (selected); }); } });
-            l.push_back ({ "SP", "Special block", {}, Colours::white, true, false, [this] { toggleSpecial(); } });
-            l.push_back ({ cross, "Remove block", {}, hobby::kRed, true, armedNow (0), [this] { pressDelete (0, [this] { removeBlock (selected); }); } });
-            return l;
-        };
+        h.fxChains = [this] { return fxChains(); };
+        h.fxAdd = [this] (int t) { if (t == chainMfx) loadMidiFxInto (selected); else if (t != chainVst) addFxTo (t); else if (isEmptyZone (selected)) onVstClick(); else startZoneFirst(); };
+        h.fxOpen = [this] (int t, int i) { if (t == chainMfx) onMidiFxClick(); else if (t == chainVst) onVstClick(); else openFxAt (t, i); };
+        h.fxSwap = [this] (int t, int i) { if (t == chainMfx) loadMidiFxInto (selected); else if (t == chainVst) replaceInstrument(); else if (chainOk (t)) if (auto* p = engine.getFx (t, i)) swapFxAt (t, p); };
+        h.fxDelete = [this] (int t, int i) { if (t == chainMfx) removeMidiFx (selected); else if (t == chainVst) { if (isActive (selected)) removeBlock (selected); } else if (chainOk (t) && i < engine.numFx (t)) removeFxAt (t, i); };
+        h.fxMove = [this] (int t, int from, int to) { moveFxTo (t, from, to); };
+        h.darkGet = [] { return hobby::dark; };
+        h.darkSet = [this] (bool on) { setDark (on); };
         h.orbKnobs = [this]
         {
             std::vector<SettingsScreen::OrbKnob> v;
@@ -6011,9 +6029,13 @@ private:
 
         // κουμπιά plugin: πράσινο = αυτό που δείχνει τώρα ο editor. Τελείες: υπάρχει plugin / πόσα FX
         // πράσινο = υπάρχει (block / VST / MIDI FX / FX στο επιλεγμένο block), άσπρο = δεν υπάρχει
-        const Colour tileWhite (0xfff3f4f6), dimGrey = hobby::kIconGrey.withAlpha (0.4f);
+        const Colour tileWhite (0xfff3f4f6), dimGrey = hobby::kIconGrey.withAlpha (hobby::dark ? 0.55f : 0.4f);   // στο Dark τα κουμπιά είναι πιο σκούρα
         const float blink = (std::fmod (t, 0.8) < 0.4) ? 1.0f : 0.0f;
         blockTile.setIconColour (valid ? tileWhite : dimGrey);   // άσπρο = λειτουργεί, απαλό γκρι = σβηστό
+        vstTile.setIconColour (valid ? tileWhite : dimGrey);
+        const int nMfx = valid && engine.getMidiFx (sel) != nullptr ? 1 : 0, nFx = valid ? engine.numFx (sel) : 0;
+        mfxTile.setIconColour (nMfx > 0 ? tileWhite : dimGrey); mfxTile.setDots (nMfx);
+        fxTile.setIconColour (nFx > 0 ? tileWhite : dimGrey); fxTile.setDots (jmin (nFx, 3));
         audioInTile.setIconColour (engine.audioInOn.load() != 0 ? tileWhite : dimGrey);
         audioInTile.setDots (jmin (engine.numFx (-2), 3));
 
@@ -6087,11 +6109,6 @@ private:
         else if (stopTaps > 0)     { header.notice = stopTaps == 1 ? String ("LOOP OFF") : String ("LOOP ON"); header.noticeColour = hobby::kLilac; }
         else if (delTaps > 0)      { header.notice = delTaps == 1 ? String ("RE-REC") : String ("DEL"); header.noticeColour = hobby::kCoral; }
         else                       header.notice = String();
-        header.accent = valid ? blockLight (sel) : hobby::kIconGrey;
-        header.masterMode = master;
-        header.numCircles = master ? engine.numFx (inputP ? -2 : -1) : (valid ? engine.numFx (sel) : 0);
-        header.activeCircle = (master || panelMode == panelFx) ? panelIndex : -1;
-        header.canAdd = (master || valid) && header.numCircles < maxFxPerChain;
         cpuSmooth = 0.85f * cpuSmooth + 0.15f * (float) deviceManager.getCpuUsage();
 
         // μετρήσεις ήχου: γράφονται στο Flow-log (σημαντικά γεγονότα αμέσως, αλλιώς σύνοψη κάθε 60 s)
@@ -6124,7 +6141,6 @@ private:
                                + (perBlock.isNotEmpty() ? " | blocks:" + perBlock : String()));
         }
         header.cpu = cpuSmooth;
-        header.repaint();
         loopsView.title = header.title; loopsView.chordName = header.chordName; loopsView.notice = header.notice;
         loopsView.noticeColour = header.noticeColour; loopsView.cpu = cpuSmooth;
         updateToolLamps();
@@ -6375,12 +6391,12 @@ private:
 
     LoopsView loopsView;
     KeyboardView keyboardView;
-    PanelHeader header;
+    PanelInfo header;
     AudioMidiPanel audioPanel { deviceManager, typeface };
     SettingsScreen settingsScreen { typeface };
     bool audioFromSettings = false;
     int lastTapeDbg = 0; bool lastTapePend = false;
-    ValueTile blockTile, audioInTile, holdTile, chordTile, recTile, undoTile, stopTile, tapeTile, metroTile, folderTile, smartTile, motionTile;
+    ValueTile blockTile, vstTile, mfxTile, fxTile, audioInTile, holdTile, chordTile, recTile, undoTile, stopTile, tapeTile, metroTile, folderTile, smartTile, motionTile;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };
@@ -6407,7 +6423,7 @@ public:
     {
     public:
         explicit MainWindow (const String& name)
-            : DocumentWindow (name, hobby::kBodyBottom, DocumentWindow::closeButton | DocumentWindow::minimiseButton)
+            : DocumentWindow (name, hobby::bodyBottom(), DocumentWindow::closeButton | DocumentWindow::minimiseButton)
         {
             setUsingNativeTitleBar (true);
             setContentOwned (new MainComponent(), true);
@@ -6431,6 +6447,7 @@ public:
                 if (mc->wantsFull()) setFull (true);
             }
             setVisible (true);
+            if (auto* mc = dynamic_cast<MainComponent*> (getContentComponent())) mc->applyLook();
         }
 
         ~MainWindow() override { if (full) Desktop::getInstance().setKioskModeComponent (nullptr, true); }
@@ -6464,6 +6481,7 @@ public:
                 mc->applyWindowSize (mc->sizeAfterFull);
                 mc->sizeAfterFull = false;
             }
+            mc->applyLook();
             mc->raisePlugins();
         }
 

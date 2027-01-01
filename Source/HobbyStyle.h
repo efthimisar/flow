@@ -6,8 +6,10 @@
 namespace hobby
 {
     // ---- χρώματα ----
-    inline const juce::Colour kBodyTop     { 0xfff6f1ea };
-    inline const juce::Colour kBodyBottom  { 0xffe8e0d6 };
+    // Light / Dark: αλλάζει μόνο το σώμα του παραθύρου (φόντο, πλαίσια, header, κουμπιά). Οι οθόνες μένουν ίδιες. Settings > View.
+    inline bool dark = false;
+    inline juce::Colour bodyTop (bool d = dark)    { return juce::Colour (d ? 0xff4b4540 : 0xfff6f1ea); }
+    inline juce::Colour bodyBottom (bool d = dark) { return juce::Colour (d ? 0xff3c3733 : 0xffe8e0d6); }
     inline const juce::Colour kScreen      { 0xff262220 };   // σκούρη οθόνη
     inline const juce::Colour kStripScreen { 0xff3a3531 };   // σκούρη λωρίδα κουμπιών
     inline const juce::Colour kGridLine    { 0xff3a3430 };
@@ -38,9 +40,10 @@ namespace hobby
 
     // ---- ζωγραφιά ----
     void drawBody (juce::Graphics&, juce::Rectangle<int> bounds);                        // κρεμ βάση
-    void drawBrandMark (juce::Graphics&, const juce::Typeface::Ptr&, int windowWidth);   // "π/-" πάνω στο κέντρο
-    inline float kBrandY = 50.0f;   // ύψος του Flow και του π (ορίζεται από τη γεωμετρία του παραθύρου)
-    void drawEmbossedText (juce::Graphics&, const juce::Typeface::Ptr&, const juce::String&, float x);   // ανάγλυφο γράμμα στο χρώμα του φόντου (αριστερά, πάνω)
+    void drawBrandMark (juce::Graphics&, int windowWidth);   // το σήμα του εικονιδίου (Resources/icon.png) πάνω στο κέντρο, ανάγλυφο
+    inline float kBrandY = 50.0f;   // ύψος των ονομάτων (ορίζεται από τη γεωμετρία του παραθύρου)
+    void drawEmbossedText (juce::Graphics&, const juce::Typeface::Ptr&, const juce::String&, float x, bool toRight = false);   // toRight: το x είναι η δεξιά άκρη
+    void darkTitleBar (void* nativeView, bool on);   // macOS: η γραμμή τίτλου ακολουθεί το χρώμα του παραθύρου
     // ανάγλυφο πλαίσιο με βαθουλωμένη οθόνη (οθόνη: innerShadow ~18, λωρίδα: ~15)
     // σκιά με cache (το θάμπωμα DropShadow ήταν το πιο ακριβό σημείο της ζωγραφικής): ξαναϋπολογίζεται μόνο όταν αλλάζει μέγεθος/χρώμα. kind = σχήμα του path (0 πλαίσιο, 1 πλακίδιο, 2 έλλειψη)
     void drawShadowCached (juce::Graphics&, const juce::DropShadow&, const juce::Path&, int kind);
